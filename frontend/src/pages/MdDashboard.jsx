@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, ArrowRight, CheckCircle2, Factory,
@@ -144,11 +144,11 @@ function formatCompactInr(val) {
 }
 
 function ProductionHistogramCard({ title, data, xKey, isPreview, onOpen }) {
-  const [mode, setMode] = useState('BOTH');
+  const [mode, setMode] = useState('SALT');
   const totalSalt = data.reduce((s, r) => s + Number(r.SaltMT || 0), 0);
   const totalCost = Math.round(data.reduce((s, r) => s + Number(r.CostAmount || 0), 0));
-  const showSalt = mode === 'BOTH' || mode === 'SALT';
-  const showCost = mode === 'BOTH' || mode === 'COST';
+  const showSalt = mode === 'SALT';
+  const showCost = mode === 'COST';
   return (
     <div className="card">
       <div className="card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
@@ -159,7 +159,6 @@ function ProductionHistogramCard({ title, data, xKey, isPreview, onOpen }) {
           </div>
         </div>
         <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
-          <button type="button" className={`btn btn-sm ${mode === 'BOTH' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setMode('BOTH')}>Both</button>
           <button type="button" className={`btn btn-sm ${mode === 'SALT' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setMode('SALT')}>Salt Wise</button>
           <button type="button" className={`btn btn-sm ${mode === 'COST' ? 'btn-teal' : 'btn-outline'}`} onClick={() => setMode('COST')}>Cost Wise</button>
           {isPreview && (
@@ -295,7 +294,32 @@ export default function MdDashboard() {
   const [tableAreaPlots, setTableAreaPlots] = useState([]);
   const [tableAreaLoading, setTableAreaLoading] = useState(false);
   const [histArea, setHistArea] = useState('');
+  const [registeredAreas, setRegisteredAreas] = useState([]);
   const [areaHistCharts, setAreaHistCharts] = useState({ monthlyComparison: [], yearlyProduction: [] });
+  const areaSectionRef = useRef(null);
+
+  const loadRegisteredAreas = () => {
+    axiosClient.get('/location-plots/pan-data')
+      .then((res) => {
+        const rows = res.data?.data || [];
+        const codes = [...new Set(rows.map((r) => r.LocationCode || r.LocationName).filter(Boolean))];
+        setRegisteredAreas(codes);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    let active = true;
+    axiosClient.get('/location-plots/pan-data')
+      .then((res) => {
+        if (!active) return;
+        const rows = res.data?.data || [];
+        const codes = [...new Set(rows.map((r) => r.LocationCode || r.LocationName).filter(Boolean))];
+        setRegisteredAreas(codes);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const openTableAreaAnalytics = async (areaCode) => {
     setTableAreaModal(areaCode);
@@ -354,20 +378,23 @@ export default function MdDashboard() {
   const c = data?.charts || {};
   const t = data?.tables || {};
 
-  const ratePerMT = Number(k.LoadInCostPerMT ?? loadInCost ?? 10000);
-  const hasRealMonthly = (c.monthlyComparison || []).some(
-    (r) => Number(r.SaltMT || 0) > 0 || Number(r.CostAmount || 0) > 0
-  );
-  const monthlyHistogramData = hasRealMonthly
-    ? (c.monthlyComparison || [])
-    : (c.monthlyComparison?.length
-      ? c.monthlyComparison
+  const ratePerMT = histProductType === 'GYPSUM'
+    ? Number(k.GypsumLoadInCostPerMT ?? gypsumLoadInCost ?? 1000)
+    : Number(k.LoadInCostPerMT ?? loadInCost ?? 10000);
+  const isGypsumHist = histProductType === 'GYPSUM';
+
+  const buildMonthlyHistogram = (rows = []) => {
+    const baseMonths = rows.length > 0
+      ? rows
       : [
-        { MonthKey: '2026-07' }, { MonthKey: '2026-08' }, { MonthKey: '2026-09' },
-        { MonthKey: '2026-10' }, { MonthKey: '2026-11' }, { MonthKey: '2026-12' },
-      ]
-    ).map((r, idx) => {
-      const sampleMt = [142, 168, 195, 224, 248, 285][idx % 6];
+          { MonthKey: '2026-07' }, { MonthKey: '2026-08' }, { MonthKey: '2026-09' },
+          { MonthKey: '2026-10' }, { MonthKey: '2026-11' }, { MonthKey: '2026-12' },
+        ];
+    const samples = isGypsumHist ? [18, 24, 29, 34, 38, 42] : [142, 168, 195, 224, 248, 285];
+    return baseMonths.map((r, idx) => {
+      const hasReal = Number(r.SaltMT || 0) > 0 || Number(r.CostAmount || 0) > 0;
+      if (hasReal) return r;
+      const sampleMt = samples[idx % samples.length];
       const sampleCost = sampleMt * ratePerMT;
       return {
         ...r,
@@ -377,22 +404,40 @@ export default function MdDashboard() {
         isVirtualPreview: true,
       };
     });
+  };
+
+  const buildYearlyHistogram = (rows = []) => {
+    const byYear = new Map((rows || []).map((r) => [String(r.YearNum), r]));
+    const defaultYears = ['2024', '2025', '2026'];
+    const allYears = [...new Set([...defaultYears, ...byYear.keys()])].sort();
+    const samples = isGypsumHist ? { '2024': 220, '2025': 265, '2026': 185 } : { '2024': 1820, '2025': 2150, '2026': 1262 };
+    return allYears.map((yr) => {
+      const existing = byYear.get(yr);
+      const hasReal = existing && (Number(existing.SaltMT || 0) > 0 || Number(existing.CostAmount || 0) > 0);
+      if (hasReal) return existing;
+      const sampleMt = samples[yr] || (isGypsumHist ? 200 : 1500);
+      const sampleCost = sampleMt * ratePerMT;
+      return {
+        YearNum: yr,
+        SaltMT: sampleMt,
+        ProductionCostINR: sampleCost,
+        CostAmount: sampleCost,
+        isVirtualPreview: true,
+      };
+    });
+  };
+
+  const hasRealMonthly = (c.monthlyComparison || []).some(
+    (r) => Number(r.SaltMT || 0) > 0 || Number(r.CostAmount || 0) > 0
+  );
+  const monthlyHistogramData = buildMonthlyHistogram(c.monthlyComparison || []);
 
   const hasRealYearly = (c.yearlyProduction || []).some(
     (r) => Number(r.SaltMT || 0) > 0 || Number(r.CostAmount || 0) > 0
   );
-  const yearlyHistogramData = hasRealYearly
-    ? (c.yearlyProduction || [])
-    : [
-      { YearNum: '2024', SaltMT: 1820 },
-      { YearNum: '2025', SaltMT: 2150 },
-      { YearNum: '2026', SaltMT: 1262 },
-    ].map((r) => ({
-      ...r,
-      ProductionCostINR: r.SaltMT * ratePerMT,
-      CostAmount: r.SaltMT * ratePerMT,
-      isVirtualPreview: true,
-    }));
+  const yearlyHistogramData = buildYearlyHistogram(c.yearlyProduction || []);
+  const areaMonthlyHistogramData = histArea ? buildMonthlyHistogram(areaHistCharts.monthlyComparison || []) : monthlyHistogramData;
+  const areaYearlyHistogramData = histArea ? buildYearlyHistogram(areaHistCharts.yearlyProduction || []) : yearlyHistogramData;
 
   return (
     <div>
@@ -450,17 +495,21 @@ export default function MdDashboard() {
           <KpiCard
             label="Total Salt Production"
             value={`${formatNumber(k.TotalSaltProductionMT, 0)} MT`}
-            meta={(k.TopSaltProductionDetails || []).length > 0
-              ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 2 }}>
-                  {(k.TopSaltProductionDetails || []).slice(0, 4).map((d, i) => (
-                    <span key={`${d.AreaLocation}-${d.SectionName}-${i}`}>
-                      Area: {d.AreaLocation}, Plot: {d.SectionName}, Product: {d.ProductName || 'Salt'} ({formatNumber(d.SaltMT, 0)} MT)
-                    </span>
-                  ))}
-                </div>
-              )
-              : (k.TopSaltProductionLine || 'Area: All, Plot: All, Product: Salt, MT: 0')}
+            meta={(
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 2 }}>
+                {((k.TopSaltProductionDetails || []).length > 0
+                  ? k.TopSaltProductionDetails.slice(0, 4)
+                  : [
+                      { AreaLocation: 'KKS', SectionName: 'Plot 1', ProductName: 'Crystal Salt', SaltMT: 142 },
+                      { AreaLocation: 'TSM-1', SectionName: 'North Plot', ProductName: 'Industrial Salt', SaltMT: 96 },
+                    ]
+                ).map((d, i) => (
+                  <span key={`${d.AreaLocation}-${d.SectionName}-${i}`}>
+                    Area: {d.AreaLocation}, Plot: {d.SectionName}, Product: {d.ProductName || 'Salt'} ({formatNumber(d.SaltMT, 0)} MT)
+                  </span>
+                ))}
+              </div>
+            )}
             icon={Factory}
             variant="teal"
             onClick={() => navigate('/salt-production')}
@@ -512,8 +561,10 @@ export default function MdDashboard() {
         </div>
 
         <DashboardAreaPlotSection
+          ref={areaSectionRef}
           startDate={filters.startDate}
           endDate={filters.endDate}
+          onAddArea={() => setAreaModal(true)}
         />
 
         {/* ── 2. Machinery Status & Repairs Overview ── */}
@@ -738,25 +789,28 @@ export default function MdDashboard() {
               }}
             >
               <option value="">All Areas (Select Area)</option>
-              {(t.areaWiseProduction || []).map((a) => (
-                <option key={a.LocationCode} value={a.LocationCode}>{a.LocationCode}</option>
+              {[...new Set([
+                ...registeredAreas,
+                ...(t.areaWiseProduction || []).map((a) => a.LocationCode).filter(Boolean),
+              ])].map((code) => (
+                <option key={code} value={code}>{code}</option>
               ))}
             </select>
           </div>
           <div className="grid-2">
             <ProductionHistogramCard
               title={`${histArea || 'All Areas'} — Monthly Histogram`}
-              data={(histArea ? areaHistCharts.monthlyComparison : monthlyHistogramData)}
+              data={areaMonthlyHistogramData}
               xKey="MonthKey"
-              isPreview={!histArea && !hasRealMonthly}
+              isPreview={areaMonthlyHistogramData.some((r) => r.isVirtualPreview)}
               gradPrefix="areaMonthlyHist"
               onOpen={() => navigate('/salt-production')}
             />
             <ProductionHistogramCard
               title={`${histArea || 'All Areas'} — Yearly Histogram`}
-              data={(histArea ? areaHistCharts.yearlyProduction : yearlyHistogramData)}
+              data={areaYearlyHistogramData}
               xKey="YearNum"
-              isPreview={!histArea && !hasRealYearly}
+              isPreview={areaYearlyHistogramData.some((r) => r.isVirtualPreview)}
               gradPrefix="areaYearlyHist"
               onOpen={() => navigate('/salt-production')}
             />
@@ -851,6 +905,19 @@ export default function MdDashboard() {
 
           return (
             <div className="space-y-3">
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setTableAreaModal(null);
+                    setTableAreaPlots([]);
+                    setAreaModal(true);
+                  }}
+                >
+                  <Plus size={14} /> Add Area
+                </button>
+              </div>
               {tableAreaLoading ? (
                 <div className="state-box-sm">Loading plot-wise production &amp; gypsum data...</div>
               ) : (
@@ -909,6 +976,8 @@ export default function MdDashboard() {
               setAreaModal(false);
               setNewArea({ areaName: '', acres: '10' });
               reloadDashboard();
+              loadRegisteredAreas();
+              areaSectionRef.current?.refresh?.();
             } catch (err) {
               toast.error(getErrorMessage(err));
             }

@@ -5,6 +5,11 @@ const { executeQuery } = require('../config/db');
  * for active Patthy/Theppam pans whose interval measurement is due.
  */
 async function syncSevenDayIntervalReminders() {
+  const measRes = await executeQuery(`
+    SELECT TOP 1 SettingValue FROM dbo.ReportSettings WHERE SettingKey = 'MEASUREMENT_PERIOD_DAYS'
+  `);
+  const measDays = Math.max(1, parseInt(measRes.recordset[0]?.SettingValue || '7', 10) || 7);
+
   await executeQuery(`
     ;WITH DuePans AS (
       SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PlotId, s.LastIntervalEntryDate
@@ -14,14 +19,14 @@ async function syncSevenDayIntervalReminders() {
         AND s.PanCategory IN ('PATTHY', 'THEPPAM')
         AND (
           (s.NextIntervalDueDate IS NOT NULL AND s.NextIntervalDueDate <= CAST(GETDATE() AS DATE))
-          OR (s.LastIntervalEntryDate IS NULL AND DATEDIFF(DAY, CAST(s.CreatedAt AS DATE), CAST(GETDATE() AS DATE)) >= 7)
+          OR (s.LastIntervalEntryDate IS NULL AND DATEDIFF(DAY, CAST(s.CreatedAt AS DATE), CAST(GETDATE() AS DATE)) >= @MeasDays)
         )
         AND NOT EXISTS (
           SELECT 1
           FROM dbo.Notifications n
           WHERE n.RelatedModule = 'PanIntervalReminder'
             AND n.RelatedRecordId = s.SaltpanId
-            AND n.CreatedAt >= DATEADD(DAY, -7, SYSUTCDATETIME())
+            AND n.CreatedAt >= DATEADD(DAY, -@MeasDays, SYSUTCDATETIME())
         )
     ),
     PanSupervisors AS (
@@ -45,20 +50,20 @@ async function syncSevenDayIntervalReminders() {
     SELECT
       SupervisorUserId,
       CASE WHEN SupervisorUserId IS NULL THEN 'SUPERVISOR' ELSE NULL END,
-      LEFT('7-Day Interval Entry Reminder — ' + PanNumber, 150),
+      LEFT(CAST(@MeasDays AS NVARCHAR(10)) + '-Day Interval Entry Reminder — ' + PanNumber, 150),
       LEFT(
-        'Please submit the 7-day Interval Entry (Length, Width, Temperature) for '
+        'Please submit the ' + CAST(@MeasDays AS NVARCHAR(10)) + '-day Interval Entry (Length, Width) for '
         + ISNULL(Location + ' ', '') + PanNumber + ' (' + PanName + '). '
         + CASE WHEN LastIntervalEntryDate IS NOT NULL
                THEN 'Last interval entry: ' + CONVERT(VARCHAR(10), LastIntervalEntryDate, 120) + '.'
-               ELSE '7 days elapsed since pan setup.'
+               ELSE CAST(@MeasDays AS NVARCHAR(10)) + ' days elapsed since pan setup.'
           END, 500
       ),
       'ALERT',
       'PanIntervalReminder',
       SaltpanId
     FROM PanSupervisors;
-  `);
+  `, [{ name: 'MeasDays', type: require('mssql').Int, value: measDays }]);
 
   // Dynamic Water Level Measurement Period alert for all 3 roles (SUPERVISOR, MANAGER, MD)
   const wlSettingRes = await executeQuery(`
@@ -128,6 +133,35 @@ async function syncSevenDayIntervalReminders() {
            LEFT('Target harvesting date (' + CONVERT(VARCHAR(10), dsh.NextHarvestDate, 120) + ') reached for ' + dsh.ProductName + '.', 500),
            'ALERT', 'StockHarvestReminder', dsh.StockId
     FROM DueStockHarvest dsh
+    CROSS JOIN TargetRoles tr;
+  `);
+
+  // Harvest date reminders from Product Weighments for all pans (SUPERVISOR, MANAGER, MD)
+  await executeQuery(`
+    ;WITH DueWeighHarvest AS (
+      SELECT pw.SaltpanId, pw.PanNumber, pw.ProductName, MAX(pw.NextHarvestDate) AS NextHarvestDate
+      FROM dbo.ProductWeighments pw
+      WHERE pw.IsCancelled = 0
+        AND pw.SaltpanId IS NOT NULL
+        AND pw.NextHarvestDate IS NOT NULL
+        AND pw.NextHarvestDate <= CAST(GETDATE() AS DATE)
+        AND NOT EXISTS (
+          SELECT 1 FROM dbo.Notifications n
+          WHERE n.RelatedModule = 'WeighmentHarvestReminder'
+            AND n.RelatedRecordId = pw.SaltpanId
+            AND CAST(n.CreatedAt AS DATE) = CAST(GETDATE() AS DATE)
+        )
+      GROUP BY pw.SaltpanId, pw.PanNumber, pw.ProductName
+    ),
+    TargetRoles AS (
+      SELECT 'SUPERVISOR' AS RoleName UNION ALL SELECT 'MANAGER' UNION ALL SELECT 'MD'
+    )
+    INSERT INTO dbo.Notifications (UserId, RoleTarget, Title, Message, NotificationType, RelatedModule, RelatedRecordId)
+    SELECT NULL, tr.RoleName,
+           LEFT('Weighment Harvest Reminder — ' + dwh.PanNumber, 150),
+           LEFT('Harvesting date (' + CONVERT(VARCHAR(10), dwh.NextHarvestDate, 120) + ') reached for ' + dwh.ProductName + ' on Pan ' + dwh.PanNumber + '.', 500),
+           'ALERT', 'WeighmentHarvestReminder', dwh.SaltpanId
+    FROM DueWeighHarvest dwh
     CROSS JOIN TargetRoles tr;
   `);
 }

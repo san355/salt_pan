@@ -6,16 +6,21 @@ const { parsePagination, paginatedResponse } = require('../utils/queryPagination
 
 async function getStock(req, res, next) {
   try {
-    const scopeType = req.query.scope === 'pan' ? 'sr.SaltpanId IS NOT NULL' : 'sr.SaltpanId IS NULL';
+    const scopeType = req.query.scope === 'all'
+      ? '1=1'
+      : (req.query.scope === 'pan' ? 'sr.SaltpanId IS NOT NULL' : 'sr.SaltpanId IS NULL');
     const r = await executeQuery(`
       SELECT sr.*, p.ProductCode, p.ProductName, p.Category, p.Unit, p.ReorderLevelMT,
+             COALESCE(sr.AreaLocation, s.Location) AS AreaLocation,
+             COALESCE(sr.PlotName, lp.PlotName) AS PlotName,
              s.PanNumber, s.PanName,
              CASE WHEN sr.ClosingStockMT <= p.ReorderLevelMT AND sr.SaltpanId IS NULL THEN 1 ELSE 0 END AS IsLowStock
       FROM dbo.StockRegister sr
       INNER JOIN dbo.Products p ON p.ProductId = sr.ProductId
       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = sr.SaltpanId
+      LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
       WHERE p.IsActive = 1 AND ${scopeType}
-      ORDER BY p.ProductId, s.PanNumber
+      ORDER BY p.ProductId, sr.AreaLocation, sr.PlotName, s.PanNumber
     `);
     res.json({ success: true, data: r.recordset });
   } catch (err) {
@@ -412,6 +417,9 @@ async function setOpeningStock(req, res, next) {
     const mode = (req.body.mode || 'SET').toUpperCase();
     const reason = (req.body.reason || 'Master Opening Stock Entry').trim();
     const takenDate = req.body.takenDate ? String(req.body.takenDate).slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const areaLocation = req.body.areaLocation ? String(req.body.areaLocation).trim() : null;
+    const plotName = req.body.plotName ? String(req.body.plotName).trim() : null;
+    const saltpanId = req.body.saltpanId ? Number(req.body.saltpanId) : null;
 
     if (!(inputQty >= 0)) {
       throw new ApiError(400, 'Opening stock must be 0 or greater');
@@ -437,16 +445,37 @@ async function setOpeningStock(req, res, next) {
 
       let regRes = await new s.Request(tx)
         .input('ProductId', s.Int, productId)
-        .query(`SELECT * FROM dbo.StockRegister WITH (UPDLOCK, HOLDLOCK) WHERE ProductId = @ProductId AND SaltpanId IS NULL`);
+        .input('SaltpanId', s.Int, saltpanId)
+        .input('AreaLocation', s.NVarChar(100), areaLocation)
+        .input('PlotName', s.NVarChar(150), plotName)
+        .query(`
+          SELECT * FROM dbo.StockRegister WITH (UPDLOCK, HOLDLOCK)
+          WHERE ProductId = @ProductId
+            AND ((@SaltpanId IS NULL AND SaltpanId IS NULL) OR SaltpanId = @SaltpanId)
+            AND ISNULL(AreaLocation, '') = ISNULL(@AreaLocation, '')
+            AND ISNULL(PlotName, '') = ISNULL(@PlotName, '')
+        `);
 
       if (!regRes.recordset[0]) {
         await new s.Request(tx)
           .input('ProductId', s.Int, productId)
+          .input('SaltpanId', s.Int, saltpanId)
+          .input('AreaLocation', s.NVarChar(100), areaLocation)
+          .input('PlotName', s.NVarChar(150), plotName)
           .input('UpdatedBy', s.Int, req.user.userId)
-          .query(`INSERT INTO dbo.StockRegister (ProductId, SaltpanId, UpdatedBy) VALUES (@ProductId, NULL, @UpdatedBy)`);
+          .query(`INSERT INTO dbo.StockRegister (ProductId, SaltpanId, AreaLocation, PlotName, UpdatedBy) VALUES (@ProductId, @SaltpanId, @AreaLocation, @PlotName, @UpdatedBy)`);
         regRes = await new s.Request(tx)
           .input('ProductId', s.Int, productId)
-          .query(`SELECT * FROM dbo.StockRegister WITH (UPDLOCK, HOLDLOCK) WHERE ProductId = @ProductId AND SaltpanId IS NULL`);
+          .input('SaltpanId', s.Int, saltpanId)
+          .input('AreaLocation', s.NVarChar(100), areaLocation)
+          .input('PlotName', s.NVarChar(150), plotName)
+          .query(`
+            SELECT * FROM dbo.StockRegister WITH (UPDLOCK, HOLDLOCK)
+            WHERE ProductId = @ProductId
+              AND ((@SaltpanId IS NULL AND SaltpanId IS NULL) OR SaltpanId = @SaltpanId)
+              AND ISNULL(AreaLocation, '') = ISNULL(@AreaLocation, '')
+              AND ISNULL(PlotName, '') = ISNULL(@PlotName, '')
+          `);
       }
 
       const reg = regRes.recordset[0];
@@ -468,6 +497,8 @@ async function setOpeningStock(req, res, next) {
         .input('Closing', s.Decimal(14, 3), newClosing)
         .input('TakenDate', s.Date, takenDate)
         .input('NextHarvestDate', s.Date, nextHarvestDate)
+        .input('AreaLocation', s.NVarChar(100), areaLocation)
+        .input('PlotName', s.NVarChar(150), plotName)
         .input('UpdatedBy', s.Int, req.user.userId)
         .query(`
           UPDATE dbo.StockRegister
@@ -475,6 +506,8 @@ async function setOpeningStock(req, res, next) {
               ClosingStockMT = @Closing,
               TakenDate = @TakenDate,
               NextHarvestDate = @NextHarvestDate,
+              AreaLocation = COALESCE(@AreaLocation, AreaLocation),
+              PlotName = COALESCE(@PlotName, PlotName),
               LastUpdatedAt = SYSUTCDATETIME(),
               UpdatedBy = @UpdatedBy
           OUTPUT INSERTED.*

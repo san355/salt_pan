@@ -232,6 +232,10 @@ const openingStockSchema = z.object({
   productId: z.coerce.number().int().positive(),
   openingStockMT: z.coerce.number().min(0, 'Opening stock must be 0 or greater'),
   mode: z.enum(['SET', 'ADD']).optional().default('SET'),
+  takenDate: z.string().nullable().optional(),
+  areaLocation: z.string().trim().max(100).nullable().optional(),
+  plotName: z.string().trim().max(150).nullable().optional(),
+  saltpanId: z.coerce.number().int().positive().nullable().optional(),
   reason: z.string().trim().max(400).optional().default('Master Opening Stock Entry'),
 });
 

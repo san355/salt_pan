@@ -36,6 +36,7 @@ export default function ProductWeighmentPage() {
   const [plots, setPlots] = useState([]);
   const [saltpans, setSaltpans] = useState([]);
   const [products, setProducts] = useState([]);
+  const [harvestPeriods, setHarvestPeriods] = useState({ saltDays: 15, gypsumDays: 30 });
 
   // Weighment Reports & History
   const [weighmentData, setWeighmentData] = useState({
@@ -105,12 +106,20 @@ export default function ProductWeighmentPage() {
 
   const loadMasters = useCallback(async () => {
     try {
-      const [sRes, lpRes, spRes, pRes] = await Promise.all([
+      const [sRes, lpRes, spRes, pRes, setRes] = await Promise.all([
         axiosClient.get('/sites'),
         axiosClient.get('/location-plots/pan-data?includePans=1'),
         axiosClient.get('/saltpans?limit=200'),
         axiosClient.get('/products?limit=50'),
+        axiosClient.get('/settings').catch(() => ({ data: { data: [] } })),
       ]);
+      const stList = Array.isArray(setRes.data?.data) ? setRes.data.data : [];
+      const saltD = parseInt(stList.find((x) => x.SettingKey === 'SALT_HARVESTING_PERIOD_DAYS')?.SettingValue || '15', 10);
+      const gypD = parseInt(stList.find((x) => x.SettingKey === 'GYPSUM_TAKEN_PERIOD_DAYS')?.SettingValue || '30', 10);
+      setHarvestPeriods({
+        saltDays: Number.isFinite(saltD) && saltD > 0 ? saltD : 15,
+        gypsumDays: Number.isFinite(gypD) && gypD > 0 ? gypD : 30,
+      });
       const siteList = Array.isArray(sRes.data?.data) ? sRes.data.data : [];
       const rawPlots = lpRes.data?.data;
       const plotList = Array.isArray(rawPlots) ? rawPlots : (Array.isArray(rawPlots?.plots) ? rawPlots.plots : []);
@@ -700,11 +709,57 @@ export default function ProductWeighmentPage() {
           </div>
 
           <div className="card">
-            <div className="card-header"><span className="card-title">Complete Weighment Transaction History</span></div>
+            <div className="card-header">
+              <span className="card-title">Complete Weighment Transaction History</span>
+              {(weighmentData.entries || []).length === 0 && (
+                <span style={{ fontSize: 11, color: '#92400e', background: '#fef3c7', padding: '2px 8px', borderRadius: 999, fontWeight: 700 }}>
+                  Virtual Preview Data
+                </span>
+              )}
+            </div>
             <DataTable
               keyField="WeighmentId"
               loading={loading}
-              rows={weighmentData.entries || []}
+              rows={(weighmentData.entries || []).length > 0 ? weighmentData.entries : (() => {
+                const todayStr = todayIso();
+                const addDays = (dStr, days) => {
+                  const d = new Date(`${dStr}T00:00:00Z`);
+                  d.setUTCDate(d.getUTCDate() + days);
+                  return d.toISOString().slice(0, 10);
+                };
+                return [
+                  {
+                    WeighmentId: 'preview-1',
+                    SlipNumber: 'WM-2026-0001',
+                    WeighedAt: `${todayStr}T09:30:00`,
+                    SiteName: 'SBM Saltpan Site',
+                    AreaPlotLabel: 'KKS / Plot 1',
+                    PanNumber: 'KKS-1-P01',
+                    ProductName: 'Crystal Salt',
+                    WeightKg: 12500,
+                    WeightMT: 12.5,
+                    RatePerMT: 2500,
+                    TotalCost: 31250,
+                    NextHarvestDate: addDays(todayStr, harvestPeriods.saltDays),
+                    isVirtualPreview: true,
+                  },
+                  {
+                    WeighmentId: 'preview-2',
+                    SlipNumber: 'WM-2026-0002',
+                    WeighedAt: `${todayStr}T11:15:00`,
+                    SiteName: 'SBM Saltpan Site',
+                    AreaPlotLabel: 'TSM-1 / North Plot',
+                    PanNumber: 'TSM1-N-T02',
+                    ProductName: 'Gypsum',
+                    WeightKg: 8400,
+                    WeightMT: 8.4,
+                    RatePerMT: 1800,
+                    TotalCost: 15120,
+                    NextHarvestDate: addDays(todayStr, harvestPeriods.gypsumDays),
+                    isVirtualPreview: true,
+                  },
+                ];
+              })()}
               emptyMessage="No weighing machine entries recorded yet."
               columns={[
                 { key: 'SlipNumber', label: 'Slip #', render: (r) => <strong>{r.SlipNumber}</strong> },
@@ -721,7 +776,7 @@ export default function ProductWeighmentPage() {
                 {
                   key: 'actions',
                   label: 'Action',
-                  render: (r) => canEditAudit && (
+                  render: (r) => canEditAudit && !r.isVirtualPreview && (
                     <button type="button" className="btn btn-outline btn-sm" onClick={() => openEditWeighment(r)}>
                       <Edit3 size={13} /> Edit
                     </button>

@@ -123,7 +123,7 @@ export default function MasterFormPage() {
         axiosClient.get('/machines'),
         axiosClient.get('/machines/next-code'),
         isSupervisor ? Promise.resolve({ data: { data: [] } }) : axiosClient.get('/products', { params: { limit: 50 } }),
-        isSupervisor ? Promise.resolve({ data: { data: [] } }) : axiosClient.get('/stock', { params: { scope: 'central' } }),
+        isSupervisor ? Promise.resolve({ data: { data: [] } }) : axiosClient.get('/stock', { params: { scope: 'all' } }),
         axiosClient.get('/machine-status-logs', { params: { limit: 50 } }).catch(() => ({ data: { data: [] } })),
         axiosClient.get('/machine-types').catch(() => ({ data: { data: [] } })),
         isSupervisor ? Promise.resolve({ data: { data: [] } }) : axiosClient.get('/location-plots/pan-data?includePans=1').catch(() => ({ data: { data: [] } })),
@@ -277,6 +277,9 @@ export default function MasterFormPage() {
         openingStockMT: qty,
         mode: stockForm.mode,
         takenDate: stockForm.takenDate || todayIso(),
+        areaLocation: stockForm.areaLocation || null,
+        plotName: selPlot?.PlotName || null,
+        saltpanId: stockForm.saltpanId ? Number(stockForm.saltpanId) : null,
         reason: fullReason,
       });
       const updated = res.data?.data;
@@ -926,30 +929,54 @@ export default function MasterFormPage() {
         );
       })()}
 
-      {/* ── Synced Central Stock Register ── */}
-      {(masterTab === 'assets' || masterTab === 'opening-stock') && (
-      <div className="card">
-        <div className="card-header">
-          <span className="card-title">Central Stock Register (Opening &amp; Closing Stock)</span>
-          <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Live synced with Inventory, Dispatch &amp; MD Dashboard</span>
-        </div>
-        <DataTable
-          loading={loading}
-          rows={stockRows}
-          emptyMessage="No stock records found."
-          columns={[
-            { key: 'ProductName', label: 'Product', render: (r) => <strong>{r.ProductName}</strong> },
-            { key: 'OpeningStockMT', label: 'Opening Stock (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.OpeningStockMT, 2)}</strong> },
-            { key: 'ProductionReceiptsMT', label: 'Production (MT)', align: 'right', render: (r) => formatNumber(r.ProductionReceiptsMT, 2) },
-            { key: 'DispatchOutMT', label: 'Dispatched (MT)', align: 'right', render: (r) => formatNumber(r.DispatchOutMT, 2) },
-            { key: 'ClosingStockMT', label: 'Closing Stock (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.ClosingStockMT, 2)}</strong> },
-            { key: 'TakenDate', label: 'Taken Date', render: (r) => (r.TakenDate ? formatDate(r.TakenDate) : '—') },
-            { key: 'NextHarvestDate', label: 'Next Harvesting Date', render: (r) => (r.NextHarvestDate ? <strong>{formatDate(r.NextHarvestDate)}</strong> : '—') },
-            { key: 'UpdatedAt', label: 'Last Updated', render: (r) => formatDateTime(r.UpdatedAt) },
-          ]}
-        />
-      </div>
-      )}
+      {/* ── Synced Central Stock Register (Separate Salt & Gypsum Tables) ── */}
+      {(masterTab === 'assets' || masterTab === 'opening-stock') && (() => {
+        const saltStockRows = stockRows.filter((r) => String(r.Category || '').toUpperCase() !== 'GYPSUM');
+        const gypsumStockRows = stockRows.filter((r) => String(r.Category || '').toUpperCase() === 'GYPSUM');
+        const stockCols = [
+          { key: 'ProductName', label: 'Product', render: (r) => <strong>{r.ProductName}</strong> },
+          { key: 'AreaLocation', label: 'Area', render: (r) => r.AreaLocation || 'All Areas' },
+          { key: 'PlotName', label: 'Plot', render: (r) => r.PlotName || 'All Plots' },
+          { key: 'PanNumber', label: 'Pan No', render: (r) => r.PanNumber || r.PanName || 'All Pans' },
+          { key: 'OpeningStockMT', label: 'Opening Stock (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.OpeningStockMT, 2)}</strong> },
+          { key: 'ProductionReceiptsMT', label: 'Production (MT)', align: 'right', render: (r) => formatNumber(r.ProductionReceiptsMT, 2) },
+          { key: 'DispatchOutMT', label: 'Dispatched (MT)', align: 'right', render: (r) => formatNumber(r.DispatchOutMT, 2) },
+          { key: 'ClosingStockMT', label: 'Closing Stock (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.ClosingStockMT, 2)}</strong> },
+          { key: 'TakenDate', label: 'Taken Date', render: (r) => (r.TakenDate ? formatDate(r.TakenDate) : '—') },
+          { key: 'NextHarvestDate', label: 'Next Harvesting Date', render: (r) => (r.NextHarvestDate ? <strong>{formatDate(r.NextHarvestDate)}</strong> : '—') },
+          { key: 'UpdatedAt', label: 'Last Updated', render: (r) => formatDateTime(r.UpdatedAt) },
+        ];
+        return (
+          <div className="space-y-4">
+            <div className="card">
+              <div className="card-header">
+                <span className="card-title">Salt — Central Stock Register (Opening &amp; Closing Stock)</span>
+                <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Area, Plot &amp; Pan-wise Salt Stock</span>
+              </div>
+              <DataTable
+                keyField="StockId"
+                loading={loading}
+                rows={saltStockRows}
+                emptyMessage="No salt stock records found."
+                columns={stockCols}
+              />
+            </div>
+            <div className="card">
+              <div className="card-header">
+                <span className="card-title">Gypsum — Central Stock Register (Opening &amp; Closing Stock)</span>
+                <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Area, Plot &amp; Pan-wise Gypsum Stock</span>
+              </div>
+              <DataTable
+                keyField="StockId"
+                loading={loading}
+                rows={gypsumStockRows}
+                emptyMessage="No gypsum stock records found."
+                columns={stockCols}
+              />
+            </div>
+          </div>
+        );
+      })()}
         </>
       )}
     </div>

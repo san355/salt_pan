@@ -4,7 +4,7 @@ const { round, calculateTargetAchievement, calculateCostPerMT } = require('../ut
 const { syncDailySalaryLedger } = require('../services/salaryLedgerService');
 const { syncSevenDayIntervalReminders } = require('../services/panIntervalReminderService');
 const { syncMonthlyPipeReminders } = require('../services/panPipeReminderService');
-const { resolveUploadFilePath } = require('../services/pipeInspectionService');
+const { enrichPipeInspectionsWithS3Photos } = require('../services/s3Service');
 
 function getDateWindow(query = {}) {
   const today = new Date().toISOString().slice(0, 10);
@@ -310,14 +310,13 @@ async function getManagerDashboard(req, res, next) {
            FROM dbo.PanPipeInspections p
            INNER JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId
            INNER JOIN dbo.Users u ON u.UserId = p.UploadedBy
-           WHERE ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''
            ORDER BY p.InspectionDate DESC, p.InspectionId DESC
          END
          ELSE SELECT TOP 0 CAST(NULL AS INT) AS InspectionId`
       ),
     ]);
 
-    const pipeInspections = (pipeInspectionsRes.recordset || []).filter((p) => Boolean(resolveUploadFilePath(p.PhotoUrl)));
+    const pipeInspections = await enrichPipeInspectionsWithS3Photos(pipeInspectionsRes.recordset || []);
     const dirtyPipesCount = pipeInspections.filter((p) => p.AiStatus === 'DIRTY').length;
 
     res.json({
@@ -819,14 +818,13 @@ async function getMdDashboard(req, res, next) {
           FROM dbo.PanPipeInspections p
           INNER JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId
           INNER JOIN dbo.Users u ON u.UserId = p.UploadedBy
-          WHERE ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''
           ORDER BY p.InspectionDate DESC, p.InspectionId DESC
         END
         ELSE SELECT TOP 0 CAST(NULL AS INT) AS InspectionId
       `),
     ]);
 
-    const mdPipeInspections = (mdPipeInspectionsRes.recordset || []).filter((p) => Boolean(resolveUploadFilePath(p.PhotoUrl)));
+    const mdPipeInspections = await enrichPipeInspectionsWithS3Photos(mdPipeInspectionsRes.recordset || []);
 
     const k = kpiRes.recordset[0];
     const productionCostPerMT = calculateCostPerMT(k.OperatingExpenses, k.MonthlySaltProductionMT);

@@ -66,6 +66,18 @@ app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
 app.use('/uploads', express.static(UPLOAD_ROOT));
 app.use('/uploads/field-photos', express.static(UPLOAD_ROOT));
+app.get('/api/s3-image', async (req, res, next) => {
+  try {
+    const s3Service = require('./services/s3Service');
+    const obj = await s3Service.getObjectFromS3(req.query.key || '');
+    if (!obj) return res.status(404).json({ success: false, message: 'Image not found' });
+    res.setHeader('Content-Type', obj.contentType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.send(obj.buffer);
+  } catch (err) {
+    return next(err);
+  }
+});
 app.use(morgan(config.nodeEnv === 'production' ? 'combined' : 'dev'));
 app.use('/api', apiLimiter);
 

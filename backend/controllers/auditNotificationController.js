@@ -91,7 +91,7 @@ async function listNotifications(req, res, next) {
               sup.FullName AS SupervisorName
        FROM dbo.Notifications n
        LEFT JOIN dbo.Saltpans s ON s.SaltpanId = n.RelatedRecordId
-         AND n.RelatedModule IN ('PanDailyEntries', 'PanValidation', 'PanIntervalReminder', 'WaterLevelPeriodAlert', 'PipeInspection', 'PanHarvestReminder')
+         AND n.RelatedModule IN ('PanDailyEntries', 'PanValidation', 'PanIntervalReminder', 'WaterLevelPeriodAlert', 'PipeInspection', 'PanHarvestReminder', 'WeighmentHarvestReminder')
        LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
        OUTER APPLY (
          SELECT TOP 1 u.FullName

@@ -4,6 +4,12 @@ const { logAudit } = require('../utils/auditLogger');
 const { triggerAlert, getOperationalRules } = require('../services/alertService');
 const { getSaltpanScopeFilter, hasSaltpanAccess } = require('../middleware/rbac');
 const { resolveUploadFilePath } = require('../services/pipeInspectionService');
+const {
+  enrichEntriesWithS3Photos,
+  enrichPipeInspectionsWithS3Photos,
+  listFolderObjects,
+  isS3Configured,
+} = require('../services/s3Service');
 
 const PDF_OBSERVATIONS = [
   'KKS is the largest recorded production location, with 478 Patthy and 303 Theppam.',
@@ -793,6 +799,9 @@ async function listPanData(req, res, next) {
       };
     });
     if (includePans && plots.length > 0) {
+      const todayParam = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.today || ''))
+        ? String(req.query.today)
+        : null;
       const pansRes = await executeQuery(
         `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, s.PlotId,
                 s.PanWidthM, s.PanHeightM, s.VerticalLines, s.HorizontalLines,
@@ -810,6 +819,7 @@ async function listPanData(req, res, next) {
                 pipeLatest.ActionRecommendation AS LatestPipeAction,
                 le.PanEntryId AS LatestEntryId, le.EntryDate AS LatestEntryDate,
                 ieToday.PanEntryId AS TodayIntervalEntryId,
+                ieToday.EntryDate AS TodayIntervalEntryDate,
                 ieLatest.PanWidthM AS SupWidthM, ieLatest.PanHeightM AS SupHeightM,
                 ieLatest.TemperatureC AS LatestTemp,
                 le.CompletedVerticalLines AS SupVertLines, le.CompletedHorizontalLines AS SupHorizLines,
@@ -827,13 +837,15 @@ async function listPanData(req, res, next) {
          OUTER APPLY (
            SELECT TOP 1 *
            FROM dbo.PanDailyEntries e
-           WHERE e.SaltpanId = s.SaltpanId AND e.IsDraft = 0 AND e.EntryType = 'DAILY' AND e.EntryDate = CAST(GETDATE() AS DATE)
+           WHERE e.SaltpanId = s.SaltpanId AND e.IsDraft = 0 AND e.EntryType = 'DAILY'
+             AND e.EntryDate = COALESCE(@TodayDate, CAST(GETDATE() AS DATE))
            ORDER BY e.CreatedAt DESC
          ) le
          OUTER APPLY (
            SELECT TOP 1 *
            FROM dbo.PanDailyEntries e2
-           WHERE e2.SaltpanId = s.SaltpanId AND e2.IsDraft = 0 AND e2.EntryType = 'INTERVAL' AND e2.EntryDate = CAST(GETDATE() AS DATE)
+           WHERE e2.SaltpanId = s.SaltpanId AND e2.IsDraft = 0 AND e2.EntryType = 'INTERVAL'
+             AND e2.EntryDate = COALESCE(@TodayDate, CAST(GETDATE() AS DATE))
            ORDER BY e2.CreatedAt DESC
          ) ieToday
          OUTER APPLY (
@@ -846,29 +858,44 @@ async function listPanData(req, res, next) {
            SELECT TOP 1 pi.*
            FROM dbo.PanPipeInspections pi
            WHERE pi.SaltpanId = s.SaltpanId
-             AND ISNULL(LTRIM(RTRIM(pi.PhotoUrl)), '') <> ''
            ORDER BY pi.InspectionDate DESC, pi.InspectionId DESC
          ) pipeLatest
          WHERE s.IsActive = 1 AND s.PlotId IS NOT NULL AND s.PanCategory IN ('PATTHY', 'THEPPAM')
            AND (@LocationCode IS NULL OR s.Location = @LocationCode)
          ORDER BY s.PanCategory, s.SaltpanId`,
-        [{ name: 'LocationCode', type: sql.NVarChar(150), value: locationCode }]
+        [
+          { name: 'LocationCode', type: sql.NVarChar(150), value: locationCode },
+          { name: 'TodayDate', type: sql.Date, value: todayParam },
+        ]
       );
+      let s3DensityObjs = [];
+      let s3PipeObjs = [];
+      if (isS3Configured()) {
+        [s3DensityObjs, s3PipeObjs] = await Promise.all([
+          listFolderObjects('density').catch(() => []),
+          listFolderObjects('pipe').catch(() => []),
+        ]);
+      }
       const map = {};
       for (const rawPan of pansRes.recordset) {
-        const hasValidPipe = Boolean(rawPan.LatestPipePhotoUrl && resolveUploadFilePath(rawPan.LatestPipePhotoUrl));
-        const pan = hasValidPipe
-          ? rawPan
-          : {
-              ...rawPan,
-              LatestPipeInspectionId: null,
-              LatestPipeMonth: null,
-              LatestPipePhotoUrl: null,
-              LatestPipeAiStatus: null,
-              LatestPipeDirtPct: null,
-              LatestPipeDetails: null,
-              LatestPipeAction: null,
-            };
+        const sid = Number(rawPan.SaltpanId || 0);
+        const latestDateIso = rawPan.LatestEntryDate instanceof Date
+          ? rawPan.LatestEntryDate.toISOString().slice(0, 10)
+          : (rawPan.LatestEntryDate ? String(rawPan.LatestEntryDate).slice(0, 10) : null);
+        const s3Pipe = s3PipeObjs.find((o) => o.saltpanId === sid && o.kind !== 'cleaned') || null;
+        const s3Dens = latestDateIso
+          ? (s3DensityObjs.find((o) => o.saltpanId === sid && o.kind === 'density' && o.entryDate === latestDateIso) || null)
+          : null;
+        const s3Temp = latestDateIso
+          ? (s3DensityObjs.find((o) => o.saltpanId === sid && o.kind === 'temperature' && o.entryDate === latestDateIso) || null)
+          : null;
+        const latestPipeUrl = rawPan.LatestPipePhotoUrl || s3Pipe?.url || null;
+        const pan = {
+          ...rawPan,
+          LatestPipePhotoUrl: latestPipeUrl,
+          DensityPhotoUrl: rawPan.DensityPhotoUrl || s3Dens?.url || null,
+          TemperaturePhotoUrl: rawPan.TemperaturePhotoUrl || s3Temp?.url || null,
+        };
         if (!map[pan.PlotId]) map[pan.PlotId] = [];
         map[pan.PlotId].push(pan);
       }
@@ -892,6 +919,7 @@ async function getPanRecords(req, res, next) {
                 PanWidthM, PanHeightM, VerticalLines, HorizontalLines,
                 WaterLevelMinCm, WaterLevelMaxCm,
                 Latitude, Longitude, GpsAccuracyM, GpsRegisteredAt,
+                LastIntervalEntryDate, NextIntervalDueDate,
                 LastPipeInspectionDate, NextPipeInspectionDueDate, LatestPipeCondition
          FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`,
         [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
@@ -912,19 +940,21 @@ async function getPanRecords(req, res, next) {
          FROM dbo.PanPipeInspections p
          LEFT JOIN dbo.Users u ON u.UserId = p.UploadedBy
          WHERE p.SaltpanId = @SaltpanId
-           AND ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''
          ORDER BY p.InspectionDate DESC, p.InspectionId DESC`,
         [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
       ),
     ]);
 
-    const pipeInspections = (pipeRes.recordset || []).filter((r) => Boolean(resolveUploadFilePath(r.PhotoUrl)));
+    const [records, pipeInspections] = await Promise.all([
+      enrichEntriesWithS3Photos(entriesRes.recordset || []),
+      enrichPipeInspectionsWithS3Photos(pipeRes.recordset || []),
+    ]);
 
     res.json({
       success: true,
       data: {
         pan: panRes.recordset[0] || null,
-        records: entriesRes.recordset,
+        records,
         pipeInspections,
       },
     });
@@ -1836,7 +1866,6 @@ async function getSaltPanDetail(req, res, next) {
            FROM dbo.PanPipeInspections p
            LEFT JOIN dbo.Users u ON u.UserId = p.UploadedBy
            WHERE p.SaltpanId = @SaltpanId
-             AND ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''
            ORDER BY p.InspectionDate DESC, p.InspectionId DESC
          END
          ELSE SELECT TOP 0 CAST(NULL AS INT) AS InspectionId`,
@@ -1844,13 +1873,16 @@ async function getSaltPanDetail(req, res, next) {
       ),
     ]);
 
-    const pipeInspections = (pipeRes.recordset || []).filter((r) => Boolean(resolveUploadFilePath(r.PhotoUrl)));
+    const [dailyEntries, pipeInspections] = await Promise.all([
+      enrichEntriesWithS3Photos(entriesRes.recordset || []),
+      enrichPipeInspectionsWithS3Photos(pipeRes.recordset || []),
+    ]);
 
     res.json({
       success: true,
       data: {
         pan,
-        dailyEntries: entriesRes.recordset,
+        dailyEntries,
         supervisors: supervisorsRes.recordset,
         alerts: alertsRes.recordset,
         validationResults: validationsRes.recordset,
@@ -1885,6 +1917,86 @@ async function updatePanName(req, res, next) {
   }
 }
 
+async function updatePanCategory(req, res, next) {
+  try {
+    const saltpanId = parseInt(req.params.saltpanId, 10);
+    if (!Number.isInteger(saltpanId) || saltpanId <= 0) {
+      throw new ApiError(400, 'Invalid saltpanId');
+    }
+    const newCategory = String(req.body?.panCategory || '').trim().toUpperCase();
+    if (!['PATTHY', 'THEPPAM'].includes(newCategory)) {
+      throw new ApiError(400, 'panCategory must be PATTHY or THEPPAM');
+    }
+
+    const result = await withTransaction(async (tx, s) => {
+      const existingRes = await new s.Request(tx)
+        .input('SaltpanId', s.Int, saltpanId)
+        .query(`SELECT SaltpanId, PanNumber, PanName, PanCategory, PanType, PlotId FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`);
+      const existing = existingRes.recordset[0];
+      if (!existing) throw new ApiError(404, 'Saltpan not found');
+
+      const newPanType = newCategory === 'THEPPAM' ? 'EVAPORATION' : 'CRYSTALLIZER';
+      let updatedName = existing.PanName || existing.PanNumber;
+      if (newCategory === 'THEPPAM') {
+        updatedName = updatedName.replace(/\bPatthy\b/gi, 'Theppam');
+      } else {
+        updatedName = updatedName.replace(/\bTheppam\b/gi, 'Patthy');
+      }
+
+      const updRes = await new s.Request(tx)
+        .input('SaltpanId', s.Int, saltpanId)
+        .input('PanCategory', s.NVarChar(30), newCategory)
+        .input('PanType', s.NVarChar(30), newPanType)
+        .input('PanName', s.NVarChar(120), updatedName)
+        .query(`
+          UPDATE dbo.Saltpans
+          SET PanCategory = @PanCategory,
+              PanType = @PanType,
+              PanName = @PanName,
+              UpdatedAt = SYSUTCDATETIME()
+          OUTPUT INSERTED.SaltpanId, INSERTED.PanNumber, INSERTED.PanName, INSERTED.PanCategory, INSERTED.PanType, INSERTED.PlotId
+          WHERE SaltpanId = @SaltpanId
+        `);
+
+      await new s.Request(tx)
+        .input('SaltpanId', s.Int, saltpanId)
+        .input('PanCategory', s.NVarChar(30), newCategory)
+        .query(`
+          UPDATE dbo.PanTargets
+          SET PanCategory = @PanCategory
+          WHERE SaltpanId = @SaltpanId
+        `);
+
+      let counts = null;
+      if (existing.PlotId) {
+        const cntRes = await new s.Request(tx)
+          .input('PlotId', s.Int, existing.PlotId)
+          .query(`
+            UPDATE dbo.LocationPlots
+            SET PatthyCount = (SELECT COUNT(*) FROM dbo.Saltpans WHERE PlotId = @PlotId AND IsActive = 1 AND PanCategory = 'PATTHY'),
+                TheppamCount = (SELECT COUNT(*) FROM dbo.Saltpans WHERE PlotId = @PlotId AND IsActive = 1 AND PanCategory = 'THEPPAM'),
+                HasTheppamData = CASE WHEN (SELECT COUNT(*) FROM dbo.Saltpans WHERE PlotId = @PlotId AND IsActive = 1 AND PanCategory = 'THEPPAM') > 0 THEN 1 ELSE 0 END,
+                UpdatedAt = SYSUTCDATETIME()
+            OUTPUT INSERTED.PatthyCount, INSERTED.TheppamCount
+            WHERE PlotId = @PlotId
+          `);
+        counts = cntRes.recordset[0] || null;
+      }
+
+      return { pan: updRes.recordset[0], counts };
+    });
+
+    res.json({
+      success: true,
+      data: result.pan,
+      counts: result.counts,
+      message: `Pan converted to ${newCategory === 'THEPPAM' ? 'Theppam' : 'Patthy'}`,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listLocationPlots,
   updateLocationPlot,
@@ -1900,6 +2012,7 @@ module.exports = {
   deleteAllPanData,
   updatePanDimensions,
   updatePanName,
+  updatePanCategory,
   updatePanGps,
   getSaltPanGrid,
   getSaltPanDetail,

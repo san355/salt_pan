@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import {
-  AlertTriangle, ArrowLeft, CheckCircle2, Layers,
+  AlertTriangle, ArrowLeft, ArrowLeftRight, CheckCircle2, Layers, Plus,
 } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useToast } from '../hooks/useToast';
@@ -85,7 +85,7 @@ function PipeInspectionCard({ rows = [], title = 'Monthly Pipe Details (AI Dirt 
 }
 
 const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
-  { startDate = null, endDate = null },
+  { startDate = null, endDate = null, onAddArea = null },
   ref
 ) {
   const { toast } = useToast();
@@ -108,6 +108,10 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
   const [inspectedPan, setInspectedPan] = useState(null);
   const [panDetailLoading, setPanDetailLoading] = useState(false);
   const [panDetailData, setPanDetailData] = useState(null);
+  const [editingPlotId, setEditingPlotId] = useState(null);
+  const isEditingSelectedPlot = Boolean(selectedPlot && editingPlotId === selectedPlot.PlotId);
+  const [updatingPanId, setUpdatingPanId] = useState(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -134,7 +138,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, [startDate, endDate]);
+  }, [startDate, endDate, refreshTick]);
 
   // Aggregate Areas from SQL plots
   const areas = useMemo(() => {
@@ -289,6 +293,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
   useImperativeHandle(ref, () => ({
     openArea: handleOpenArea,
     openPlot: handleOpenPlot,
+    refresh: () => setRefreshTick((t) => t + 1),
   }));
 
   const theppamList = useMemo(
@@ -314,6 +319,61 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
     }
   };
 
+  const handleTogglePanCategory = async (pan) => {
+    if (!pan || updatingPanId) return;
+    const nextCategory = pan.PanCategory === 'THEPPAM' ? 'PATTHY' : 'THEPPAM';
+    const nextLabel = nextCategory === 'THEPPAM' ? theppamLabel : patthyLabel;
+    setUpdatingPanId(pan.SaltpanId);
+    try {
+      const res = await axiosClient.put(`/location-plots/pan-category/${pan.SaltpanId}`, {
+        panCategory: nextCategory,
+      });
+      const updated = res.data?.data;
+      const counts = res.data?.counts;
+      setPlotPans((prev) =>
+        prev.map((p) =>
+          p.SaltpanId === pan.SaltpanId
+            ? {
+                ...p,
+                PanCategory: updated?.PanCategory || nextCategory,
+                PanType: updated?.PanType || p.PanType,
+                PanName: updated?.PanName || p.PanName,
+              }
+            : p
+        )
+      );
+      if (counts && selectedPlot) {
+        setSelectedPlot((prev) =>
+          prev
+            ? {
+                ...prev,
+                PatthyCount: counts.PatthyCount,
+                TheppamCount: counts.TheppamCount,
+              }
+            : prev
+        );
+      }
+      if (inspectedPan?.SaltpanId === pan.SaltpanId) {
+        setInspectedPan((prev) =>
+          prev
+            ? {
+                ...prev,
+                PanCategory: updated?.PanCategory || nextCategory,
+                PanType: updated?.PanType || prev.PanType,
+                PanName: updated?.PanName || prev.PanName,
+              }
+            : prev
+        );
+      }
+      setRefreshTick((t) => t + 1);
+      toast.success(`${pan.PanName || pan.PanNumber} converted to ${nextLabel}`);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setUpdatingPanId(null);
+    }
+  };
+
   const renderShortCodeCell = (pan, shortCode, isTheppam) => {
     const fullName = pan.PanName || pan.PanNumber;
     const isDirtyPipe = Boolean(pan.LatestPipePhotoUrl && pan.LatestPipeAiStatus === 'DIRTY');
@@ -330,15 +390,26 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
           : (isTheppam ? 'vp-cell-theppam' : 'vp-cell-patthy');
     const healthLabel =
       isDirtyPipe ? 'Invalid (Dirty Pipe)' : health === 'RED' ? 'Notice' : health === 'YELLOW' ? 'Warning / Unapproved' : 'All OK';
+    const targetLabel = isTheppam ? patthyLabel : theppamLabel;
+    const isUpdating = updatingPanId === pan.SaltpanId;
     return (
       <button
         key={pan.SaltpanId}
         type="button"
-        onClick={() => openPanDetailsPopup(pan, shortCode)}
-        className={`vp-cell ${healthClass}`}
-        title={`${fullName} (${healthLabel}) — Click for details${Number(pan.TotalSaltMT || 0) > 0 ? ` | Salt: ${formatNumber(pan.TotalSaltMT, 0)} MT` : ''}`}
+        disabled={isUpdating}
+        onClick={() => (isEditingSelectedPlot ? handleTogglePanCategory(pan) : openPanDetailsPopup(pan, shortCode))}
+        className={`vp-cell ${isTheppam ? 'is-theppam ' : 'is-patthy '}${healthClass}`}
+        style={isEditingSelectedPlot ? { outline: '1.5px dashed #1d4ed8', outlineOffset: '-2px', opacity: isUpdating ? 0.6 : 1 } : undefined}
+        title={
+          isEditingSelectedPlot
+            ? `${fullName} — Click to convert to ${targetLabel}`
+            : `${fullName} (${healthLabel}) — Click for details${Number(pan.TotalSaltMT || 0) > 0 ? ` | Salt: ${formatNumber(pan.TotalSaltMT, 0)} MT` : ''}`
+        }
       >
-        <span className="vp-cell-code">{shortCode}</span>
+        <span className="vp-cell-code">
+          {shortCode}
+          {isEditingSelectedPlot && <span style={{ marginLeft: 4, fontSize: 10, color: '#1d4ed8' }}>⇄</span>}
+        </span>
       </button>
     );
   };
@@ -347,9 +418,14 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
     <div className="mb-3">
       {/* All Area List Card (One Single Horizontal Line, Validation Colored) */}
       <div className="card">
-        <div className="card-header" style={{ padding: '8px 12px' }}>
+        <div className="card-header" style={{ padding: '8px 12px', flexWrap: 'wrap', gap: 8 }}>
           <span className="card-title"><Layers size={15} /> All Areas</span>
-          <div className="area-legend-inline">
+          <div className="area-legend-inline" style={{ flexWrap: 'wrap', gap: 10 }}>
+            {onAddArea && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={onAddArea}>
+                <Plus size={13} /> Add Area
+              </button>
+            )}
             <span className="plot-legend-item is-green"><i /> OK</span>
             <span className="plot-legend-item is-yellow"><i /> Warning</span>
             <span className="plot-legend-item is-red"><i /> Notice</span>
@@ -400,10 +476,24 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
       >
         {activeArea && (
           <div className="space-y-3">
-            <div className="plot-legend-strip">
-              <span className="plot-legend-item is-green"><i /> All OK</span>
-              <span className="plot-legend-item is-yellow"><i /> Warning (Manager Unapproved / Machinery Maint.)</span>
-              <span className="plot-legend-item is-red"><i /> Supervisor Notice</span>
+            <div className="plot-legend-strip" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                <span className="plot-legend-item is-green"><i /> All OK</span>
+                <span className="plot-legend-item is-yellow"><i /> Warning (Manager Unapproved / Machinery Maint.)</span>
+                <span className="plot-legend-item is-red"><i /> Supervisor Notice</span>
+              </div>
+              {onAddArea && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setAreaModalOpen(false);
+                    onAddArea();
+                  }}
+                >
+                  <Plus size={13} /> Add Area
+                </button>
+              )}
             </div>
 
             {plotShareData.rows.length === 0 ? (
@@ -448,7 +538,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
       {/* Modal 2: Selected Plot -> Production Details + Virtual Grid (Names Only) */}
       <Modal
         isOpen={Boolean(selectedPlot)}
-        onClose={() => { setSelectedPlot(null); setPlotPans([]); }}
+        onClose={() => { setSelectedPlot(null); setPlotPans([]); setEditingPlotId(null); }}
         title={
           selectedPlot
             ? `${selectedPlot.LocationCode} — ${selectedPlot.PlotName} (Virtual Grid)`
@@ -462,7 +552,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
-                onClick={() => { setSelectedPlot(null); setPlotPans([]); setAreaModalOpen(true); }}
+                onClick={() => { setSelectedPlot(null); setPlotPans([]); setEditingPlotId(null); setAreaModalOpen(true); }}
               >
                 <ArrowLeft size={14} /> Back to {activeArea.areaCode} Plots
               </button>
@@ -485,22 +575,46 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                         <span className="vp-meta-tag is-patthy">{patthyLabel.toUpperCase()}: P1–P{patthyList.length}</span>
                       )}
                     </div>
-                    <div className="area-legend-inline">
+                    <div className="area-legend-inline" style={{ flexWrap: 'wrap', gap: 10 }}>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${isEditingSelectedPlot ? 'btn-primary' : 'btn-outline'}`}
+                        onClick={() => setEditingPlotId((prev) => (prev === selectedPlot.PlotId ? null : selectedPlot.PlotId))}
+                        title={`Switch pans between ${theppamLabel} and ${patthyLabel}`}
+                      >
+                        <ArrowLeftRight size={13} /> {isEditingSelectedPlot ? 'Done Editing' : `Edit ${theppamLabel} / ${patthyLabel}`}
+                      </button>
                       <span className="plot-legend-item is-green"><i /> OK</span>
                       <span className="plot-legend-item is-yellow"><i /> Warning</span>
                       <span className="plot-legend-item is-red"><i /> Notice</span>
                     </div>
                   </div>
+                  {isEditingSelectedPlot && (
+                    <div
+                      style={{
+                        marginBottom: 8,
+                        padding: '7px 12px',
+                        borderRadius: 8,
+                        background: '#eff6ff',
+                        border: '1px solid #93c5fd',
+                        color: '#1e40af',
+                        fontSize: 12,
+                        fontWeight: 600,
+                      }}
+                    >
+                      Edit Mode Active: Click any pan cell below to convert {theppamLabel} ↔ {patthyLabel}. Changes sync to Daily Pan Reports, Supervisor Entry &amp; all Dashboards.
+                    </div>
+                  )}
                   <div
                     className="vp-basin"
                     style={(() => {
                       const tRows = Math.ceil(theppamList.length / 4);
                       const pRows = Math.ceil(patthyList.length / 4);
-                      const totalRows = Math.max(1, tRows + pRows);
-                      const targetPx = Math.max(14, Math.min(32, Math.floor(390 / totalRows)));
-                      const fontPx = targetPx < 20 ? 10 : targetPx < 25 ? 11 : 12;
+                      const totalRows = Math.max(1, tRows * 2 + pRows);
+                      const targetPx = Math.max(30, Math.min(40, Math.floor(420 / totalRows)));
+                      const fontPx = 11.5;
                       return {
-                        '--vp-cell-h': `min(${targetPx}px, calc((100vh - 220px) / ${totalRows}))`,
+                        '--vp-cell-h': `${targetPx}px`,
                         '--vp-cell-font': `${fontPx}px`,
                       };
                     })()}
@@ -569,6 +683,37 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
 
           return (
             <div className="space-y-3">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  flexWrap: 'wrap',
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                }}
+              >
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: '#334155' }}>
+                  Current Pan Type:{' '}
+                  <span style={{ color: inspectedPan.PanCategory === 'THEPPAM' ? '#0369a1' : '#334155', fontWeight: 800 }}>
+                    {inspectedPan.PanCategory === 'THEPPAM' ? theppamLabel : patthyLabel}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={updatingPanId === inspectedPan.SaltpanId}
+                  onClick={() => handleTogglePanCategory(inspectedPan)}
+                >
+                  <ArrowLeftRight size={13} />{' '}
+                  {updatingPanId === inspectedPan.SaltpanId
+                    ? 'Updating...'
+                    : `Switch to ${inspectedPan.PanCategory === 'THEPPAM' ? patthyLabel : theppamLabel}`}
+                </button>
+              </div>
               {health === 'RED' ? (
                 <div className="alert-banner danger" style={{ marginBottom: 0 }}>
                   <AlertTriangle size={18} style={{ flexShrink: 0 }} />
@@ -683,6 +828,49 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                       </div>
                     </div>
                   )}
+
+                  {(() => {
+                    const photoEntries = (panDetailData?.dailyEntries || []).filter(
+                      (e) => e.DensityPhotoUrl || e.TemperaturePhotoUrl
+                    );
+                    if (photoEntries.length === 0) return null;
+                    return (
+                      <div className="card">
+                        <div className="card-header"><span className="card-title">Daily Entry Photos (Density &amp; Site Evidence)</span></div>
+                        <div className="dash-table-scroll">
+                          <DataTable
+                            keyField="PanEntryId"
+                            rows={photoEntries}
+                            columns={[
+                              { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
+                              { key: 'CurrentDegree', label: 'Density (°Bé)', render: (r) => (r.CurrentDegree != null ? `${r.CurrentDegree}°Bé` : '-') },
+                              {
+                                key: 'DensityPhotoUrl',
+                                label: 'Density Photo',
+                                render: (r) => r.DensityPhotoUrl ? (
+                                  <a href={r.DensityPhotoUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                    <img src={r.DensityPhotoUrl} alt="Density" style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 6, border: '1px solid #cbd5e1' }} />
+                                    <span>View</span>
+                                  </a>
+                                ) : '-',
+                              },
+                              {
+                                key: 'TemperaturePhotoUrl',
+                                label: 'Site / Temp Photo',
+                                render: (r) => r.TemperaturePhotoUrl ? (
+                                  <a href={r.TemperaturePhotoUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                    <img src={r.TemperaturePhotoUrl} alt="Site" style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 6, border: '1px solid #cbd5e1' }} />
+                                    <span>View</span>
+                                  </a>
+                                ) : '-',
+                              },
+                              { key: 'SupervisorName', label: 'Supervisor', render: (r) => r.SupervisorName || '-' },
+                            ]}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <PipeInspectionCard
                     title={`${inspectedPan.PanNumber} — Monthly Pipe Details`}

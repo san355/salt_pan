@@ -4,6 +4,7 @@ const { createNotification } = require('../utils/notificationHelper');
 const { getOperationalRules } = require('../services/alertService');
 const { hasSaltpanAccess } = require('../middleware/rbac');
 const { analyzePipeImage, resolveUploadFilePath } = require('../services/pipeInspectionService');
+const { enrichEntriesWithS3Photos, enrichPipeInspectionsWithS3Photos } = require('../services/s3Service');
 
 function haversineMeters(lat1, lon1, lat2, lon2) {
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -235,12 +236,20 @@ exports.submitPanEntry = async (req, res, next) => {
         if (total > 0) workPct = Number(((done / total) * 100).toFixed(2));
       }
 
+      const settingsRows = await new sql.Request(transaction).query(`
+        SELECT SettingKey, SettingValue FROM dbo.ReportSettings
+        WHERE SettingKey IN ('SALT_HARVESTING_PERIOD_DAYS', 'MEASUREMENT_PERIOD_DAYS')
+      `);
+      const sMap = Object.fromEntries(settingsRows.recordset.map((r) => [r.SettingKey, parseInt(r.SettingValue, 10)]));
+      const saltHarvestDays = Number.isFinite(sMap.SALT_HARVESTING_PERIOD_DAYS) && sMap.SALT_HARVESTING_PERIOD_DAYS > 0 ? sMap.SALT_HARVESTING_PERIOD_DAYS : 15;
+      const measurementDays = Number.isFinite(sMap.MEASUREMENT_PERIOD_DAYS) && sMap.MEASUREMENT_PERIOD_DAYS > 0 ? sMap.MEASUREMENT_PERIOD_DAYS : 7;
+
       const waterSupplyDone = Boolean(e.waterSupplyDone);
       const waterSuppliedDate = waterSupplyDone && e.waterSuppliedDate ? e.waterSuppliedDate : null;
       let expectedHarvestDate = null;
       if ((e.panCategory || target?.PanCategory || 'PATTHY') === 'PATTHY' && waterSupplyDone && waterSuppliedDate) {
         const d = new Date(waterSuppliedDate);
-        d.setUTCDate(d.getUTCDate() + 15);
+        d.setUTCDate(d.getUTCDate() + saltHarvestDays);
         expectedHarvestDate = d.toISOString().slice(0, 10);
       }
 
@@ -260,8 +269,8 @@ exports.submitPanEntry = async (req, res, next) => {
           .input('TemperatureC', sql.Decimal(5, 2), e.temperatureC ?? null)
           .input('HarvestedSaltMT', sql.Decimal(12, 3), e.harvestedSaltMT ?? null)
           .input('GypsumCollectedMT', sql.Decimal(12, 3), e.gypsumMT ?? null)
-          .input('DensityPhotoUrl', sql.NVarChar(500), e.densityPhotoUrl || null)
-          .input('TemperaturePhotoUrl', sql.NVarChar(500), e.temperaturePhotoUrl || null)
+          .input('DensityPhotoUrl', sql.NVarChar(500), null)
+          .input('TemperaturePhotoUrl', sql.NVarChar(500), null)
           .input('DensityPhotoLat', sql.Decimal(10, 7), e.densityPhotoLat ?? null)
           .input('DensityPhotoLng', sql.Decimal(10, 7), e.densityPhotoLng ?? null)
           .input('TemperaturePhotoLat', sql.Decimal(10, 7), e.temperaturePhotoLat ?? null)
@@ -277,8 +286,8 @@ exports.submitPanEntry = async (req, res, next) => {
                 CompletedVerticalLines = @CompletedVerticalLines, CompletedHorizontalLines = @CompletedHorizontalLines,
                 WaterLevelCm = @WaterLevelCm, WaterDepth = @WaterDepth, WaterInflowKL = @WaterInflowKL, CurrentDegree = @CurrentDegree, BrineDensity = @BrineDensity,
                 TemperatureC = @TemperatureC, HarvestedSaltMT = @HarvestedSaltMT, GypsumCollectedMT = @GypsumCollectedMT,
-                DensityPhotoUrl = COALESCE(@DensityPhotoUrl, DensityPhotoUrl),
-                TemperaturePhotoUrl = COALESCE(@TemperaturePhotoUrl, TemperaturePhotoUrl),
+                DensityPhotoUrl = NULL,
+                TemperaturePhotoUrl = NULL,
                 DensityPhotoLat = COALESCE(@DensityPhotoLat, DensityPhotoLat),
                 DensityPhotoLng = COALESCE(@DensityPhotoLng, DensityPhotoLng),
                 TemperaturePhotoLat = COALESCE(@TemperaturePhotoLat, TemperaturePhotoLat),
@@ -336,11 +345,11 @@ exports.submitPanEntry = async (req, res, next) => {
         .input('MachineDowntimeMins', sql.Int, e.machineDowntimeMins ?? null)
         .input('BreakdownDetails', sql.NVarChar(500), e.breakdownDetails || null)
         .input('Remarks', sql.NVarChar(1000), e.remarks || null)
-        .input('PhotoUrls', sql.NVarChar(sql.MAX), e.photoUrls ? JSON.stringify(e.photoUrls) : null)
+        .input('PhotoUrls', sql.NVarChar(sql.MAX), null)
         .input('PanWidthM', sql.Decimal(10, 2), e.panWidthM ?? null)
         .input('PanHeightM', sql.Decimal(10, 2), e.panHeightM ?? null)
-        .input('DensityPhotoUrl', sql.NVarChar(500), e.densityPhotoUrl || null)
-        .input('TemperaturePhotoUrl', sql.NVarChar(500), e.temperaturePhotoUrl || null)
+        .input('DensityPhotoUrl', sql.NVarChar(500), null)
+        .input('TemperaturePhotoUrl', sql.NVarChar(500), null)
         .input('DensityPhotoLat', sql.Decimal(10, 7), e.densityPhotoLat ?? null)
         .input('DensityPhotoLng', sql.Decimal(10, 7), e.densityPhotoLng ?? null)
         .input('TemperaturePhotoLat', sql.Decimal(10, 7), e.temperaturePhotoLat ?? null)
@@ -402,9 +411,9 @@ exports.submitPanEntry = async (req, res, next) => {
         if (expectedHarvestDate) {
           const todayStr = new Date().toISOString().slice(0, 10);
           if (expectedHarvestDate === todayStr) {
-            const msg = `PATTHY SALT HARVEST REMINDER: ${panMaster?.Location || ''} / ${panMaster?.PanNumber || saltpanId} reached 15 days from water supply (${waterSuppliedDate}). Harvest Date is TODAY (${expectedHarvestDate}).`;
+            const msg = `PATTHY SALT HARVEST REMINDER: ${panMaster?.Location || ''} / ${panMaster?.PanNumber || saltpanId} reached ${saltHarvestDays} days from water supply (${waterSuppliedDate}). Harvest Date is TODAY (${expectedHarvestDate}).`;
             await new sql.Request(transaction)
-              .input('Title', sql.NVarChar(200), 'Patthy Salt Harvest Reminder (15 Days)')
+              .input('Title', sql.NVarChar(200), `Patthy Salt Harvest Reminder (${saltHarvestDays} Days)`)
               .input('Message', sql.NVarChar(1000), msg)
               .input('SaltpanId', sql.Int, saltpanId)
               .query(`
@@ -421,7 +430,7 @@ exports.submitPanEntry = async (req, res, next) => {
         }
       } else if (!e.isDraft && entryType === 'INTERVAL') {
         const nextInterval = new Date(entryDate);
-        nextInterval.setUTCDate(nextInterval.getUTCDate() + 7);
+        nextInterval.setUTCDate(nextInterval.getUTCDate() + measurementDays);
         const nextIntervalIso = nextInterval.toISOString().slice(0, 10);
         await new sql.Request(transaction)
           .input('SaltpanId', sql.Int, saltpanId)
@@ -799,7 +808,8 @@ exports.getPanEntries = async (req, res, next) => {
       OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY;
     `);
 
-    res.json({ success: true, data: result.recordset });
+    const enriched = await enrichEntriesWithS3Photos(result.recordset || []);
+    res.json({ success: true, data: enriched });
   } catch (err) {
     next(err);
   }
@@ -966,7 +976,8 @@ exports.getAlerts = async (req, res, next) => {
         WHERE (@ack IS NULL OR a.IsAcknowledged = @ack)
         ORDER BY a.CreatedAt DESC;
       `);
-    res.json({ success: true, data: result.recordset });
+    const enriched = await enrichEntriesWithS3Photos(result.recordset || []);
+    res.json({ success: true, data: enriched });
   } catch (err) {
     next(err);
   }
@@ -997,7 +1008,7 @@ exports.listPipeInspections = async (req, res, next) => {
     const pool = await getPool();
     const saltpanId = req.query.saltpanId ? Number(req.query.saltpanId) : null;
     const aiStatus = (req.query.aiStatus || '').trim().toUpperCase() || null;
-    const conds = ["ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''"];
+    const conds = ['1 = 1'];
     const request = pool.request()
       .input('SaltpanId', sql.Int, saltpanId)
       .input('AiStatus', sql.NVarChar(20), aiStatus);
@@ -1024,7 +1035,7 @@ exports.listPipeInspections = async (req, res, next) => {
       ORDER BY p.InspectionDate DESC, p.InspectionId DESC
     `);
 
-    const rowsWithPhoto = (r.recordset || []).filter((row) => Boolean(resolveUploadFilePath(row.PhotoUrl)));
+    const rowsWithPhoto = await enrichPipeInspectionsWithS3Photos(r.recordset || []);
     res.json({ success: true, data: rowsWithPhoto });
   } catch (err) {
     next(err);
@@ -1099,7 +1110,7 @@ exports.createPipeInspection = async (req, res, next) => {
       .input('SaltpanId', sql.Int, sid)
       .input('InspectionDate', sql.Date, iDate)
       .input('InspectionMonth', sql.Char(7), iMonth)
-      .input('PhotoUrl', sql.NVarChar(500), photoUrl)
+      .input('PhotoUrl', sql.NVarChar(500), null)
       .input('AiStatus', sql.NVarChar(20), ai.aiStatus)
       .input('DirtPercentage', sql.Decimal(5, 2), ai.dirtPercentage)
       .input('CleanPercentage', sql.Decimal(5, 2), ai.cleanPercentage)
@@ -1120,9 +1131,15 @@ exports.createPipeInspection = async (req, res, next) => {
       `);
     const saved = ins.recordset[0];
 
-    const nextDue = new Date(`${iDate}T00:00:00Z`);
-    nextDue.setUTCMonth(nextDue.getUTCMonth() + 1);
-    const nextDueIso = nextDue.toISOString().slice(0, 10);
+    const addOneMonthSafe = (isoDate) => {
+      const [y, m, d] = String(isoDate).slice(0, 10).split('-').map(Number);
+      const targetYear = m === 12 ? y + 1 : y;
+      const targetMonth = m === 12 ? 1 : m + 1;
+      const maxDay = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+      const clampedDay = Math.min(d, maxDay);
+      return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+    };
+    const nextDueIso = addOneMonthSafe(iDate);
 
     await new sql.Request(transaction)
       .input('SaltpanId', sql.Int, sid)
@@ -1215,19 +1232,21 @@ exports.markPipeCleaned = async (req, res, next) => {
     const ai = await analyzePipeImage({ photoUrl: proofPhotoUrl, clientMetrics });
     const todayStr = new Date().toISOString().slice(0, 10);
     const iMonth = todayStr.slice(0, 7);
-    const nextDue = new Date(`${todayStr}T00:00:00Z`);
-    nextDue.setUTCMonth(nextDue.getUTCMonth() + 1);
-    const nextDueStr = nextDue.toISOString().slice(0, 10);
+    const [ny, nm, nd] = todayStr.split('-').map(Number);
+    const ty = nm === 12 ? ny + 1 : ny;
+    const tm = nm === 12 ? 1 : nm + 1;
+    const maxDay = new Date(Date.UTC(ty, tm, 0)).getUTCDate();
+    const nextDueStr = `${ty}-${String(tm).padStart(2, '0')}-${String(Math.min(nd, maxDay)).padStart(2, '0')}`;
 
     await transaction.begin();
 
     const upd = await new sql.Request(transaction)
       .input('Id', sql.Int, inspectionId)
-      .input('ProofPhotoUrl', sql.NVarChar(500), proofPhotoUrl)
+      .input('ProofPhotoUrl', sql.NVarChar(500), null)
       .query(`
         UPDATE dbo.PanPipeInspections
         SET SupervisorCleaned = 1,
-            CleanedProofPhotoUrl = @ProofPhotoUrl,
+            CleanedProofPhotoUrl = NULL,
             CleanedAt = SYSUTCDATETIME(),
             UpdatedAt = SYSUTCDATETIME()
         OUTPUT INSERTED.*
@@ -1239,7 +1258,7 @@ exports.markPipeCleaned = async (req, res, next) => {
       .input('SaltpanId', sql.Int, row.SaltpanId)
       .input('InspectionDate', sql.Date, todayStr)
       .input('InspectionMonth', sql.Char(7), iMonth)
-      .input('PhotoUrl', sql.NVarChar(500), proofPhotoUrl)
+      .input('PhotoUrl', sql.NVarChar(500), null)
       .input('AiStatus', sql.NVarChar(20), ai.aiStatus)
       .input('DirtPercentage', sql.Decimal(5, 2), ai.dirtPercentage)
       .input('CleanPercentage', sql.Decimal(5, 2), ai.cleanPercentage)

@@ -2402,9 +2402,9 @@
 .vp-grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0;
+  gap: 3px;
   margin: 0;
-  padding: 0;
+  padding: 3px;
 }
 
 .vp-cell {
@@ -2450,8 +2450,12 @@
   outline: 1.5px solid #92774f;
 }
 
+.vp-cell.is-theppam,
 .vp-cell-theppam {
   height: calc(var(--vp-cell-h, 30px) * 2);
+}
+
+.vp-cell-theppam {
   color: #0c4a6e;
   background: linear-gradient(135deg, #e0f2fe 0%, #bae6fd 100%);
   border-color: #7dd3fc;

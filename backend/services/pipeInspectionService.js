@@ -3,6 +3,7 @@ const path = require('path');
 const jpeg = require('jpeg-js');
 const { PNG } = require('pngjs');
 const { UPLOAD_ROOT } = require('../middleware/upload');
+const { extractS3Key, getObjectFromS3 } = require('./s3Service');
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -13,10 +14,17 @@ function round2(n) {
 }
 
 function resolveUploadFilePath(photoUrl = '') {
+  const s3Key = extractS3Key(photoUrl);
+  if (s3Key) return s3Key;
   const cleanName = path.basename(String(photoUrl || '').split('?')[0]);
   if (!cleanName) return null;
-  const full = path.join(UPLOAD_ROOT, cleanName);
-  return fs.existsSync(full) ? full : null;
+  const candidates = [
+    path.join(UPLOAD_ROOT, cleanName),
+    path.join(UPLOAD_ROOT, 'pipe-entry-image', cleanName),
+    path.join(UPLOAD_ROOT, 'density-entry-image', cleanName),
+    path.join(UPLOAD_ROOT, 'labour-entry-image', cleanName),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
 }
 
 function detectMimeType(filePath) {
@@ -26,14 +34,12 @@ function detectMimeType(filePath) {
   return 'image/jpeg';
 }
 
-async function tryGeminiPipeVision(filePath) {
+async function tryGeminiPipeVision(bytes, mimeType = 'image/jpeg') {
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || !filePath) return null;
+  if (!apiKey || !bytes) return null;
 
   const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-  const bytes = fs.readFileSync(filePath);
-  const mimeType = detectMimeType(filePath);
 
   const prompt = [
     'You are inspecting a saltpan water/brine supply pipe photo uploaded by a field supervisor.',
@@ -78,9 +84,9 @@ async function tryGeminiPipeVision(filePath) {
   };
 }
 
-function decodeImagePixels(filePath) {
-  const buf = fs.readFileSync(filePath);
-  const ext = path.extname(filePath).toLowerCase();
+function decodeImagePixelsFromBuffer(buf, fileName = '') {
+  if (!buf || buf.length === 0) return null;
+  const ext = path.extname(fileName || '').toLowerCase();
   if (ext === '.png' || (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)) {
     const png = PNG.sync.read(buf);
     return { width: png.width, height: png.height, data: png.data };
@@ -177,21 +183,39 @@ function analyzePixelBuffer({ width, height, data }) {
 }
 
 async function analyzePipeImage({ photoUrl, clientMetrics = null }) {
-  const filePath = resolveUploadFilePath(photoUrl);
-  if (!filePath) {
-    throw new Error('Uploaded pipe photo file could not be found on server');
+  const s3Key = extractS3Key(photoUrl);
+  let bytes = null;
+  let mimeType = 'image/jpeg';
+  let fileNameForExt = photoUrl || 'photo.jpg';
+
+  if (s3Key) {
+    const s3Obj = await getObjectFromS3(s3Key);
+    if (!s3Obj || !s3Obj.buffer) {
+      throw new Error('Uploaded pipe photo could not be found in S3');
+    }
+    bytes = s3Obj.buffer;
+    mimeType = s3Obj.contentType || detectMimeType(s3Key);
+    fileNameForExt = s3Key;
+  } else {
+    const filePath = resolveUploadFilePath(photoUrl);
+    if (!filePath) {
+      throw new Error('Uploaded pipe photo file could not be found on server');
+    }
+    bytes = fs.readFileSync(filePath);
+    mimeType = detectMimeType(filePath);
+    fileNameForExt = filePath;
   }
 
   if (process.env.GEMINI_API_KEY) {
     try {
-      const geminiResult = await tryGeminiPipeVision(filePath);
+      const geminiResult = await tryGeminiPipeVision(bytes, mimeType);
       if (geminiResult) return geminiResult;
     } catch (err) {
       console.warn('[Pipe AI] Gemini Vision fallback to CV Pixel Analyzer:', err.message);
     }
   }
 
-  const decoded = decodeImagePixels(filePath);
+  const decoded = decodeImagePixelsFromBuffer(bytes, fileNameForExt);
   if (decoded && decoded.width > 0 && decoded.height > 0) {
     return analyzePixelBuffer(decoded);
   }

@@ -788,6 +788,372 @@ async function recordSalaryPayment(req, res, next) {
   }
 }
 
+let ganganiTableEnsured = false;
+async function ensureGanganisTable() {
+  if (ganganiTableEnsured) return;
+  await executeQuery(`
+    IF OBJECT_ID('dbo.Ganganis', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.Ganganis (
+        GanganiId INT IDENTITY(1,1) PRIMARY KEY,
+        GanganiName NVARCHAR(150) NOT NULL,
+        AreaName NVARCHAR(150) NOT NULL,
+        ChosenPlotIds NVARCHAR(MAX) NULL,
+        ChosenPlotNames NVARCHAR(MAX) NULL,
+        CreatedBy INT NULL,
+        IsActive BIT NOT NULL DEFAULT 1,
+        CreatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        UpdatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+      );
+    END
+  `);
+  ganganiTableEnsured = true;
+}
+
+async function listGanganis(req, res, next) {
+  try {
+    await ensureGanganisTable();
+    const r = await executeQuery(`
+      SELECT GanganiId, GanganiName, AreaName, ChosenPlotIds, ChosenPlotNames, CreatedBy, IsActive, CreatedAt, UpdatedAt
+      FROM dbo.Ganganis
+      WHERE IsActive = 1
+      ORDER BY GanganiId DESC
+    `);
+    const rows = (r.recordset || []).map((row) => {
+      let plotIds = [];
+      let plotNames = [];
+      try {
+        plotIds = row.ChosenPlotIds ? JSON.parse(row.ChosenPlotIds) : [];
+      } catch { plotIds = []; }
+      try {
+        plotNames = row.ChosenPlotNames ? JSON.parse(row.ChosenPlotNames) : [];
+      } catch {
+        plotNames = row.ChosenPlotNames ? String(row.ChosenPlotNames).split(',').map((s) => s.trim()).filter(Boolean) : [];
+      }
+      return { ...row, plotIds, plotNames };
+    });
+    res.json({ success: true, data: rows });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createGangani(req, res, next) {
+  try {
+    await ensureGanganisTable();
+    const ganganiName = String(req.body?.ganganiName || '').trim();
+    const areaName = String(req.body?.areaName || '').trim();
+    const plotIds = Array.isArray(req.body?.plotIds) ? req.body.plotIds.map(Number).filter(Number.isFinite) : [];
+    const plotNames = Array.isArray(req.body?.plotNames) ? req.body.plotNames.map((s) => String(s).trim()).filter(Boolean) : [];
+
+    if (!ganganiName) throw new ApiError(400, 'Gangani name is required');
+    if (!areaName) throw new ApiError(400, 'Area is required');
+    if (plotIds.length === 0 && plotNames.length === 0) throw new ApiError(400, 'Please choose at least one plot');
+
+    const r = await executeQuery(
+      `INSERT INTO dbo.Ganganis (GanganiName, AreaName, ChosenPlotIds, ChosenPlotNames, CreatedBy, IsActive)
+       OUTPUT INSERTED.*
+       VALUES (@GanganiName, @AreaName, @ChosenPlotIds, @ChosenPlotNames, @CreatedBy, 1)`,
+      [
+        { name: 'GanganiName', type: sql.NVarChar(150), value: ganganiName },
+        { name: 'AreaName', type: sql.NVarChar(150), value: areaName },
+        { name: 'ChosenPlotIds', type: sql.NVarChar(sql.MAX), value: JSON.stringify(plotIds) },
+        { name: 'ChosenPlotNames', type: sql.NVarChar(sql.MAX), value: JSON.stringify(plotNames) },
+        { name: 'CreatedBy', type: sql.Int, value: req.user?.userId || null },
+      ]
+    );
+    const created = r.recordset[0];
+    res.status(201).json({
+      success: true,
+      data: { ...created, plotIds, plotNames },
+      message: 'Gangani added successfully',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateGangani(req, res, next) {
+  try {
+    await ensureGanganisTable();
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Invalid Gangani ID');
+    const ganganiName = String(req.body?.ganganiName || '').trim();
+    const areaName = String(req.body?.areaName || '').trim();
+    const plotIds = Array.isArray(req.body?.plotIds) ? req.body.plotIds.map(Number).filter(Number.isFinite) : [];
+    const plotNames = Array.isArray(req.body?.plotNames) ? req.body.plotNames.map((s) => String(s).trim()).filter(Boolean) : [];
+
+    if (!ganganiName) throw new ApiError(400, 'Gangani name is required');
+    if (!areaName) throw new ApiError(400, 'Area is required');
+    if (plotIds.length === 0 && plotNames.length === 0) throw new ApiError(400, 'Please choose at least one plot');
+
+    const r = await executeQuery(
+      `UPDATE dbo.Ganganis
+       SET GanganiName = @GanganiName,
+           AreaName = @AreaName,
+           ChosenPlotIds = @ChosenPlotIds,
+           ChosenPlotNames = @ChosenPlotNames,
+           UpdatedAt = SYSUTCDATETIME()
+       OUTPUT INSERTED.*
+       WHERE GanganiId = @GanganiId AND IsActive = 1`,
+      [
+        { name: 'GanganiId', type: sql.Int, value: id },
+        { name: 'GanganiName', type: sql.NVarChar(150), value: ganganiName },
+        { name: 'AreaName', type: sql.NVarChar(150), value: areaName },
+        { name: 'ChosenPlotIds', type: sql.NVarChar(sql.MAX), value: JSON.stringify(plotIds) },
+        { name: 'ChosenPlotNames', type: sql.NVarChar(sql.MAX), value: JSON.stringify(plotNames) },
+      ]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Gangani not found');
+    res.json({
+      success: true,
+      data: { ...r.recordset[0], plotIds, plotNames },
+      message: 'Gangani updated successfully',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteGangani(req, res, next) {
+  try {
+    await ensureGanganisTable();
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Invalid Gangani ID');
+    const r = await executeQuery(
+      `UPDATE dbo.Ganganis SET IsActive = 0, UpdatedAt = SYSUTCDATETIME() OUTPUT INSERTED.GanganiId WHERE GanganiId = @GanganiId AND IsActive = 1`,
+      [{ name: 'GanganiId', type: sql.Int, value: id }]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Gangani not found');
+    res.json({ success: true, message: 'Gangani deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+let ganganiLabourTableEnsured = false;
+async function ensureGanganiLabourTable() {
+  if (ganganiLabourTableEnsured) return;
+  await executeQuery(`
+    IF OBJECT_ID('dbo.GanganiLabourEntries', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.GanganiLabourEntries (
+        EntryId INT IDENTITY(1,1) PRIMARY KEY,
+        EntryDate DATE NOT NULL,
+        GanganiId INT NOT NULL,
+        GanganiName NVARCHAR(150) NOT NULL,
+        AreaName NVARCHAR(150) NULL,
+        WorkerCategory NVARCHAR(30) NOT NULL,
+        LabourCount INT NOT NULL,
+        PerSalary DECIMAL(12,2) NOT NULL,
+        TotalSalary DECIMAL(14,2) NOT NULL,
+        EnteredBy INT NULL,
+        EnteredByName NVARCHAR(150) NULL,
+        IsActive BIT NOT NULL DEFAULT 1,
+        CreatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+      );
+    END
+  `);
+  ganganiLabourTableEnsured = true;
+}
+
+async function listGanganiEntries(req, res, next) {
+  try {
+    await ensureGanganiLabourTable();
+    const r = await executeQuery(`
+      SELECT EntryId, EntryDate, GanganiId, GanganiName, AreaName, WorkerCategory,
+             LabourCount, PerSalary, TotalSalary, EnteredBy, EnteredByName, CreatedAt
+      FROM dbo.GanganiLabourEntries
+      WHERE IsActive = 1
+      ORDER BY EntryDate DESC, EntryId DESC
+    `);
+    res.json({ success: true, data: r.recordset || [] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getGanganiWeeklySummary(req, res, next) {
+  try {
+    await ensureGanganiLabourTable();
+    const r = await executeQuery(`
+      SELECT
+        DATEADD(day, (DATEDIFF(day, '1900-01-01', EntryDate) / 7) * 7, '1900-01-01') AS WeekStart,
+        DATEADD(day, ((DATEDIFF(day, '1900-01-01', EntryDate) / 7) * 7) + 6, '1900-01-01') AS WeekEnd,
+        GanganiId,
+        GanganiName,
+        AreaName,
+        WorkerCategory,
+        SUM(LabourCount) AS TotalLabourCount,
+        SUM(TotalSalary) AS TotalSalary,
+        COUNT(*) AS EntryCount
+      FROM dbo.GanganiLabourEntries
+      WHERE IsActive = 1
+      GROUP BY
+        DATEADD(day, (DATEDIFF(day, '1900-01-01', EntryDate) / 7) * 7, '1900-01-01'),
+        DATEADD(day, ((DATEDIFF(day, '1900-01-01', EntryDate) / 7) * 7) + 6, '1900-01-01'),
+        GanganiId,
+        GanganiName,
+        AreaName,
+        WorkerCategory
+      ORDER BY WeekStart DESC, GanganiName ASC, WorkerCategory ASC
+    `);
+    res.json({ success: true, data: r.recordset || [] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createGanganiEntry(req, res, next) {
+  try {
+    await ensureGanganisTable();
+    await ensureGanganiLabourTable();
+    const entryDate = String(req.body?.entryDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const ganganiId = parseInt(req.body?.ganganiId, 10);
+    const labourCount = parseInt(req.body?.labourCount, 10);
+    const perSalary = Number(req.body?.perSalary);
+
+    if (!Number.isInteger(ganganiId) || ganganiId <= 0) {
+      throw new ApiError(400, 'Please choose a Gangani');
+    }
+    const rawCat = String(req.body?.workerCategory || '').trim();
+    if (!rawCat) {
+      throw new ApiError(400, 'Please choose a category');
+    }
+    const workerCategory = rawCat.slice(0, 100);
+    if (!Number.isInteger(labourCount) || labourCount <= 0) {
+      throw new ApiError(400, 'Labour count must be greater than 0');
+    }
+    if (!Number.isFinite(perSalary) || perSalary < 0) {
+      throw new ApiError(400, 'Per salary must be 0 or greater');
+    }
+
+    const gRes = await executeQuery(
+      `SELECT TOP 1 GanganiId, GanganiName, AreaName FROM dbo.Ganganis WHERE GanganiId = @GanganiId AND IsActive = 1`,
+      [{ name: 'GanganiId', type: sql.Int, value: ganganiId }]
+    );
+    const gangani = gRes.recordset[0];
+    if (!gangani) throw new ApiError(404, 'Selected Gangani not found');
+
+    const totalSalary = Number((labourCount * perSalary).toFixed(2));
+    const ins = await executeQuery(
+      `INSERT INTO dbo.GanganiLabourEntries
+        (EntryDate, GanganiId, GanganiName, AreaName, WorkerCategory, LabourCount, PerSalary, TotalSalary, EnteredBy, EnteredByName, IsActive)
+       OUTPUT INSERTED.*
+       VALUES
+        (@EntryDate, @GanganiId, @GanganiName, @AreaName, @WorkerCategory, @LabourCount, @PerSalary, @TotalSalary, @EnteredBy, @EnteredByName, 1)`,
+      [
+        { name: 'EntryDate', type: sql.Date, value: entryDate },
+        { name: 'GanganiId', type: sql.Int, value: gangani.GanganiId },
+        { name: 'GanganiName', type: sql.NVarChar(150), value: gangani.GanganiName },
+        { name: 'AreaName', type: sql.NVarChar(150), value: gangani.AreaName || null },
+        { name: 'WorkerCategory', type: sql.NVarChar(100), value: workerCategory },
+        { name: 'LabourCount', type: sql.Int, value: labourCount },
+        { name: 'PerSalary', type: sql.Decimal(12, 2), value: perSalary },
+        { name: 'TotalSalary', type: sql.Decimal(14, 2), value: totalSalary },
+        { name: 'EnteredBy', type: sql.Int, value: req.user?.userId || null },
+        { name: 'EnteredByName', type: sql.NVarChar(150), value: req.user?.fullName || req.user?.username || null },
+      ]
+    );
+    res.status(201).json({
+      success: true,
+      data: ins.recordset[0],
+      message: 'Gangani labour entry saved',
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteGanganiEntry(req, res, next) {
+  try {
+    await ensureGanganiLabourTable();
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Invalid entry ID');
+    const r = await executeQuery(
+      `UPDATE dbo.GanganiLabourEntries SET IsActive = 0 OUTPUT INSERTED.EntryId WHERE EntryId = @EntryId AND IsActive = 1`,
+      [{ name: 'EntryId', type: sql.Int, value: id }]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Entry not found');
+    res.json({ success: true, message: 'Entry deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+let ganganiCategoriesTableEnsured = false;
+async function ensureGanganiCategoriesTable() {
+  if (ganganiCategoriesTableEnsured) return;
+  await executeQuery(`
+    IF OBJECT_ID('dbo.GanganiCategories', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.GanganiCategories (
+        CategoryId INT IDENTITY(1,1) PRIMARY KEY,
+        CategoryName NVARCHAR(100) NOT NULL,
+        IsActive BIT NOT NULL DEFAULT 1,
+        CreatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+      );
+    END
+    IF NOT EXISTS (SELECT 1 FROM dbo.GanganiCategories WHERE IsActive = 1)
+    BEGIN
+      INSERT INTO dbo.GanganiCategories (CategoryName, IsActive)
+      VALUES ('Male', 1), ('Female', 1), ('Water Man', 1);
+    END
+  `);
+  ganganiCategoriesTableEnsured = true;
+}
+
+async function listGanganiCategories(req, res, next) {
+  try {
+    await ensureGanganiCategoriesTable();
+    const r = await executeQuery(`
+      SELECT CategoryId, CategoryName, CreatedAt
+      FROM dbo.GanganiCategories
+      WHERE IsActive = 1
+      ORDER BY CategoryId ASC
+    `);
+    res.json({ success: true, data: r.recordset || [] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createGanganiCategory(req, res, next) {
+  try {
+    await ensureGanganiCategoriesTable();
+    const categoryName = String(req.body?.categoryName || '').trim();
+    if (!categoryName) throw new ApiError(400, 'Category name is required');
+    const dup = await executeQuery(
+      `SELECT TOP 1 CategoryId FROM dbo.GanganiCategories WHERE IsActive = 1 AND LOWER(LTRIM(RTRIM(CategoryName))) = LOWER(@CategoryName)`,
+      [{ name: 'CategoryName', type: sql.NVarChar(100), value: categoryName }]
+    );
+    if (dup.recordset[0]) throw new ApiError(409, 'Category already exists');
+    const ins = await executeQuery(
+      `INSERT INTO dbo.GanganiCategories (CategoryName, IsActive) OUTPUT INSERTED.* VALUES (@CategoryName, 1)`,
+      [{ name: 'CategoryName', type: sql.NVarChar(100), value: categoryName }]
+    );
+    res.status(201).json({ success: true, data: ins.recordset[0], message: 'Category added' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteGanganiCategory(req, res, next) {
+  try {
+    await ensureGanganiCategoriesTable();
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) throw new ApiError(400, 'Invalid category ID');
+    const r = await executeQuery(
+      `UPDATE dbo.GanganiCategories SET IsActive = 0 OUTPUT INSERTED.CategoryId WHERE CategoryId = @CategoryId AND IsActive = 1`,
+      [{ name: 'CategoryId', type: sql.Int, value: id }]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Category not found');
+    res.json({ success: true, message: 'Category deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listAttendance,
   markAttendance,
@@ -802,4 +1168,15 @@ module.exports = {
   reviewWorkerPermissionRequest,
   getSalaryLedgerSummary,
   recordSalaryPayment,
+  listGanganis,
+  createGangani,
+  updateGangani,
+  deleteGangani,
+  listGanganiCategories,
+  createGanganiCategory,
+  deleteGanganiCategory,
+  listGanganiEntries,
+  getGanganiWeeklySummary,
+  createGanganiEntry,
+  deleteGanganiEntry,
 };
