@@ -220,7 +220,7 @@ async function listSupervisorPanAssignments(req, res, next) {
              lp.LocationCode, lp.PatthyCount, lp.TheppamCount, lp.TheppamHasStar
       FROM dbo.UserSaltpanAssignments usa
       INNER JOIN dbo.Saltpans s ON s.SaltpanId = usa.SaltpanId
-      INNER JOIN dbo.LocationPlots lp ON lp.SaltpanId = s.SaltpanId
+      LEFT JOIN dbo.LocationPlots lp ON lp.LocationCode = s.Location
       WHERE usa.IsActive = 1 AND s.IsActive = 1
       ORDER BY usa.UserId, lp.LocationCode, lp.PlotOrder
     `);

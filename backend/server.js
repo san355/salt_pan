@@ -27,7 +27,14 @@ const auditNotificationRoutes = require('./routes/auditNotificationRoutes');
 const reportRoutes = require('./routes/reportRoutes');
 const dashboardRoutes = require('./routes/dashboardRoutes');
 const locationPlotRoutes = require('./routes/locationPlotRoutes');
+const auditAlertRoutes = require('./routes/auditAlertRoutes');
+const fieldRoutes = require('./routes/fieldRoutes');
+const monitoringRoutes = require('./routes/monitoringRoutes');
+const panTargetRoutes = require('./routes/panTargetRoutes');
+const panOperationsRoutes = require('./routes/panOperationsRoutes');
+const crystallizerCycleRoutes = require('./routes/crystallizerCycleRoutes');
 const { startBackgroundScheduler, stopBackgroundScheduler } = require('./services/schedulerService');
+const { startReminderScheduler } = require('./services/reminderScheduler');
 
 const app = express();
 
@@ -97,6 +104,12 @@ app.use('/api', auditNotificationRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/location-plots', locationPlotRoutes);
+app.use('/api', auditAlertRoutes);
+app.use('/api', fieldRoutes);
+app.use('/api', monitoringRoutes);
+app.use('/api/pan-targets', panTargetRoutes);
+app.use('/api/pan-operations', panOperationsRoutes);
+app.use('/api/crystallizer-cycles', crystallizerCycleRoutes);
 
 // 404 & Centralized Error Handler
 app.use(notFoundHandler);
@@ -109,6 +122,7 @@ const server = app.listen(config.port, async () => {
     await getPool();
     console.log(`Connected to Microsoft SQL Server (${config.db.server} / ${config.db.database})`);
     startBackgroundScheduler();
+    startReminderScheduler();
   } catch (err) {
     console.error('[Startup Warning] Could not connect to SQL Server:', err.message);
   }

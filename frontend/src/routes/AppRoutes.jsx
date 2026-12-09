@@ -21,6 +21,10 @@ import PlotWiseEntriesPage from '../modules/PlotWiseEntriesPage';
 import UserPanAssignmentsPage from '../modules/UserPanAssignmentsPage';
 import AllPansPage from '../modules/AllPansPage';
 import ExceptionsPage from '../modules/ExceptionsPage';
+import TargetConfigurationPage from '../modules/TargetConfigurationPage';
+import DailyPanEntryPage from '../modules/DailyPanEntryPage';
+import CrystallizerCyclePage from '../modules/CrystallizerCyclePage';
+import DailyValidationApprovalPage from '../modules/DailyValidationApprovalPage';
 
 function ProtectedRoute({ children, roles }) {
   const { user, loading } = useAuth();
@@ -79,6 +83,10 @@ export default function AppRoutes() {
         <Route path="all-pans" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><AllPansPage /></ProtectedRoute>} />
         <Route path="user-pan-assignments" element={<ProtectedRoute roles={['MANAGER', 'MD']}><UserPanAssignmentsPage /></ProtectedRoute>} />
         <Route path="exceptions" element={<ProtectedRoute roles={['MANAGER', 'MD']}><ExceptionsPage /></ProtectedRoute>} />
+        <Route path="production/targets" element={<ProtectedRoute roles={['MANAGER', 'MD', 'ADMIN']}><TargetConfigurationPage /></ProtectedRoute>} />
+        <Route path="production/pan-entry" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'ADMIN']}><DailyPanEntryPage /></ProtectedRoute>} />
+        <Route path="production/crystallizer-cycles" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'ADMIN']}><CrystallizerCyclePage /></ProtectedRoute>} />
+        <Route path="production/validation-approval" element={<ProtectedRoute roles={['MANAGER', 'MD', 'ADMIN']}><DailyValidationApprovalPage /></ProtectedRoute>} />
         <Route path="users" element={<ProtectedRoute roles={['MD']}><AdminUsersSettingsPage /></ProtectedRoute>} />
         <Route path="profile" element={<ProfileSecurityPage />} />
       </Route>

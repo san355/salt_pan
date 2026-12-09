@@ -1,0 +1,384 @@
+const { getPool, sql } = require('../config/db');
+
+/**
+ * Automatic Target Validation Engine
+ * Evaluates a daily pan entry against its effective manager-approved target.
+ */
+async function validatePanEntry(transaction, entry, target, stages, dimensions) {
+  const results = [];
+  let overallStatus = 'NORMAL';
+  let isPoisonCritical = false;
+  let detectedStageNumber = null;
+
+  const addResult = (ruleName, expectedValue, actualValue, status, severity, message) => {
+    results.push({ ruleName, expectedValue, actualValue, status, severity, message });
+    if (severity === 'CRITICAL') overallStatus = 'CRITICAL';
+    else if (severity === 'HIGH' && overallStatus !== 'CRITICAL') overallStatus = 'OUT OF RANGE';
+    else if (severity === 'WARNING' && !['CRITICAL', 'OUT OF RANGE'].includes(overallStatus)) overallStatus = 'WARNING';
+  };
+
+  const degree = entry.currentDegree ?? entry.brineDensity ?? entry.headDegree ?? null;
+
+  // 1. Pump Degree Validation (7-24° Bé & 17 stages)
+  if (entry.panCategory === 'PUMP' && degree != null) {
+    const minD = target?.PumpStartDegree ?? 7;
+    const maxD = target?.PumpEndDegree ?? 24;
+    if (degree < minD || degree > maxD) {
+      addResult('Pump Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'OUT OF RANGE', 'HIGH',
+        `Pump degree ${degree}° Bé is outside configured range (${minD}° - ${maxD}° Bé).`);
+    } else {
+      // Detect sequential stage [min, max) except last stage [23, 24]
+      const matched = (stages || []).find((s, idx) =>
+        idx === stages.length - 1 ? (degree >= s.MinDegree && degree <= s.MaxDegree) : (degree >= s.MinDegree && degree < s.MaxDegree)
+      );
+      if (matched) detectedStageNumber = matched.StageNumber;
+      addResult('Pump Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé (Stage ${detectedStageNumber || '-'})`, 'WITHIN RANGE', 'NORMAL',
+        `Pump degree ${degree}° Bé is within operating range.`);
+    }
+  }
+
+  // 2. Patthy Degree Validation (24-26° Bé, >26° Bé = POISON / CRITICAL)
+  if (entry.panCategory === 'PATTHY' && degree != null) {
+    const minD = target?.PatthyMinDegree ?? 24;
+    const maxD = target?.PatthyMaxDegree ?? 26;
+    const poisonD = target?.PatthyPoisonThreshold ?? 26;
+
+    if (degree > poisonD) {
+      isPoisonCritical = true;
+      addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'CRITICAL', 'CRITICAL',
+        `POISON / CRITICAL: Patthy degree ${degree}° Bé exceeds ${poisonD}° Bé threshold! Immediate action required.`);
+    } else if (degree < minD) {
+      addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'BELOW TARGET', 'WARNING',
+        `Patthy degree ${degree}° Bé is below configured range (${minD}° - ${maxD}° Bé).`);
+    } else {
+      addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'WITHIN RANGE', 'NORMAL',
+        `Patthy degree ${degree}° Bé is within configured range.`);
+    }
+  }
+
+  // 3. Temperature Validation
+  if (entry.temperatureC != null && target && (target.TempMin != null || target.TempMax != null)) {
+    const tMin = target.TempMin ?? -999;
+    const tMax = target.TempMax ?? 999;
+    if (entry.temperatureC < tMin || entry.temperatureC > tMax) {
+      addResult('Temperature', `${target.TempMin ?? '-'} - ${target.TempMax ?? '-'} °C`, `${entry.temperatureC} °C`,
+        'OUT OF RANGE', 'WARNING', `Temperature ${entry.temperatureC} °C is outside target range.`);
+    }
+  }
+
+  // 4. Water Level Validation
+  if (entry.waterLevelCm != null && target && (target.WaterLevelMinCm != null || target.WaterLevelMaxCm != null)) {
+    const wMin = target.WaterLevelMinCm ?? 0;
+    const wMax = target.WaterLevelMaxCm ?? 99999;
+    if (entry.waterLevelCm < wMin || entry.waterLevelCm > wMax) {
+      addResult('Water Level', `${target.WaterLevelMinCm ?? '-'} - ${target.WaterLevelMaxCm ?? '-'} cm`, `${entry.waterLevelCm} cm`,
+        'OUT OF RANGE', 'WARNING', `Water level ${entry.waterLevelCm} cm is outside target range.`);
+    }
+  }
+
+  // 5. Vertical & Horizontal Harvesting Progress
+  if (dimensions && (entry.completedVerticalLines != null || entry.completedHorizontalLines != null)) {
+    const targetLines = (dimensions.VerticalLineCount || 0) + (dimensions.HorizontalLineCount || 0);
+    const doneLines = (entry.completedVerticalLines || 0) + (entry.completedHorizontalLines || 0);
+    if (targetLines > 0 && doneLines < (dimensions.ExpectedCompletedLines || 0)) {
+      addResult('Harvesting Lines', `${dimensions.ExpectedCompletedLines} lines`, `${doneLines} lines`,
+        'BELOW TARGET', 'WARNING', `Completed harvesting lines (${doneLines}) below target (${dimensions.ExpectedCompletedLines}).`);
+    }
+  }
+
+  return { overallStatus, isPoisonCritical, detectedStageNumber, results };
+}
+
+exports.submitPanEntry = async (req, res, next) => {
+  const pool = await getPool();
+  const transaction = new sql.Transaction(pool);
+  try {
+    const entries = Array.isArray(req.body.entries) ? req.body.entries : [req.body];
+    if (entries.length === 0) {
+      return res.status(400).json({ success: false, message: 'No entries provided' });
+    }
+
+    await transaction.begin();
+    const saved = [];
+
+    for (const e of entries) {
+      const saltpanId = Number(e.saltpanId);
+      const entryDate = e.entryDate || new Date().toISOString().slice(0, 10);
+
+      // Fetch effective target for this pan
+      const targetRes = await new sql.Request(transaction)
+        .input('saltpanId', sql.Int, saltpanId)
+        .input('entryDate', sql.Date, entryDate)
+        .query(`
+          SELECT TOP 1 * FROM dbo.PanTargets
+          WHERE SaltpanId = @saltpanId AND IsActive = 1 AND EffectiveDate <= @entryDate
+          ORDER BY EffectiveDate DESC, TargetId DESC
+        `);
+      const target = targetRes.recordset[0] || null;
+
+      let stages = [];
+      let dimensions = null;
+      if (target) {
+        const [stRes, dimRes] = await Promise.all([
+          new sql.Request(transaction).input('tid', sql.Int, target.TargetId)
+            .query('SELECT * FROM dbo.PanTargetDegreeStages WHERE TargetId = @tid ORDER BY StageNumber'),
+          new sql.Request(transaction).input('tid', sql.Int, target.TargetId)
+            .query('SELECT * FROM dbo.PanDimensions WHERE TargetId = @tid'),
+        ]);
+        stages = stRes.recordset;
+        dimensions = dimRes.recordset[0] || null;
+      }
+
+      const validation = e.isDraft
+        ? { overallStatus: 'PENDING MANAGER REVIEW', isPoisonCritical: false, detectedStageNumber: null, results: [] }
+        : await validatePanEntry(transaction, e, target, stages, dimensions);
+
+      // Auto-calculate work completion %
+      let workPct = e.workCompletionPct ?? null;
+      if (workPct == null && (e.totalVerticalLines || e.totalHorizontalLines)) {
+        const total = (e.totalVerticalLines || 0) + (e.totalHorizontalLines || 0);
+        const done = (e.completedVerticalLines || 0) + (e.completedHorizontalLines || 0);
+        if (total > 0) workPct = Number(((done / total) * 100).toFixed(2));
+      }
+
+      const insertRes = await new sql.Request(transaction)
+        .input('SaltpanId', sql.Int, saltpanId)
+        .input('TargetId', sql.Int, target?.TargetId || null)
+        .input('EntryDate', sql.Date, entryDate)
+        .input('PanCategory', sql.NVarChar(30), e.panCategory || target?.PanCategory || 'PATTHY')
+        .input('SupervisorId', sql.Int, req.user.userId)
+        .input('IsDraft', sql.Bit, e.isDraft ? 1 : 0)
+        .input('StartingDegree', sql.Decimal(5, 2), e.startingDegree ?? null)
+        .input('EndingDegree', sql.Decimal(5, 2), e.endingDegree ?? null)
+        .input('CurrentDegree', sql.Decimal(5, 2), e.currentDegree ?? null)
+        .input('HeadDegree', sql.Decimal(5, 2), e.headDegree ?? null)
+        .input('TailDegree', sql.Decimal(5, 2), e.tailDegree ?? null)
+        .input('DetectedStageNumber', sql.Int, validation.detectedStageNumber)
+        .input('BrineDensity', sql.Decimal(5, 2), e.brineDensity ?? null)
+        .input('WaterLevelCm', sql.Decimal(10, 2), e.waterLevelCm ?? null)
+        .input('WaterDepth', sql.Decimal(10, 3), e.waterDepth ?? null)
+        .input('TemperatureC', sql.Decimal(5, 2), e.temperatureC ?? null)
+        .input('PumpRunningStatus', sql.NVarChar(30), e.pumpRunningStatus || null)
+        .input('WaterInflowKL', sql.Decimal(12, 2), e.waterInflowKL ?? null)
+        .input('WaterOutflowKL', sql.Decimal(12, 2), e.waterOutflowKL ?? null)
+        .input('SaltCrystalFormation', sql.NVarChar(100), e.saltCrystalFormation || null)
+        .input('GrainSize', sql.NVarChar(50), e.grainSize || null)
+        .input('SaltBedHeight', sql.Decimal(10, 3), e.saltBedHeight ?? null)
+        .input('SaltQuality', sql.NVarChar(100), e.saltQuality || null)
+        .input('HarvestingStatus', sql.NVarChar(50), e.harvestingStatus || null)
+        .input('RakingStatus', sql.NVarChar(50), e.rakingStatus || null)
+        .input('TotalVerticalLines', sql.Int, e.totalVerticalLines ?? dimensions?.VerticalLineCount ?? null)
+        .input('CompletedVerticalLines', sql.Int, e.completedVerticalLines ?? null)
+        .input('TotalHorizontalLines', sql.Int, e.totalHorizontalLines ?? dimensions?.HorizontalLineCount ?? null)
+        .input('CompletedHorizontalLines', sql.Int, e.completedHorizontalLines ?? null)
+        .input('VerticalHarvestHeight', sql.Decimal(10, 3), e.verticalHarvestHeight ?? null)
+        .input('HorizontalHarvestHeight', sql.Decimal(10, 3), e.horizontalHarvestHeight ?? null)
+        .input('CompletedPasses', sql.Int, e.completedPasses ?? null)
+        .input('WorkCompletionPct', sql.Decimal(5, 2), workPct)
+        .input('TotalWorkers', sql.Int, e.totalWorkers ?? null)
+        .input('ProductionQtyMT', sql.Decimal(12, 3), e.productionQtyMT ?? null)
+        .input('HarvestedSaltMT', sql.Decimal(12, 3), e.harvestedSaltMT ?? null)
+        .input('WastageMT', sql.Decimal(12, 3), e.wastageMT ?? null)
+        .input('RejectedSaltMT', sql.Decimal(12, 3), e.rejectedSaltMT ?? null)
+        .input('MachineDowntimeMins', sql.Int, e.machineDowntimeMins ?? null)
+        .input('BreakdownDetails', sql.NVarChar(500), e.breakdownDetails || null)
+        .input('Remarks', sql.NVarChar(1000), e.remarks || null)
+        .input('ValidationStatus', sql.NVarChar(30), validation.overallStatus)
+        .input('IsPoisonCritical', sql.Bit, validation.isPoisonCritical ? 1 : 0)
+        .query(`
+          INSERT INTO dbo.PanDailyEntries (
+            SaltpanId, TargetId, EntryDate, PanCategory, SupervisorId, IsDraft,
+            StartingDegree, EndingDegree, CurrentDegree, HeadDegree, TailDegree, DetectedStageNumber,
+            BrineDensity, WaterLevelCm, WaterDepth, TemperatureC, PumpRunningStatus, WaterInflowKL, WaterOutflowKL,
+            SaltCrystalFormation, GrainSize, SaltBedHeight, SaltQuality, HarvestingStatus, RakingStatus,
+            TotalVerticalLines, CompletedVerticalLines, TotalHorizontalLines, CompletedHorizontalLines,
+            VerticalHarvestHeight, HorizontalHarvestHeight, CompletedPasses, WorkCompletionPct,
+            TotalWorkers, ProductionQtyMT, HarvestedSaltMT, WastageMT, RejectedSaltMT,
+            MachineDowntimeMins, BreakdownDetails, Remarks, ValidationStatus, IsPoisonCritical
+          )
+          OUTPUT INSERTED.PanEntryId
+          VALUES (
+            @SaltpanId, @TargetId, @EntryDate, @PanCategory, @SupervisorId, @IsDraft,
+            @StartingDegree, @EndingDegree, @CurrentDegree, @HeadDegree, @TailDegree, @DetectedStageNumber,
+            @BrineDensity, @WaterLevelCm, @WaterDepth, @TemperatureC, @PumpRunningStatus, @WaterInflowKL, @WaterOutflowKL,
+            @SaltCrystalFormation, @GrainSize, @SaltBedHeight, @SaltQuality, @HarvestingStatus, @RakingStatus,
+            @TotalVerticalLines, @CompletedVerticalLines, @TotalHorizontalLines, @CompletedHorizontalLines,
+            @VerticalHarvestHeight, @HorizontalHarvestHeight, @CompletedPasses, @WorkCompletionPct,
+            @TotalWorkers, @ProductionQtyMT, @HarvestedSaltMT, @WastageMT, @RejectedSaltMT,
+            @MachineDowntimeMins, @BreakdownDetails, @Remarks, @ValidationStatus, @IsPoisonCritical
+          );
+        `);
+
+      const panEntryId = insertRes.recordset[0].PanEntryId;
+
+      // Save validation results & generate alerts for abnormal readings
+      for (const r of validation.results) {
+        await new sql.Request(transaction)
+          .input('PanEntryId', sql.Int, panEntryId)
+          .input('RuleName', sql.NVarChar(100), r.ruleName)
+          .input('ExpectedValue', sql.NVarChar(100), r.expectedValue)
+          .input('ActualValue', sql.NVarChar(100), r.actualValue)
+          .input('Status', sql.NVarChar(30), r.status)
+          .input('Severity', sql.NVarChar(20), r.severity)
+          .input('Message', sql.NVarChar(500), r.message)
+          .query(`
+            INSERT INTO dbo.ProductionValidationResults (PanEntryId, RuleName, ExpectedValue, ActualValue, Status, Severity, Message)
+            VALUES (@PanEntryId, @RuleName, @ExpectedValue, @ActualValue, @Status, @Severity, @Message);
+          `);
+
+        if (r.severity !== 'NORMAL') {
+          await new sql.Request(transaction)
+            .input('PanEntryId', sql.Int, panEntryId)
+            .input('SaltpanId', sql.Int, saltpanId)
+            .input('AlertType', sql.NVarChar(50), r.ruleName)
+            .input('Severity', sql.NVarChar(20), r.severity)
+            .input('Title', sql.NVarChar(200), `${r.severity}: ${r.ruleName}`)
+            .input('Message', sql.NVarChar(1000), r.message)
+            .query(`
+              INSERT INTO dbo.ProductionAlerts (PanEntryId, SaltpanId, AlertType, Severity, Title, Message)
+              VALUES (@PanEntryId, @SaltpanId, @AlertType, @Severity, @Title, @Message);
+            `);
+        }
+      }
+
+      saved.push({ panEntryId, saltpanId, validationStatus: validation.overallStatus, isPoisonCritical: validation.isPoisonCritical });
+    }
+
+    await transaction.commit();
+    res.status(201).json({ success: true, message: `${saved.length} pan entry(s) saved`, data: saved });
+  } catch (err) {
+    try { await transaction.rollback(); } catch (_) {}
+    next(err);
+  }
+};
+
+exports.getPanEntries = async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    const { entryDate, location, panCategory, validationStatus, approvalStatus, search, page = 1, limit = 50 } = req.query;
+    const offset = (Number(page) - 1) * Number(limit);
+
+    const request = pool.request();
+    request.input('entryDate', sql.Date, entryDate || null);
+    request.input('location', sql.NVarChar(150), location || null);
+    request.input('panCategory', sql.NVarChar(30), panCategory || null);
+    request.input('validationStatus', sql.NVarChar(30), validationStatus || null);
+    request.input('approvalStatus', sql.NVarChar(30), approvalStatus || null);
+    request.input('search', sql.NVarChar(100), search ? `%${search}%` : null);
+    request.input('offset', sql.Int, offset);
+    request.input('limit', sql.Int, Number(limit));
+
+    const result = await request.query(`
+      SELECT e.*, s.PanNumber, s.PanName, s.Location, u.FullName AS SupervisorName
+      FROM dbo.PanDailyEntries e
+      INNER JOIN dbo.Saltpans s ON e.SaltpanId = s.SaltpanId
+      LEFT JOIN dbo.Users u ON e.SupervisorId = u.UserId
+      WHERE (@entryDate IS NULL OR e.EntryDate = @entryDate)
+        AND (@location IS NULL OR s.Location = @location)
+        AND (@panCategory IS NULL OR e.PanCategory = @panCategory)
+        AND (@validationStatus IS NULL OR e.ValidationStatus = @validationStatus)
+        AND (@approvalStatus IS NULL OR e.ApprovalStatus = @approvalStatus)
+        AND (@search IS NULL OR s.PanNumber LIKE @search OR s.PanName LIKE @search)
+      ORDER BY e.EntryDate DESC, e.CreatedAt DESC
+      OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY;
+    `);
+
+    res.json({ success: true, data: result.recordset });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.reviewPanEntry = async (req, res, next) => {
+  const pool = await getPool();
+  const transaction = new sql.Transaction(pool);
+  try {
+    const panEntryId = Number(req.params.id);
+    const { action, managerRemarks, corrections } = req.body; // action: APPROVED | REJECTED | CORRECTION_REQUESTED
+
+    if (!['APPROVED', 'REJECTED', 'CORRECTION_REQUESTED'].includes(action)) {
+      return res.status(400).json({ success: false, message: 'Invalid review action' });
+    }
+
+    await transaction.begin();
+
+    // If manager provided auditable corrections, record them without erasing history
+    if (Array.isArray(corrections)) {
+      for (const c of corrections) {
+        await new sql.Request(transaction)
+          .input('PanEntryId', sql.Int, panEntryId)
+          .input('FieldName', sql.NVarChar(100), c.fieldName)
+          .input('OriginalValue', sql.NVarChar(500), String(c.originalValue ?? ''))
+          .input('CorrectedValue', sql.NVarChar(500), String(c.correctedValue ?? ''))
+          .input('Reason', sql.NVarChar(500), c.reason || managerRemarks || 'Manager correction')
+          .input('CorrectedBy', sql.Int, req.user.userId)
+          .query(`
+            INSERT INTO dbo.ProductionCorrectionHistory (PanEntryId, FieldName, OriginalValue, CorrectedValue, Reason, CorrectedBy)
+            VALUES (@PanEntryId, @FieldName, @OriginalValue, @CorrectedValue, @Reason, @CorrectedBy);
+          `);
+      }
+    }
+
+    await new sql.Request(transaction)
+      .input('PanEntryId', sql.Int, panEntryId)
+      .input('ApprovalStatus', sql.NVarChar(30), action)
+      .input('ValidationStatus', sql.NVarChar(30), action === 'APPROVED' ? 'APPROVED' : (action === 'REJECTED' ? 'REJECTED' : 'PENDING MANAGER REVIEW'))
+      .input('ApprovedBy', sql.Int, req.user.userId)
+      .input('ManagerRemarks', sql.NVarChar(1000), managerRemarks || null)
+      .query(`
+        UPDATE dbo.PanDailyEntries
+        SET ApprovalStatus = @ApprovalStatus,
+            ValidationStatus = @ValidationStatus,
+            ApprovedBy = @ApprovedBy,
+            ApprovedAt = SYSUTCDATETIME(),
+            ManagerRemarks = @ManagerRemarks,
+            UpdatedAt = SYSUTCDATETIME()
+        WHERE PanEntryId = @PanEntryId;
+      `);
+
+    await transaction.commit();
+    res.json({ success: true, message: `Entry ${action.toLowerCase()} successfully` });
+  } catch (err) {
+    try { await transaction.rollback(); } catch (_) {}
+    next(err);
+  }
+};
+
+exports.getAlerts = async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    const { acknowledged } = req.query;
+    const result = await pool.request()
+      .input('ack', sql.Bit, acknowledged === undefined ? null : (acknowledged === 'true' ? 1 : 0))
+      .query(`
+        SELECT TOP 100 a.*, s.PanNumber, s.PanName, s.Location
+        FROM dbo.ProductionAlerts a
+        INNER JOIN dbo.Saltpans s ON a.SaltpanId = s.SaltpanId
+        WHERE (@ack IS NULL OR a.IsAcknowledged = @ack)
+        ORDER BY a.CreatedAt DESC;
+      `);
+    res.json({ success: true, data: result.recordset });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.acknowledgeAlert = async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    const alertId = Number(req.params.alertId);
+    const { correctiveAction } = req.body;
+    await pool.request()
+      .input('AlertId', sql.Int, alertId)
+      .input('UserId', sql.Int, req.user.userId)
+      .input('CorrectiveAction', sql.NVarChar(1000), correctiveAction || null)
+      .query(`
+        UPDATE dbo.ProductionAlerts
+        SET IsAcknowledged = 1, AcknowledgedBy = @UserId, AcknowledgedAt = SYSUTCDATETIME(), CorrectiveAction = @CorrectiveAction
+        WHERE AlertId = @AlertId;
+      `);
+    res.json({ success: true, message: 'Alert acknowledged' });
+  } catch (err) {
+    next(err);
+  }
+};
