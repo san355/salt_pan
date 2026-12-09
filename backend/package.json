@@ -1,0 +1,37 @@
+{
+  "name": "sbm-saltpan-erp-backend",
+  "version": "1.0.0",
+  "description": "SBM Saltpan ERP - Express.js & Microsoft SQL Server 2022 Backend",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "keywords": [
+    "erp",
+    "saltpan",
+    "mssql",
+    "express"
+  ],
+  "author": "SBM Group",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "cors": "^2.8.6",
+    "dotenv": "^17.3.1",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.3.1",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "morgan": "^1.10.1",
+    "msnodesqlv8": "^6.3.0",
+    "mssql": "^12.2.0",
+    "multer": "^2.5.0",
+    "pdfkit": "^0.18.0",
+    "swagger-jsdoc": "^6.2.8",
+    "swagger-ui-express": "^5.0.1",
+    "zod": "^4.3.6"
+  }
+}
