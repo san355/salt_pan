@@ -349,7 +349,7 @@ export default function PanDataPage() {
                 color: '#ffffff',
               }}
             >
-              {isAlert ? 'NOT ACHIEVED' : 'ACHIEVED'}
+              {isAlert ? 'NOT VALID' : 'MATCHED'}
             </span>
           )}
         </div>
@@ -373,7 +373,9 @@ export default function PanDataPage() {
               {pan.LatestDensity ?? '-'}°Bé · {pan.LatestTemp ?? '-'}°C · {pan.LatestSaltMT ?? 0} MT
             </div>
             <div style={{ color: isAlert ? '#b91c1c' : '#047857', fontWeight: 700 }}>
-              {isAlert ? `RED: ${pan.LatestValidationStatus}` : `GREEN: ${pan.LatestValidationStatus}`}
+              {isAlert
+                ? `NOT VALID: ${pan.LatestInvalidFields || pan.LatestValidationStatus}`
+                : 'MATCHED (GREEN)'}
             </div>
           </div>
         )}
@@ -779,8 +781,11 @@ export default function PanDataPage() {
                                 color: '#ffffff',
                               }}
                             >
-                              {recAlert ? `NOT ACHIEVED (${rec.ValidationStatus})` : `ACHIEVED (${rec.ValidationStatus})`}
+                              {recAlert ? 'NOT VALID' : 'MATCHED'}
                             </span>
+                            {recAlert && rec.InvalidFields && (
+                              <div style={{ fontSize: 10, color: '#b91c1c', marginTop: 3 }}>{rec.InvalidFields}</div>
+                            )}
                           </td>
                         </tr>
                       );

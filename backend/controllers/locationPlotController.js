@@ -642,7 +642,10 @@ async function listPanData(req, res, next) {
                 le.CompletedVerticalLines AS SupVertLines, le.CompletedHorizontalLines AS SupHorizLines,
                 le.HarvestedSaltMT AS LatestSaltMT, le.CurrentDegree AS LatestDensity,
                 le.TemperatureC AS LatestTemp, le.DensityPhotoUrl, le.TemperaturePhotoUrl,
-                le.ValidationStatus AS LatestValidationStatus
+                le.ValidationStatus AS LatestValidationStatus,
+                (SELECT STRING_AGG(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')', '; ')
+                 FROM dbo.ProductionValidationResults pvr
+                 WHERE pvr.PanEntryId = le.PanEntryId AND pvr.Severity <> 'NORMAL') AS LatestInvalidFields
          FROM dbo.Saltpans s
          OUTER APPLY (
            SELECT TOP 1 *
@@ -683,7 +686,10 @@ async function getPanRecords(req, res, next) {
         [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
       ),
       executeQuery(
-        `SELECT e.*, u.FullName AS SupervisorName
+        `SELECT e.*, u.FullName AS SupervisorName,
+                (SELECT STRING_AGG(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')', '; ')
+                 FROM dbo.ProductionValidationResults pvr
+                 WHERE pvr.PanEntryId = e.PanEntryId AND pvr.Severity <> 'NORMAL') AS InvalidFields
          FROM dbo.PanDailyEntries e
          LEFT JOIN dbo.Users u ON u.UserId = e.SupervisorId
          WHERE e.SaltpanId = @SaltpanId

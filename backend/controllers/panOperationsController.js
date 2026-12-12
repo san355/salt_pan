@@ -47,21 +47,12 @@ async function validatePanEntry(transaction, entry, target, stages, dimensions, 
         `Horizontal lines mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.HorizontalLines}, Supervisor entered ${supHoriz}.`);
     }
 
-    // 0b. GPS Coordinate Validation (missing, inaccurate >50m, or distance >200m from registered Pan ID)
-    if (panMaster.Latitude == null || panMaster.Longitude == null) {
-      addResult('Pan GPS Missing', 'Registered GPS', 'Missing', 'WARNING', 'WARNING',
-        `Missing GPS coordinates on ${panMaster.PanNumber} (${panMaster.Location}) during Supervisor entry.`);
-    } else {
-      if (panMaster.GpsAccuracyM == null || Number(panMaster.GpsAccuracyM) > 50) {
-        addResult('Pan GPS Accuracy', '<= 50m', `${panMaster.GpsAccuracyM ?? 'Unknown'}m`, 'WARNING', 'WARNING',
-          `Inaccurate GPS accuracy (${panMaster.GpsAccuracyM ?? 'missing'}m) on ${panMaster.PanNumber}.`);
-      }
-      if (entry.supervisorLat != null && entry.supervisorLng != null) {
-        const dist = haversineMeters(Number(panMaster.Latitude), Number(panMaster.Longitude), Number(entry.supervisorLat), Number(entry.supervisorLng));
-        if (dist > 200) {
-          addResult('Supervisor GPS Location', `${panMaster.Latitude}, ${panMaster.Longitude}`, `${entry.supervisorLat}, ${entry.supervisorLng} (${Math.round(dist)}m away)`, 'OUT OF RANGE', 'HIGH',
-            `Wrong GPS location on ${panMaster.PanNumber}: Supervisor submitted ${Math.round(dist)}m away from registered pan coordinates.`);
-        }
+    // 0b. GPS Coordinate Validation (only flag if Supervisor explicitly sent wrong GPS >200m away)
+    if (panMaster.Latitude != null && panMaster.Longitude != null && entry.supervisorLat != null && entry.supervisorLng != null) {
+      const dist = haversineMeters(Number(panMaster.Latitude), Number(panMaster.Longitude), Number(entry.supervisorLat), Number(entry.supervisorLng));
+      if (dist > 200) {
+        addResult('Supervisor GPS Location', `${panMaster.Latitude}, ${panMaster.Longitude}`, `${entry.supervisorLat}, ${entry.supervisorLng} (${Math.round(dist)}m away)`, 'OUT OF RANGE', 'HIGH',
+          `Wrong GPS location on ${panMaster.PanNumber}: Supervisor submitted ${Math.round(dist)}m away from registered pan coordinates.`);
       }
     }
   }
@@ -97,8 +88,8 @@ async function validatePanEntry(transaction, entry, target, stages, dimensions, 
       addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'CRITICAL', 'CRITICAL',
         `POISON / CRITICAL: Patthy degree ${degree}° Bé exceeds ${poisonD}° Bé threshold! Immediate action required.`);
     } else if (degree < minD) {
-      addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'BELOW TARGET', 'WARNING',
-        `Patthy degree ${degree}° Bé is below configured range (${minD}° - ${maxD}° Bé).`);
+      addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'WITHIN RANGE', 'NORMAL',
+        `Patthy degree ${degree}° Bé recorded (forming toward ${minD}° - ${maxD}° Bé).`);
     } else {
       addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'WITHIN RANGE', 'NORMAL',
         `Patthy degree ${degree}° Bé is within configured range.`);
