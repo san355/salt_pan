@@ -161,7 +161,15 @@ async function listSaltProduction(req, res, next) {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const scope = getSaltpanScopeFilter(req.user, 'sp.SaltpanId');
-    const conds = [scope.clause];
+    let scopeClause = scope.clause;
+    if (req.user?.role === 'SUPERVISOR') {
+      const assignedIds = (req.user.assignedSaltpanIds || []).map(Number).filter(Boolean);
+      if (assignedIds.length > 0) {
+        const csv = assignedIds.join(',');
+        scopeClause = `(sp.SaltpanId IN (${csv}) OR sp.SaltpanId IN (SELECT s2.SaltpanId FROM dbo.Saltpans s2 INNER JOIN dbo.LocationPlots lp ON lp.PlotId = s2.PlotId WHERE lp.SaltpanId IN (${csv})))`;
+      }
+    }
+    const conds = [scopeClause];
     const params = [
       { name: 'Offset', type: sql.Int, value: offset },
       { name: 'Limit', type: sql.Int, value: limit },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, Target } from 'lucide-react';
+import { Target } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -131,10 +131,10 @@ export default function SaltProductionPage() {
     <div>
       <PageHeader
         title={user?.role === 'SUPERVISOR'
-          ? 'Salt Production — Entry'
+          ? 'Salt Production — Pan Data Mapped Records'
           : user?.role === 'MANAGER' ? 'Production Verification & Targets' : 'Production Targets & Performance'}
         subtitle={user?.role === 'SUPERVISOR'
-          ? 'Record measured production and harvesting for assigned pans.'
+          ? 'Salt production records mapped automatically from Supervisor Pan Data entries.'
           : user?.role === 'MANAGER'
             ? 'Verify submitted production and maintain monthly targets.'
             : 'Read-only production performance and monthly targets.'}
@@ -143,11 +143,6 @@ export default function SaltProductionPage() {
             {user?.role === 'MANAGER' && (
               <button type="button" className="btn btn-outline" onClick={() => setTargetModal(true)}>
                 <Target size={15} /> Set Monthly Target
-              </button>
-            )}
-            {user?.role === 'SUPERVISOR' && (
-              <button type="button" className="btn btn-teal" onClick={() => setProdModal(true)}>
-                <Plus size={15} /> Record Salt Production
               </button>
             )}
           </>

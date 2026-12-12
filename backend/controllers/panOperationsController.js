@@ -258,6 +258,35 @@ exports.submitPanEntry = async (req, res, next) => {
 
       const panEntryId = insertRes.recordset[0].PanEntryId;
 
+      // Map Salt Production value directly to dbo.SaltProduction when not a draft
+      const saltMT = Number(e.productionQtyMT ?? e.harvestedSaltMT ?? 0);
+      const harvestedMT = Number(e.harvestedSaltMT ?? e.productionQtyMT ?? 0);
+      if (!e.isDraft && (saltMT > 0 || harvestedMT > 0)) {
+        const saltProdRes = await new sql.Request(transaction)
+          .query(`SELECT TOP 1 ProductId FROM dbo.Products WHERE Category = 'SALT' AND IsActive = 1 ORDER BY ProductId`);
+        const saltProductId = saltProdRes.recordset[0]?.ProductId;
+        if (saltProductId) {
+          await new sql.Request(transaction)
+            .input('ProductionDate', sql.Date, entryDate)
+            .input('SaltpanId', sql.Int, saltpanId)
+            .input('ProductId', sql.Int, saltProductId)
+            .input('ProdQty', sql.Decimal(14, 3), saltMT > 0 ? saltMT : harvestedMT)
+            .input('HarvQty', sql.Decimal(14, 3), harvestedMT)
+            .input('RecordedBy', sql.Int, req.user.userId)
+            .input('Remarks', sql.NVarChar(500), e.remarks ? `Mapped from Pan Data (#${panEntryId}): ${e.remarks}` : `Mapped from Pan Data (#${panEntryId})`)
+            .query(`
+              INSERT INTO dbo.SaltProduction (
+                ProductionDate, SaltpanId, ProductId, ProductionQuantityMT, HarvestedQuantityMT,
+                QualityGrade, RecordedBy, Remarks, Status
+              )
+              VALUES (
+                @ProductionDate, @SaltpanId, @ProductId, @ProdQty, @HarvQty,
+                'GRADE_A', @RecordedBy, @Remarks, 'SUBMITTED'
+              );
+            `);
+        }
+      }
+
       // Save validation results & generate alerts for abnormal readings
       for (const r of validation.results) {
         await new sql.Request(transaction)
