@@ -290,6 +290,102 @@ async function updateDispatchStatus(req, res, next) {
   }
 }
 
+async function listStockVerifications(req, res, next) {
+  try {
+    const result = await executeQuery(`
+      SELECT TOP 100 sv.*, p.ProductCode, p.ProductName, p.Unit,
+             s.PanNumber, s.Location, u.FullName AS VerifiedByName
+      FROM dbo.StockVerifications sv
+      INNER JOIN dbo.Products p ON p.ProductId = sv.ProductId
+      LEFT JOIN dbo.Saltpans s ON s.SaltpanId = sv.SaltpanId
+      LEFT JOIN dbo.Users u ON u.UserId = sv.VerifiedBy
+      ORDER BY sv.VerifiedAt DESC
+    `);
+    res.json({ success: true, data: result.recordset });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function verifyStock(req, res, next) {
+  try {
+    const {
+      productId,
+      saltpanId = null,
+      comPort = 'COM7',
+      baudRate = 9600,
+      dataBits = 8,
+      parity = 'None',
+      stopBits = 1,
+      flowControl = 'None',
+      scaleWeightKg = 0,
+      remarks = null,
+    } = req.body;
+
+    if (!productId) throw new ApiError(400, 'productId is required');
+    const kg = Number(scaleWeightKg || 0);
+    const verifiedMT = Number((kg / 1000).toFixed(3));
+
+    const stockRes = await executeQuery(
+      `SELECT TOP 1 ClosingStockMT FROM dbo.StockRegister
+       WHERE ProductId = @ProductId AND ((@SaltpanId IS NULL AND SaltpanId IS NULL) OR SaltpanId = @SaltpanId)`,
+      [
+        { name: 'ProductId', type: sql.Int, value: Number(productId) },
+        { name: 'SaltpanId', type: sql.Int, value: saltpanId ? Number(saltpanId) : null },
+      ]
+    );
+    const erpStockMT = Number(stockRes.recordset[0]?.ClosingStockMT || 0);
+    const varianceMT = Number((verifiedMT - erpStockMT).toFixed(3));
+    const status = Math.abs(varianceMT) > 0.01 ? 'VARIANCE_DETECTED' : 'MATCHED';
+
+    const ins = await executeQuery(
+      `INSERT INTO dbo.StockVerifications (
+         ProductId, SaltpanId, ComPort, BaudRate, DataBits, Parity, StopBits, FlowControl,
+         ScaleWeightKg, VerifiedQuantityMT, ErpClosingStockMT, VarianceMT, VerificationStatus, Remarks, VerifiedBy
+       )
+       OUTPUT INSERTED.*
+       VALUES (
+         @ProductId, @SaltpanId, @ComPort, @BaudRate, @DataBits, @Parity, @StopBits, @FlowControl,
+         @ScaleWeightKg, @VerifiedQuantityMT, @ErpClosingStockMT, @VarianceMT, @Status, @Remarks, @VerifiedBy
+       )`,
+      [
+        { name: 'ProductId', type: sql.Int, value: Number(productId) },
+        { name: 'SaltpanId', type: sql.Int, value: saltpanId ? Number(saltpanId) : null },
+        { name: 'ComPort', type: sql.NVarChar(30), value: String(comPort) },
+        { name: 'BaudRate', type: sql.Int, value: Number(baudRate) },
+        { name: 'DataBits', type: sql.Int, value: Number(dataBits) },
+        { name: 'Parity', type: sql.NVarChar(20), value: String(parity) },
+        { name: 'StopBits', type: sql.Int, value: Number(stopBits) },
+        { name: 'FlowControl', type: sql.NVarChar(20), value: String(flowControl) },
+        { name: 'ScaleWeightKg', type: sql.Decimal(14, 3), value: kg },
+        { name: 'VerifiedQuantityMT', type: sql.Decimal(14, 3), value: verifiedMT },
+        { name: 'ErpClosingStockMT', type: sql.Decimal(14, 3), value: erpStockMT },
+        { name: 'VarianceMT', type: sql.Decimal(14, 3), value: varianceMT },
+        { name: 'Status', type: sql.NVarChar(30), value: status },
+        { name: 'Remarks', type: sql.NVarChar(500), value: remarks },
+        { name: 'VerifiedBy', type: sql.Int, value: req.user.userId },
+      ]
+    );
+
+    if (status === 'VARIANCE_DETECTED') {
+      const msg = `Weighbridge Stock Verification Variance: Scale ${verifiedMT} MT vs ERP ${erpStockMT} MT (Variance ${varianceMT} MT) on ${comPort}.`;
+      await executeQuery(
+        `INSERT INTO dbo.Notifications (RoleTarget, Title, Message, NotificationType, RelatedModule, RelatedRecordId)
+         VALUES ('MANAGER', 'Stock Verification Variance', @Msg, 'STOCK_VERIFICATION', 'StockVerifications', @Id),
+                ('MD', 'Stock Verification Variance', @Msg, 'STOCK_VERIFICATION', 'StockVerifications', @Id);`,
+        [
+          { name: 'Msg', type: sql.NVarChar(1000), value: msg },
+          { name: 'Id', type: sql.Int, value: ins.recordset[0].VerificationId },
+        ]
+      );
+    }
+
+    res.status(201).json({ success: true, data: ins.recordset[0], message: `Stock verification saved (${status})` });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getStock,
   listStockTransactions,
@@ -297,4 +393,6 @@ module.exports = {
   listDispatches,
   createDispatch,
   updateDispatchStatus,
+  listStockVerifications,
+  verifyStock,
 };

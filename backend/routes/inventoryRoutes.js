@@ -11,6 +11,8 @@ router.use('/stock-transactions', authenticate, requireRoles('MANAGER', 'MD'));
 router.use('/dispatch', authenticate, requireRoles('MANAGER', 'MD'));
 
 router.get('/stock', ctrl.getStock);
+router.get('/stock/verifications', ctrl.listStockVerifications);
+router.post('/stock/verify', requireRoles('MANAGER', 'MD', 'ADMIN'), ctrl.verifyStock);
 router.get('/stock-transactions', ctrl.listStockTransactions);
 router.post('/stock/adjust', requireRoles('MANAGER'), validate(stockAdjustSchema), ctrl.adjustStock);
 
