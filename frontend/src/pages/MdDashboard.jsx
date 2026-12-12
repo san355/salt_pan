@@ -17,7 +17,7 @@ import sbmLogo from '../assets/logo.png';
 export default function MdDashboard() {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const [filters, setFilters] = useState({
+  const [filters] = useState({
     startDate: monthStartIso(),
     endDate: todayIso(),
     saltpanId: '',
