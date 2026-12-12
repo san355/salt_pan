@@ -10,6 +10,7 @@ import ConfirmDialog from '../components/ConfirmDialog';
 export default function PanDataPage() {
   const { user } = useAuth();
   const isManager = user?.role === 'MANAGER' || user?.role === 'ADMIN';
+  const canRegisterGps = ['MANAGER', 'MD', 'ADMIN'].includes(user?.role);
   const isSupervisor = user?.role === 'SUPERVISOR';
   const { toast } = useToast();
   const toastRef = useRef(toast);
@@ -35,6 +36,7 @@ export default function PanDataPage() {
 
   // Manager dimension & lines form
   const [dimForm, setDimForm] = useState({ panWidthM: '', panHeightM: '', verticalLines: '', horizontalLines: '', applyToPlot: false });
+  const [gpsState, setGpsState] = useState({ latitude: '', longitude: '', accuracyM: '', status: 'Not registered', capturing: false });
 
   // Supervisor entry form inside tile popup
   const [supForm, setSupForm] = useState({
@@ -136,6 +138,13 @@ export default function PanDataPage() {
       horizontalLines: pan.HorizontalLines ?? '',
       applyToPlot: false,
     });
+    setGpsState({
+      latitude: pan.Latitude != null ? String(pan.Latitude) : '',
+      longitude: pan.Longitude != null ? String(pan.Longitude) : '',
+      accuracyM: pan.GpsAccuracyM != null ? String(pan.GpsAccuracyM) : '',
+      status: pan.Latitude != null ? 'Registered' : 'Not registered',
+      capturing: false,
+    });
     setSupForm({
       entryDate: new Date().toISOString().slice(0, 10),
       panWidthM: pan.SupWidthM ?? '',
@@ -236,6 +245,50 @@ export default function PanDataPage() {
     }
   };
 
+  const handleCaptureGps = () => {
+    if (!navigator.geolocation) {
+      toastRef.current.error('Geolocation is not supported by your browser');
+      return;
+    }
+    setGpsState((g) => ({ ...g, capturing: true }));
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setGpsState({
+          latitude: pos.coords.latitude.toFixed(6),
+          longitude: pos.coords.longitude.toFixed(6),
+          accuracyM: String(Math.round(pos.coords.accuracy)),
+          status: 'Ready to register',
+          capturing: false,
+        });
+        toastRef.current.success('GPS coordinates captured');
+      },
+      (err) => {
+        setGpsState((g) => ({ ...g, capturing: false }));
+        toastRef.current.error(err.message || 'Location permission denied');
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
+
+  const handleRegisterGps = async () => {
+    if (!selectedPan || !gpsState.latitude || !gpsState.longitude) return;
+    setSaving(true);
+    try {
+      await axiosClient.put(`/location-plots/pan-gps/${selectedPan.SaltpanId}`, {
+        latitude: Number(gpsState.latitude),
+        longitude: Number(gpsState.longitude),
+        accuracyM: gpsState.accuracyM ? Number(gpsState.accuracyM) : null,
+      });
+      setGpsState((g) => ({ ...g, status: 'Registered' }));
+      toastRef.current.success(`GPS registered for ${selectedPan.PanNumber}`);
+      await loadData();
+    } catch (err) {
+      toastRef.current.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleDeletePlot = async () => {
     if (!deleteTarget) return;
     setSaving(true);
@@ -298,7 +351,10 @@ export default function PanDataPage() {
             </span>
           )}
         </div>
-        <div style={{ fontSize: 10, color: '#64748b', marginBottom: 4 }}>{pan.PanNumber}</div>
+        <div style={{ fontSize: 10, color: '#64748b', marginBottom: 4 }}>
+          {pan.PanNumber}
+          {pan.Latitude != null && <span style={{ marginLeft: 4, color: '#0284c7', fontWeight: 700 }}>· GPS ✓</span>}
+        </div>
         {hasDim ? (
           <div style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>
             Target: {pan.PanWidthM}×{pan.PanHeightM}m
@@ -521,6 +577,64 @@ export default function PanDataPage() {
             <strong>Manager Target:</strong>{' '}
             Width: <strong>{selectedPan?.PanWidthM ?? '—'} m</strong> · Height: <strong>{selectedPan?.PanHeightM ?? '—'} m</strong> ·
             Vertical Lines: <strong>{selectedPan?.VerticalLines ?? '—'}</strong> · Horizontal Lines: <strong>{selectedPan?.HorizontalLines ?? '—'}</strong>
+          </div>
+
+          {/* GPS Location Registration Card */}
+          <div style={{ padding: 12, borderRadius: 8, background: '#f0f9ff', border: '1px solid #bae6fd', fontSize: 13 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <strong style={{ color: '#0369a1' }}><MapPin size={14} style={{ display: 'inline', marginRight: 4 }} /> GPS Location Registration</strong>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: gpsState.status === 'Registered' ? '#dcfce7' : gpsState.status === 'Ready to register' ? '#fef9c3' : '#e2e8f0',
+                  color: gpsState.status === 'Registered' ? '#166534' : gpsState.status === 'Ready to register' ? '#854d0e' : '#475569',
+                }}
+              >
+                {gpsState.status}
+              </span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 10, fontSize: 12 }}>
+              <div><span className="text-muted">Latitude:</span> <strong>{gpsState.latitude || '—'}</strong></div>
+              <div><span className="text-muted">Longitude:</span> <strong>{gpsState.longitude || '—'}</strong></div>
+              <div><span className="text-muted">Accuracy:</span> <strong>{gpsState.accuracyM ? `${gpsState.accuracyM} m` : '—'}</strong></div>
+            </div>
+            {gpsState.latitude && gpsState.longitude && (
+              <div style={{ marginBottom: 10 }}>
+                <iframe
+                  title="Pan GPS Preview"
+                  width="100%"
+                  height="160"
+                  style={{ border: '1px solid #cbd5e1', borderRadius: 8 }}
+                  src={`https://www.openstreetmap.org/export/embed.html?bbox=${Number(gpsState.longitude) - 0.004}%2C${Number(gpsState.latitude) - 0.004}%2C${Number(gpsState.longitude) + 0.004}%2C${Number(gpsState.latitude) + 0.004}&layer=mapnik&marker=${gpsState.latitude}%2C${gpsState.longitude}`}
+                />
+                <a
+                  href={`https://www.google.com/maps?q=${gpsState.latitude},${gpsState.longitude}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ fontSize: 11, color: '#0284c7', textDecoration: 'underline' }}
+                >
+                  Open Marker in Google Maps
+                </a>
+              </div>
+            )}
+            {canRegisterGps && (
+              <div className="flex-gap">
+                <button type="button" className="btn btn-outline btn-sm" disabled={gpsState.capturing || saving} onClick={handleCaptureGps}>
+                  <MapPin size={13} /> {gpsState.capturing ? 'Capturing GPS...' : 'Capture Current GPS Location'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={!gpsState.latitude || !gpsState.longitude || saving}
+                  onClick={handleRegisterGps}
+                >
+                  Register Location
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Manager Form */}

@@ -14,6 +14,7 @@ router.post('/pan-data', requireRoles('MANAGER', 'ADMIN'), ctrl.createPanData);
 router.delete('/pan-data-all', requireRoles('MANAGER', 'ADMIN'), ctrl.deleteAllPanData);
 router.delete('/pan-data/:plotId', requireRoles('MANAGER', 'ADMIN'), ctrl.deletePanData);
 router.put('/pan-dimensions/:saltpanId', requireRoles('MANAGER', 'ADMIN'), ctrl.updatePanDimensions);
+router.put('/pan-gps/:saltpanId', requireRoles('MANAGER', 'MD', 'ADMIN'), ctrl.updatePanGps);
 router.get('/:plotId/pans', ctrl.getPlotPans);
 router.post('/:plotId/generate-pans', requireRoles('MANAGER', 'MD', 'ADMIN'), ctrl.generatePlotPans);
 router.put('/:plotId', requireRoles('SUPERVISOR'), ctrl.updateLocationPlot);

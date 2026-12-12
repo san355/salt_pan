@@ -636,6 +636,7 @@ async function listPanData(req, res, next) {
       const pansRes = await executeQuery(
         `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, s.PlotId,
                 s.PanWidthM, s.PanHeightM, s.VerticalLines, s.HorizontalLines,
+                s.Latitude, s.Longitude, s.GpsAccuracyM, s.GpsRegisteredAt,
                 le.PanEntryId AS LatestEntryId, le.EntryDate AS LatestEntryDate,
                 le.PanWidthM AS SupWidthM, le.PanHeightM AS SupHeightM,
                 le.CompletedVerticalLines AS SupVertLines, le.CompletedHorizontalLines AS SupHorizLines,
@@ -676,7 +677,8 @@ async function getPanRecords(req, res, next) {
     const [panRes, entriesRes] = await Promise.all([
       executeQuery(
         `SELECT SaltpanId, PanNumber, PanName, Location, PanCategory, PlotId,
-                PanWidthM, PanHeightM, VerticalLines, HorizontalLines
+                PanWidthM, PanHeightM, VerticalLines, HorizontalLines,
+                Latitude, Longitude, GpsAccuracyM, GpsRegisteredAt
          FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`,
         [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
       ),
@@ -998,6 +1000,45 @@ async function deleteAllPanData(req, res, next) {
   }
 }
 
+async function updatePanGps(req, res, next) {
+  try {
+    const saltpanId = parseInt(req.params.saltpanId, 10);
+    const lat = Number(req.body.latitude);
+    const lng = Number(req.body.longitude);
+    const accuracyM = req.body.accuracyM != null ? Number(req.body.accuracyM) : null;
+
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      throw new ApiError(400, 'Valid latitude and longitude are required');
+    }
+
+    await executeQuery(
+      `UPDATE dbo.Saltpans
+       SET Latitude = @Lat,
+           Longitude = @Lng,
+           GpsAccuracyM = @Acc,
+           GpsRegisteredAt = SYSUTCDATETIME(),
+           GpsRegisteredBy = @UserId,
+           UpdatedAt = SYSUTCDATETIME()
+       WHERE SaltpanId = @SaltpanId`,
+      [
+        { name: 'SaltpanId', type: sql.Int, value: saltpanId },
+        { name: 'Lat', type: sql.Decimal(10, 7), value: lat },
+        { name: 'Lng', type: sql.Decimal(10, 7), value: lng },
+        { name: 'Acc', type: sql.Decimal(8, 2), value: accuracyM },
+        { name: 'UserId', type: sql.Int, value: req.user.userId },
+      ]
+    );
+
+    res.json({
+      success: true,
+      message: 'GPS Location registered against Pan ID',
+      data: { saltpanId, latitude: lat, longitude: lng, accuracyM },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listLocationPlots,
   updateLocationPlot,
@@ -1012,4 +1053,5 @@ module.exports = {
   deletePanData,
   deleteAllPanData,
   updatePanDimensions,
+  updatePanGps,
 };
