@@ -258,6 +258,7 @@ export default function PanDataPage() {
     const hasDim = pan.PanWidthM && pan.PanHeightM;
     const hasEntry = Boolean(pan.LatestEntryId);
     const isAlert = pan.LatestValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(pan.LatestValidationStatus);
+    const isAchieved = hasEntry && !isAlert;
     return (
       <button
         key={pan.SaltpanId}
@@ -269,17 +270,33 @@ export default function PanDataPage() {
           borderRadius: 10,
           border: isAlert
             ? '2px solid #dc2626'
-            : hasEntry
+            : isAchieved
               ? '2px solid #059669'
               : hasDim
                 ? `1.5px solid ${isPatthy ? '#d97706' : '#0d9488'}`
                 : `1.5px dashed ${isPatthy ? '#fbbf24' : '#5eead4'}`,
-          background: isAlert ? '#fef2f2' : hasDim ? (isPatthy ? '#fffbeb' : '#f0fdfa') : '#ffffff',
+          background: isAlert ? '#fef2f2' : isAchieved ? '#ecfdf5' : hasDim ? (isPatthy ? '#fffbeb' : '#f0fdfa') : '#ffffff',
           cursor: 'pointer',
         }}
       >
-        <div style={{ fontSize: 12, fontWeight: 700, color: isPatthy ? '#92400e' : '#115e59' }}>
-          {isPatthy ? `Patthy #${idx + 1}` : `Theppam #${idx + 1}`}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span style={{ fontSize: 12, fontWeight: 700, color: isPatthy ? '#92400e' : '#115e59' }}>
+            {isPatthy ? `Patthy #${idx + 1}` : `Theppam #${idx + 1}`}
+          </span>
+          {hasEntry && (
+            <span
+              style={{
+                fontSize: 9,
+                fontWeight: 800,
+                padding: '2px 6px',
+                borderRadius: 999,
+                background: isAlert ? '#dc2626' : '#059669',
+                color: '#ffffff',
+              }}
+            >
+              {isAlert ? 'NOT ACHIEVED' : 'ACHIEVED'}
+            </span>
+          )}
         </div>
         <div style={{ fontSize: 10, color: '#64748b', marginBottom: 4 }}>{pan.PanNumber}</div>
         {hasDim ? (
@@ -297,7 +314,9 @@ export default function PanDataPage() {
             <div style={{ fontWeight: 700, color: isAlert ? '#dc2626' : '#059669' }}>
               {pan.LatestDensity ?? '-'}°Bé · {pan.LatestTemp ?? '-'}°C · {pan.LatestSaltMT ?? 0} MT
             </div>
-            <div style={{ color: isAlert ? '#b91c1c' : '#047857', fontWeight: 600 }}>{pan.LatestValidationStatus}</div>
+            <div style={{ color: isAlert ? '#b91c1c' : '#047857', fontWeight: 700 }}>
+              {isAlert ? `RED: ${pan.LatestValidationStatus}` : `GREEN: ${pan.LatestValidationStatus}`}
+            </div>
           </div>
         )}
       </button>
@@ -314,9 +333,29 @@ export default function PanDataPage() {
             ? 'Supervisor: Click any assigned pan tile to enter Width, Height, V/H Lines, Salt, Density & Temp (with Photo Evidence).'
             : 'View-only (MD & PA): Click any pan tile to inspect Manager targets, Supervisor entries, and photo evidence.'}
         actions={isManager && (
-          <button type="button" className="btn btn-primary" onClick={() => setShowAreaBox((v) => !v)}>
-            <Plus size={15} /> Add New Area
-          </button>
+          <div className="flex-gap">
+            <button type="button" className="btn btn-primary" onClick={() => setShowAreaBox((v) => !v)}>
+              <Plus size={15} /> Add New Area
+            </button>
+            {plots.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={async () => {
+                  if (!window.confirm('Delete ALL pan data?')) return;
+                  try {
+                    await axiosClient.delete('/location-plots/pan-data-all');
+                    toastRef.current.success('All pan data deleted');
+                    await loadData();
+                  } catch (err) {
+                    toastRef.current.error(getErrorMessage(err));
+                  }
+                }}
+              >
+                <Trash2 size={15} /> Delete All
+              </button>
+            )}
+          </div>
         )}
       />
 
@@ -596,23 +635,40 @@ export default function PanDataPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {panRecords.map((rec) => (
-                      <tr key={rec.PanEntryId}>
-                        <td>{String(rec.EntryDate).slice(0, 10)}</td>
-                        <td>{rec.PanWidthM ?? '-'} × {rec.PanHeightM ?? '-'}</td>
-                        <td>{rec.CompletedVerticalLines ?? '-'} / {rec.CompletedHorizontalLines ?? '-'}</td>
-                        <td>{rec.HarvestedSaltMT ?? '-'}</td>
-                        <td>
-                          {rec.CurrentDegree ?? '-'}°Bé{' '}
-                          {rec.DensityPhotoUrl && <a href={rec.DensityPhotoUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', textDecoration: 'underline' }}>[Photo]</a>}
-                        </td>
-                        <td>
-                          {rec.TemperatureC ?? '-'}°C{' '}
-                          {rec.TemperaturePhotoUrl && <a href={rec.TemperaturePhotoUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', textDecoration: 'underline' }}>[Photo]</a>}
-                        </td>
-                        <td><strong>{rec.ValidationStatus}</strong></td>
-                      </tr>
-                    ))}
+                    {panRecords.map((rec) => {
+                      const recAlert = rec.ValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(rec.ValidationStatus);
+                      return (
+                        <tr key={rec.PanEntryId} style={{ background: recAlert ? '#fef2f2' : '#ecfdf5' }}>
+                          <td>{String(rec.EntryDate).slice(0, 10)}</td>
+                          <td>{rec.PanWidthM ?? '-'} × {rec.PanHeightM ?? '-'}</td>
+                          <td>{rec.CompletedVerticalLines ?? '-'} / {rec.CompletedHorizontalLines ?? '-'}</td>
+                          <td>{rec.HarvestedSaltMT ?? '-'}</td>
+                          <td>
+                            {rec.CurrentDegree ?? '-'}°Bé{' '}
+                            {rec.DensityPhotoUrl && <a href={rec.DensityPhotoUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', textDecoration: 'underline' }}>[Photo]</a>}
+                          </td>
+                          <td>
+                            {rec.TemperatureC ?? '-'}°C{' '}
+                            {rec.TemperaturePhotoUrl && <a href={rec.TemperaturePhotoUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', textDecoration: 'underline' }}>[Photo]</a>}
+                          </td>
+                          <td>
+                            <span
+                              style={{
+                                display: 'inline-block',
+                                padding: '2px 8px',
+                                borderRadius: 999,
+                                fontSize: 11,
+                                fontWeight: 700,
+                                background: recAlert ? '#dc2626' : '#059669',
+                                color: '#ffffff',
+                              }}
+                            >
+                              {recAlert ? `NOT ACHIEVED (${rec.ValidationStatus})` : `ACHIEVED (${rec.ValidationStatus})`}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

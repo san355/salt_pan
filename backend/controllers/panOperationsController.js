@@ -127,32 +127,28 @@ exports.submitPanEntry = async (req, res, next) => {
       const saltpanId = Number(e.saltpanId);
       const entryDate = e.entryDate || new Date().toISOString().slice(0, 10);
 
-      // Fetch Pan Master (Manager Width, Height, VerticalLines, HorizontalLines) & effective target
-      const [panMasterRes, targetRes] = await Promise.all([
-        new sql.Request(transaction)
-          .input('saltpanId', sql.Int, saltpanId)
-          .query(`SELECT SaltpanId, PanNumber, PanName, Location, PanWidthM, PanHeightM, VerticalLines, HorizontalLines FROM dbo.Saltpans WHERE SaltpanId = @saltpanId`),
-        new sql.Request(transaction)
-          .input('saltpanId', sql.Int, saltpanId)
-          .input('entryDate', sql.Date, entryDate)
-          .query(`
-            SELECT TOP 1 * FROM dbo.PanTargets
-            WHERE SaltpanId = @saltpanId AND IsActive = 1 AND EffectiveDate <= @entryDate
-            ORDER BY EffectiveDate DESC, TargetId DESC
-          `),
-      ]);
+      // Fetch Pan Master (Manager Width, Height, VerticalLines, HorizontalLines) & effective target sequentially on transaction
+      const panMasterRes = await new sql.Request(transaction)
+        .input('saltpanId', sql.Int, saltpanId)
+        .query(`SELECT SaltpanId, PanNumber, PanName, Location, PanWidthM, PanHeightM, VerticalLines, HorizontalLines FROM dbo.Saltpans WHERE SaltpanId = @saltpanId`);
+      const targetRes = await new sql.Request(transaction)
+        .input('saltpanId', sql.Int, saltpanId)
+        .input('entryDate', sql.Date, entryDate)
+        .query(`
+          SELECT TOP 1 * FROM dbo.PanTargets
+          WHERE SaltpanId = @saltpanId AND IsActive = 1 AND EffectiveDate <= @entryDate
+          ORDER BY EffectiveDate DESC, TargetId DESC
+        `);
       const panMaster = panMasterRes.recordset[0] || null;
       const target = targetRes.recordset[0] || null;
 
       let stages = [];
       let dimensions = null;
       if (target) {
-        const [stRes, dimRes] = await Promise.all([
-          new sql.Request(transaction).input('tid', sql.Int, target.TargetId)
-            .query('SELECT * FROM dbo.PanTargetDegreeStages WHERE TargetId = @tid ORDER BY StageNumber'),
-          new sql.Request(transaction).input('tid', sql.Int, target.TargetId)
-            .query('SELECT * FROM dbo.PanDimensions WHERE TargetId = @tid'),
-        ]);
+        const stRes = await new sql.Request(transaction).input('tid', sql.Int, target.TargetId)
+          .query('SELECT * FROM dbo.PanTargetDegreeStages WHERE TargetId = @tid ORDER BY StageNumber');
+        const dimRes = await new sql.Request(transaction).input('tid', sql.Int, target.TargetId)
+          .query('SELECT * FROM dbo.PanDimensions WHERE TargetId = @tid');
         stages = stRes.recordset;
         dimensions = dimRes.recordset[0] || null;
       }

@@ -11,6 +11,7 @@ router.get('/invalid-alerts', ctrl.listInvalidPlotAlerts);
 router.get('/pan-data', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.listPanData);
 router.get('/pan-records/:saltpanId', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getPanRecords);
 router.post('/pan-data', requireRoles('MANAGER', 'ADMIN'), ctrl.createPanData);
+router.delete('/pan-data-all', requireRoles('MANAGER', 'ADMIN'), ctrl.deleteAllPanData);
 router.delete('/pan-data/:plotId', requireRoles('MANAGER', 'ADMIN'), ctrl.deletePanData);
 router.put('/pan-dimensions/:saltpanId', requireRoles('MANAGER', 'ADMIN'), ctrl.updatePanDimensions);
 router.get('/:plotId/pans', ctrl.getPlotPans);

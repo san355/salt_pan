@@ -975,6 +975,29 @@ async function updatePanDimensions(req, res, next) {
   }
 }
 
+async function deleteAllPanData(req, res, next) {
+  try {
+    await withTransaction(async (tx, s) => {
+      await new s.Request(tx).query(`
+        UPDATE dbo.LocationPlots SET IsActive = 0, UpdatedAt = SYSUTCDATETIME() WHERE IsActive = 1;
+        UPDATE dbo.Saltpans SET IsActive = 0, Status = 'INACTIVE', UpdatedAt = SYSUTCDATETIME() WHERE IsActive = 1;
+      `);
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'DELETE_ALL_PAN_DATA',
+        module: 'LocationPlots',
+        recordId: 0,
+        ipAddress: req.clientIp,
+      });
+    });
+    res.json({ success: true, message: 'All pan data cleared' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listLocationPlots,
   updateLocationPlot,
@@ -987,5 +1010,6 @@ module.exports = {
   getPanRecords,
   createPanData,
   deletePanData,
+  deleteAllPanData,
   updatePanDimensions,
 };
