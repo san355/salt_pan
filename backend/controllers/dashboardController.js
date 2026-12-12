@@ -377,8 +377,8 @@ async function getMdDashboard(req, res, next) {
       params
     );
 
-    // MD Executive Extras: Areas, Acres, Patthy/Theppam Active/Inactive, Load In/Out Costs, Yearly & Area/Section Production
-    const [panStatsRes, settingsRes, loadInRes, loadOutRes, areaProdRes, sectionProdRes, yearlyProdRes] = await Promise.all([
+    // MD Executive Extras: Areas, Acres, Patthy/Theppam Active/Inactive, Load In/Out Costs, Yearly & Area/Section Production, Stock & Machines
+    const [panStatsRes, settingsRes, loadInRes, loadOutRes, areaProdRes, sectionProdRes, yearlyProdRes, saltStockRes, machineRowsRes] = await Promise.all([
       executeQuery(`
         SELECT
           (SELECT COUNT(DISTINCT LocationCode) FROM dbo.LocationPlots WHERE IsActive = 1) AS TotalAreas,
@@ -437,7 +437,72 @@ async function getMdDashboard(req, res, next) {
         GROUP BY YEAR(ProductionDate)
         ORDER BY YearNum
       `),
+      executeQuery(`
+        SELECT ISNULL(SUM(sr.ClosingStockMT), 0) AS TotalSaltStockMT
+        FROM dbo.StockRegister sr
+        INNER JOIN dbo.Products p ON p.ProductId = sr.ProductId
+        WHERE p.Category = 'SALT' AND p.IsActive = 1
+      `),
+      executeQuery(`
+        SELECT
+          m.MachineId,
+          m.MachineCode,
+          m.MachineName,
+          m.MachineType,
+          m.Location,
+          m.TotalCount,
+          latest.EntryDate AS LatestEntryDate,
+          ISNULL(latest.InUseCount, 0) AS WorkingCount,
+          ISNULL(latest.NotInUseCount, 0) AS NotInUseCount,
+          ISNULL(latest.IssueNotWorkingCount, 0) AS IssueNotWorkingCount,
+          latest.IssueDetails,
+          ISNULL(latest.GivenForRepairCount, 0) AS GivenForRepairCount,
+          ISNULL(latest.RepairCost, 0) AS LatestRepairCost,
+          ISNULL(latest.RepairStatus, 'NONE') AS RepairStatus,
+          latest.VendorOrTechnician,
+          latest.EnteredByName,
+          ISNULL(agg.CumulativeRepairCost, 0) AS CumulativeRepairCost
+        FROM dbo.Machines m
+        OUTER APPLY (
+          SELECT TOP 1 l.*, u.FullName AS EnteredByName
+          FROM dbo.MachineDailyStatusLogs l
+          LEFT JOIN dbo.Users u ON u.UserId = l.EnteredBy
+          WHERE l.MachineId = m.MachineId
+          ORDER BY l.EntryDate DESC, l.StatusLogId DESC
+        ) latest
+        OUTER APPLY (
+          SELECT ISNULL(SUM(l2.RepairCost), 0) AS CumulativeRepairCost
+          FROM dbo.MachineDailyStatusLogs l2
+          WHERE l2.MachineId = m.MachineId
+        ) agg
+        WHERE m.IsActive = 1
+        ORDER BY m.MachineName ASC
+      `),
     ]);
+
+    const machineRows = machineRowsRes.recordset || [];
+    const machineTotals = machineRows.reduce(
+      (acc, r) => {
+        acc.TotalMachineTypes += 1;
+        acc.TotalMachines += Number(r.TotalCount || 0);
+        acc.WorkingMachines += Number(r.WorkingCount || 0);
+        acc.NotInUseMachines += Number(r.NotInUseCount || 0);
+        acc.IssueNotWorkingMachines += Number(r.IssueNotWorkingCount || 0);
+        acc.RepairMachines += Number(r.GivenForRepairCount || 0);
+        acc.TotalMachineRepairCost += Number(r.CumulativeRepairCost || 0);
+        return acc;
+      },
+      {
+        TotalMachineTypes: 0,
+        TotalMachines: 0,
+        WorkingMachines: 0,
+        NotInUseMachines: 0,
+        IssueNotWorkingMachines: 0,
+        RepairMachines: 0,
+        TotalMachineRepairCost: 0,
+      }
+    );
+    const totalSaltStockMT = Number(saltStockRes.recordset[0]?.TotalSaltStockMT || 0);
 
     const ps = panStatsRes.recordset[0] || {};
     const cfgMap = Object.fromEntries(settingsRes.recordset.map((r) => [r.SettingKey, Number(r.SettingValue)]));
@@ -496,6 +561,8 @@ async function getMdDashboard(req, res, next) {
           SalesRevenue: salesRevenue,
           OverallRevenue: overallRevenue,
           NetProfitLoss: netProfitLoss,
+          TotalSaltStockMT: round(totalSaltStockMT, 3),
+          ...machineTotals,
         },
         charts: {
           dailySaltTrend: dailySaltTrend.recordset,
@@ -528,6 +595,7 @@ async function getMdDashboard(req, res, next) {
           recentDailyReports: recentDailyReports.recordset,
           pendingApprovals: pendingApprovalsList.recordset,
           machineryBreakdowns: breakdownsList.recordset,
+          machineStatus: machineRows,
           lowStockAlerts: lowStockAlerts.recordset,
           operationalExceptions: operationalExceptions.recordset,
         },
