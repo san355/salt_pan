@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import api from '../api/axiosClient';
+import { useAuth } from '../hooks/useAuth';
 
 export default function DailyValidationApprovalPage() {
+  const { user } = useAuth();
+  const canApprove = user?.role === 'MANAGER' || user?.role === 'ADMIN';
   const [entries, setEntries] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [msg, setMsg] = useState('');
@@ -61,7 +64,11 @@ export default function DailyValidationApprovalPage() {
               <th className="p-3">Date</th>
               <th className="p-3">Pan</th>
               <th className="p-3">Category</th>
-              <th className="p-3">Degree (°Bé)</th>
+              <th className="p-3">W × H (m)</th>
+              <th className="p-3">V / H Lines</th>
+              <th className="p-3">Salt (MT)</th>
+              <th className="p-3">Density (°Bé) &amp; Photo</th>
+              <th className="p-3">Temp (°C) &amp; Photo</th>
               <th className="p-3">Validation</th>
               <th className="p-3">Approval</th>
               <th className="p-3">Actions</th>
@@ -73,7 +80,17 @@ export default function DailyValidationApprovalPage() {
                 <td className="p-3">{String(e.EntryDate).slice(0, 10)}</td>
                 <td className="p-3 font-medium">{e.Location} — {e.PanNumber}</td>
                 <td className="p-3">{e.PanCategory}</td>
-                <td className="p-3">{e.CurrentDegree ?? '-'}</td>
+                <td className="p-3">{e.PanWidthM ?? '-'} × {e.PanHeightM ?? '-'}</td>
+                <td className="p-3">{e.CompletedVerticalLines ?? '-'} / {e.CompletedHorizontalLines ?? '-'}</td>
+                <td className="p-3">{e.HarvestedSaltMT ?? '-'}</td>
+                <td className="p-3">
+                  <div>{e.CurrentDegree ?? '-'} °Bé</div>
+                  {e.DensityPhotoUrl && <a href={e.DensityPhotoUrl} target="_blank" rel="noreferrer" className="text-blue-600 underline text-xs">Density Photo</a>}
+                </td>
+                <td className="p-3">
+                  <div>{e.TemperatureC ?? '-'} °C</div>
+                  {e.TemperaturePhotoUrl && <a href={e.TemperaturePhotoUrl} target="_blank" rel="noreferrer" className="text-blue-600 underline text-xs">Temp Photo</a>}
+                </td>
                 <td className="p-3">
                   <span className={`px-2 py-1 rounded text-xs font-semibold ${e.IsPoisonCritical ? 'bg-red-100 text-red-800' : 'bg-slate-100'}`}>
                     {e.ValidationStatus}
@@ -81,7 +98,7 @@ export default function DailyValidationApprovalPage() {
                 </td>
                 <td className="p-3">{e.ApprovalStatus}</td>
                 <td className="p-3 flex gap-2">
-                  {e.ApprovalStatus === 'PENDING' && (
+                  {canApprove && e.ApprovalStatus === 'PENDING' && (
                     <>
                       <button onClick={() => handleReview(e.PanEntryId, 'APPROVED')} className="px-2 py-1 bg-emerald-600 text-white rounded text-xs">Approve</button>
                       <button onClick={() => handleReview(e.PanEntryId, 'REJECTED')} className="px-2 py-1 bg-red-600 text-white rounded text-xs">Reject</button>

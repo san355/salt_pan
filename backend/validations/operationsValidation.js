@@ -168,6 +168,34 @@ const breakdownSchema = z.object({
   status: z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED']).optional().default('OPEN'),
 });
 
+const machineCreateSchema = z.object({
+  machineCode: z.string().trim().max(30).nullable().optional(),
+  machineName: z.string().trim().min(2).max(150),
+  machineType: z.string().trim().max(60).optional().default('GENERAL'),
+  location: z.string().trim().max(150).nullable().optional(),
+  totalCount: z.coerce.number().int().min(1, 'Total count must be at least 1'),
+  remarks: z.string().trim().max(400).nullable().optional(),
+});
+
+const machineStatusLogSchema = z.object({
+  machineId: z.coerce.number().int().positive(),
+  saltpanId: z.coerce.number().int().positive().nullable().optional(),
+  entryDate: z.string().min(8).optional(),
+  inUseCount: z.coerce.number().int().min(0),
+  notInUseCount: z.coerce.number().int().min(0),
+  issueNotWorkingCount: z.coerce.number().int().min(0),
+  issueDetails: z.string().trim().max(1000).nullable().optional(),
+  givenForRepairCount: z.coerce.number().int().min(0).optional().default(0),
+  repairCost: z.coerce.number().min(0).optional().default(0),
+  vendorOrTechnician: z.string().trim().max(150).nullable().optional(),
+  repairStatus: z.enum(['NONE', 'IN_REPAIR', 'PARTIALLY_REPAIRED', 'COMPLETED']).optional().default('NONE'),
+  expectedReturnDate: z.string().nullable().optional(),
+  remarks: z.string().trim().max(500).nullable().optional(),
+}).refine((d) => d.issueNotWorkingCount === 0 || (d.issueDetails && d.issueDetails.trim().length >= 3), {
+  message: 'Please enter issue details when machines have an issue / are not working',
+  path: ['issueDetails'],
+});
+
 const stockAdjustSchema = z.object({
   productId: z.coerce.number().int().positive(),
   saltpanId: z.coerce.number().int().positive().nullable().optional(),
@@ -222,6 +250,8 @@ module.exports = {
   workAllocationSchema,
   maintenanceSchema,
   breakdownSchema,
+  machineCreateSchema,
+  machineStatusLogSchema,
   stockAdjustSchema,
   dispatchSchema,
   expenseSchema,

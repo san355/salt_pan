@@ -40,15 +40,15 @@ router.patch('/crystallizers/:id/status', requireRoles('MD'), validate(statusTog
 
 // Employees
 router.get('/employees', ctrl.listEmployees);
-router.post('/employees', requireRoles('MD'), validate(employeeSchema), ctrl.createEmployee);
-router.put('/employees/:id', requireRoles('MD'), validate(employeeSchema), ctrl.updateEmployee);
-router.patch('/employees/:id/status', requireRoles('MD'), validate(statusToggleSchema), ctrl.toggleEmployeeStatus);
+router.post('/employees', requireRoles('MANAGER', 'MD', 'ADMIN'), validate(employeeSchema), ctrl.createEmployee);
+router.put('/employees/:id', requireRoles('MANAGER', 'MD', 'ADMIN'), validate(employeeSchema), ctrl.updateEmployee);
+router.patch('/employees/:id/status', requireRoles('MANAGER', 'MD', 'ADMIN'), validate(statusToggleSchema), ctrl.toggleEmployeeStatus);
 
 // Equipment
 router.get('/equipment', ctrl.listEquipment);
-router.post('/equipment', requireRoles('MD'), validate(equipmentSchema), ctrl.createEquipment);
-router.put('/equipment/:id', requireRoles('MD'), validate(equipmentSchema), ctrl.updateEquipment);
-router.patch('/equipment/:id/status', requireRoles('MD'), validate(statusToggleSchema), ctrl.toggleEquipmentStatus);
+router.post('/equipment', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'ADMIN'), validate(equipmentSchema), ctrl.createEquipment);
+router.put('/equipment/:id', requireRoles('MANAGER', 'MD', 'ADMIN'), validate(equipmentSchema), ctrl.updateEquipment);
+router.patch('/equipment/:id/status', requireRoles('MANAGER', 'MD', 'ADMIN'), validate(statusToggleSchema), ctrl.toggleEquipmentStatus);
 
 // Products
 router.get('/products', ctrl.listProducts);

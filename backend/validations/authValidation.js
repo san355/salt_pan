@@ -37,7 +37,7 @@ const createUserSchema = z.object({
 const updateUserSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
   email: z.string().trim().email().max(150).optional(),
-  roleName: z.enum(['SUPERVISOR', 'MANAGER', 'MD']).optional(),
+  roleName: z.enum(['SUPERVISOR', 'MANAGER', 'MD', 'PA']).optional(),
   employeeId: z.number().int().positive().nullable().optional(),
   isActive: z.boolean().optional(),
   assignedSaltpanIds: z.array(z.number().int().positive()).optional(),

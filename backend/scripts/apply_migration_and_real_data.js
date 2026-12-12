@@ -6,7 +6,7 @@ async function main() {
   const pool = await getPool();
 
   // 1. Apply 002_pan_operations_targets_cycles.sql batch by batch (split on GO)
-  const migPath = path.join(__dirname, '../../database/migrations/002_pan_operations_targets_cycles.sql');
+  const migPath = path.join(__dirname, '../database/migrations/002_pan_operations_targets_cycles.sql');
   const migSql = fs.readFileSync(migPath, 'utf8');
   const batches = migSql.split(/^\s*GO\s*$/gim).map((b) => b.trim()).filter(Boolean);
 

@@ -4,9 +4,22 @@ const authenticate = require('../middleware/auth');
 const { requireRoles } = require('../middleware/rbac');
 const validate = require('../middleware/validate');
 const ctrl = require('../controllers/machineryController');
-const { maintenanceSchema, breakdownSchema } = require('../validations/operationsValidation');
+const {
+  maintenanceSchema,
+  breakdownSchema,
+  machineCreateSchema,
+  machineStatusLogSchema,
+} = require('../validations/operationsValidation');
 
 router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD'));
+
+// Fixed Machine Master (Manager creates, MD/Supervisor/Manager view)
+router.get('/machines', ctrl.listMachines);
+router.post('/machines', requireRoles('MANAGER'), validate(machineCreateSchema), ctrl.createMachine);
+
+// Supervisor Daily Machine Usage, Issues & Repair Logs (Supervisor creates, MD/Manager/Supervisor view)
+router.get('/machine-status-logs', ctrl.listMachineStatusLogs);
+router.post('/machine-status-logs', requireRoles('SUPERVISOR'), validate(machineStatusLogSchema), ctrl.createMachineStatusLog);
 
 router.get('/maintenance-logs', ctrl.listMaintenanceLogs);
 router.post('/maintenance-logs', requireRoles('SUPERVISOR'), validate(maintenanceSchema), ctrl.createMaintenanceLog);

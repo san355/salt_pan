@@ -26,7 +26,7 @@ export default function UserPanAssignmentsPage() {
     let active = true;
     Promise.all([
       axiosClient.get('/users/assignment-options'),
-      axiosClient.get('/saltpans?limit=100'),
+      axiosClient.get('/saltpans?panCategory=PLOT_MASTER&limit=200'),
     ])
       .then(([usersResponse, pansResponse]) => {
         if (!active) return;
@@ -44,7 +44,10 @@ export default function UserPanAssignmentsPage() {
 
   const openAssignments = (user) => {
     setEditingUser(user);
-    setSelectedIds((user.assignedSaltpans || []).map((pan) => pan.SaltpanId));
+    const validIds = (user.assignedSaltpans || [])
+      .map((pan) => pan.SaltpanId)
+      .filter((id) => pans.some((p) => p.SaltpanId === id));
+    setSelectedIds([...new Set(validIds)]);
   };
 
   const togglePan = (saltpanId) => {
@@ -58,7 +61,8 @@ export default function UserPanAssignmentsPage() {
     if (!editingUser) return;
     setSaving(true);
     try {
-      await axiosClient.put(`/users/${editingUser.UserId}/pan-assignments`, { assignedSaltpanIds: selectedIds });
+      const uniqueIds = [...new Set(selectedIds)];
+      await axiosClient.put(`/users/${editingUser.UserId}/pan-assignments`, { assignedSaltpanIds: uniqueIds });
       toast.success(`Assigned pans updated for ${editingUser.FullName}`);
       setEditingUser(null);
       setUsers((current) => current.map((user) => (

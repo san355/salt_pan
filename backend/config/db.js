@@ -29,12 +29,14 @@ function buildPoolConfig() {
     database: config.db.database,
     user: config.db.user,
     password: config.db.password,
+    connectionTimeout: 30000,
+    requestTimeout: 30000,
     options: {
       encrypt: config.db.encrypt,
       trustServerCertificate: config.db.trustServerCertificate,
       enableArithAbort: true,
     },
-    pool: { max: 20, min: 2, idleTimeoutMillis: 30000 },
+    pool: { max: 10, min: 0, idleTimeoutMillis: 60000, acquireTimeoutMillis: 30000 },
   };
 
   if (instanceName) {
@@ -58,6 +60,10 @@ async function getPool() {
           console.error('[SQL Server Pool Error]', err.message);
           poolPromise = null;
         });
+        const keepAlive = setInterval(() => {
+          pool.request().query('SELECT 1').catch(() => {});
+        }, 50000);
+        if (keepAlive.unref) keepAlive.unref();
         return pool;
       })
       .catch((err) => {
@@ -73,13 +79,33 @@ async function getPool() {
  * @param {string} queryText
  * @param {Array<{name: string, type: any, value: any}>} params
  */
-async function executeQuery(queryText, params = []) {
-  const pool = await getPool();
-  const request = pool.request();
-  for (const param of params) {
-    request.input(param.name, param.type, param.value);
+async function resetPool() {
+  const current = poolPromise;
+  poolPromise = null;
+  if (current) {
+    try {
+      const pool = await current;
+      await pool.close();
+    } catch (_) {}
   }
-  return request.query(queryText);
+}
+
+async function executeQuery(queryText, params = [], retry = true) {
+  try {
+    const pool = await getPool();
+    const request = pool.request();
+    for (const param of params) {
+      request.input(param.name, param.type, param.value);
+    }
+    return await request.query(queryText);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (retry && (msg.includes('acquire a connection') || msg.includes('ECONN') || msg.includes('ESOCKET') || msg.includes('closed'))) {
+      await resetPool();
+      return executeQuery(queryText, params, false);
+    }
+    throw err;
+  }
 }
 
 /**

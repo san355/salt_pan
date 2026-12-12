@@ -77,7 +77,8 @@ BEGIN
   FROM sys.check_constraints
   WHERE parent_object_id = OBJECT_ID('dbo.Saltpans')
     AND (definition LIKE '%AreaAcres%' OR definition LIKE '%AreaHectares%');
-  EXEC('ALTER TABLE dbo.Saltpans DROP CONSTRAINT ' + QUOTENAME(@ConstraintName));
+  DECLARE @DropSql NVARCHAR(MAX) = N'ALTER TABLE dbo.Saltpans DROP CONSTRAINT ' + QUOTENAME(@ConstraintName);
+  EXEC(@DropSql);
 END
 GO
 

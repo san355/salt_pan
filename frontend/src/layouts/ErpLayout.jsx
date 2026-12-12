@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import sbmLogo from '../assets/logo.png';
 import {
-  Activity, Bell, Boxes, CheckSquare, ChevronDown,
+  Activity, Bell, Bot, Boxes, CheckSquare, ChevronDown,
   ClipboardList, Droplets, Factory, FileBarChart, Gauge,
   IndianRupee, LayoutDashboard, LogOut, MapPin, Menu, PanelLeftClose,
   PanelLeftOpen, Truck, User, Users, Wrench, X,
@@ -10,20 +10,24 @@ import {
 import { useAuth } from '../hooks/useAuth';
 import axiosClient from '../api/axiosClient';
 import { formatDateTime } from '../utils/formatters';
+import MdAiAssistant from '../components/MdAiAssistant';
 
 /* ── Navigation structure ─────────────────────────────────── */
 const NAV_GROUPS = [
   {
     label: 'Main',
     items: [
-      { to: '/dashboard',     label: 'Dashboard',           icon: LayoutDashboard, roles: ['SUPERVISOR','MANAGER','MD'] },
-      { to: '/daily-entries', label: 'Daily Reports',       icon: ClipboardList,   roles: ['SUPERVISOR','MANAGER','MD'] },
+      { to: '/dashboard',     label: 'Dashboard',           icon: LayoutDashboard, roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/daily-entries', label: 'Daily Reports',       icon: ClipboardList,   roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/approvals',     label: 'Approvals',           icon: CheckSquare,     roles: ['MANAGER'] },
-      { to: '/reports',       label: 'Reports',             icon: FileBarChart,    roles: ['SUPERVISOR','MANAGER','MD'] },
-      { to: '/plot-entries', label: 'Plot Entries & Alerts', icon: MapPin,         roles: ['SUPERVISOR','MANAGER','MD'] },
-      { to: '/all-pans', label: 'All Pans', icon: MapPin, roles: ['SUPERVISOR','MANAGER','MD'] },
+      { to: '/reports',       label: 'Reports',             icon: FileBarChart,    roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/plot-entries', label: 'Plot Entries & Alerts', icon: MapPin,         roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/all-pans', label: 'All Pans', icon: MapPin, roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/pan-data', label: 'Pan Data', icon: MapPin, roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/production/pan-entry', label: 'Supervisor Pan Entry', icon: ClipboardList, roles: ['SUPERVISOR'] },
+      { to: '/production/validation-approval', label: 'Pan Review & Photos', icon: CheckSquare, roles: ['MANAGER','MD','PA'] },
       { to: '/user-pan-assignments', label: 'Pan Assignments', icon: Users, roles: ['MANAGER','MD'] },
-      { to: '/exceptions', label: 'Operational Exceptions', icon: Activity, roles: ['MANAGER','MD'] },
+      { to: '/exceptions', label: 'Operational Exceptions', icon: Activity, roles: ['MANAGER','MD','PA'] },
       { to: '/users',         label: 'User Management',     icon: Users,           roles: ['MD'] },
     ],
   },
@@ -64,9 +68,13 @@ const ROUTE_LABELS = {
   '/reports':        'Reports — Excel & PDF',
   '/plot-entries':   'Plot Entries & Alerts',
   '/all-pans':       'All Pans',
+  '/pan-data':       'Pan Data Master',
+  '/production/pan-entry': 'Supervisor Pan Entry',
+  '/production/validation-approval': 'Pan Review & Photo Evidence',
   '/user-pan-assignments': 'Supervisor Pan Assignments',
   '/exceptions':     'Operational Exceptions',
   '/users':          'User Management',
+  '/md-ai':          'MD AI Assistant (English / தமிழ்)',
   '/profile':        'Profile & Security',
 };
 
@@ -80,6 +88,7 @@ export default function ErpLayout() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [notifOpen,        setNotifOpen]        = useState(false);
   const [profileOpen,      setProfileOpen]      = useState(false);
+  const [aiDrawerOpen,     setAiDrawerOpen]     = useState(false);
   const [notifications,    setNotifications]    = useState([]);
   const [unreadCount,      setUnreadCount]      = useState(0);
 
@@ -323,6 +332,24 @@ export default function ErpLayout() {
           <Outlet />
         </main>
       </div>
+
+      {user?.role === 'MD' && (
+        aiDrawerOpen ? (
+          <div className="md-ai-corner-box" aria-label="SBM MD AI Assistant">
+            <MdAiAssistant compact onClose={() => setAiDrawerOpen(false)} />
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="md-ai-fab"
+            onClick={() => setAiDrawerOpen(true)}
+            title="SBM MD AI Assistant (English / தமிழ்)"
+            aria-label="Open SBM MD AI Assistant"
+          >
+            <Bot size={22} />
+          </button>
+        )
+      )}
     </div>
   );
 }

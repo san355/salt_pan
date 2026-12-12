@@ -377,6 +377,91 @@ async function getMdDashboard(req, res, next) {
       params
     );
 
+    // MD Executive Extras: Areas, Acres, Patthy/Theppam Active/Inactive, Load In/Out Costs, Yearly & Area/Section Production
+    const [panStatsRes, settingsRes, loadInRes, loadOutRes, areaProdRes, sectionProdRes, yearlyProdRes] = await Promise.all([
+      executeQuery(`
+        SELECT
+          (SELECT COUNT(DISTINCT LocationCode) FROM dbo.LocationPlots WHERE IsActive = 1) AS TotalAreas,
+          (SELECT ISNULL(SUM(AreaAcres), 0) FROM dbo.Saltpans WHERE IsActive = 1) AS TotalAcres,
+          (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'PATTHY') AS TotalPatthy,
+          (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'PATTHY' AND IsActive = 1 AND Status = 'ACTIVE') AS ActivePatthy,
+          (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'PATTHY' AND (IsActive = 0 OR Status <> 'ACTIVE')) AS InactivePatthy,
+          (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'THEPPAM') AS TotalTheppam,
+          (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'THEPPAM' AND IsActive = 1 AND Status = 'ACTIVE') AS ActiveTheppam,
+          (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'THEPPAM' AND (IsActive = 0 OR Status <> 'ACTIVE')) AS InactiveTheppam,
+          (SELECT ISNULL(SUM(ISNULL(pe.HarvestedSaltMT, 0)), 0) FROM dbo.PanDailyEntries pe INNER JOIN dbo.Saltpans s ON s.SaltpanId = pe.SaltpanId WHERE pe.EntryDate BETWEEN @StartDate AND @EndDate AND s.IsActive = 1 AND s.Status = 'ACTIVE') AS ActivePanProductionMT,
+          (SELECT ISNULL(SUM(ISNULL(pe.HarvestedSaltMT, 0)), 0) FROM dbo.PanDailyEntries pe INNER JOIN dbo.Saltpans s ON s.SaltpanId = pe.SaltpanId WHERE pe.EntryDate BETWEEN @StartDate AND @EndDate AND (s.IsActive = 0 OR s.Status <> 'ACTIVE')) AS InactivePanProductionMT
+      `, params),
+      executeQuery(`
+        SELECT SettingKey, SettingValue FROM dbo.ReportSettings
+        WHERE SettingKey IN ('MD_LOAD_IN_COST_PER_MT', 'MD_LOAD_OUT_COST_PER_MT')
+      `),
+      executeQuery(`
+        SELECT COUNT(*) AS IncomingLoads, ISNULL(SUM(QuantityMT), 0) AS IncomingQtyMT
+        FROM dbo.StockTransactions
+        WHERE TransactionType IN ('PRODUCTION_RECEIPT', 'PURCHASE_RECEIPT')
+          AND TransactionDate BETWEEN @StartDate AND @EndDate
+      `, params),
+      executeQuery(`
+        SELECT COUNT(*) AS OutgoingLoads, ISNULL(SUM(QuantityMT), 0) AS OutgoingQtyMT, ISNULL(SUM(TotalAmount), 0) AS SalesRevenue
+        FROM dbo.DispatchRegister
+        WHERE DeliveryStatus <> 'CANCELLED'
+          AND DispatchDate BETWEEN @StartDate AND @EndDate
+      `, params),
+      executeQuery(`
+        SELECT s.Location AS AreaLocation,
+               ISNULL(SUM(s.AreaAcres), 0) AS AreaAcres,
+               ISNULL(SUM(sp.ProductionQuantityMT), 0) + ISNULL(SUM(pe.HarvestedSaltMT), 0) AS SaltMT
+        FROM dbo.Saltpans s
+        LEFT JOIN dbo.SaltProduction sp ON sp.SaltpanId = s.SaltpanId AND sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status <> 'REJECTED'
+        LEFT JOIN dbo.PanDailyEntries pe ON pe.SaltpanId = s.SaltpanId AND pe.EntryDate BETWEEN @StartDate AND @EndDate
+        WHERE s.IsActive = 1
+        GROUP BY s.Location
+        ORDER BY SaltMT DESC
+      `, params),
+      executeQuery(`
+        SELECT lp.LocationCode AS AreaLocation, lp.PlotName AS SectionName,
+               ISNULL(s.AreaAcres, 0) AS AreaAcres,
+               ISNULL(SUM(pe.HarvestedSaltMT), 0) AS SaltMT
+        FROM dbo.LocationPlots lp
+        LEFT JOIN dbo.Saltpans s ON s.PlotId = lp.PlotId
+        LEFT JOIN dbo.PanDailyEntries pe ON pe.SaltpanId = s.SaltpanId AND pe.EntryDate BETWEEN @StartDate AND @EndDate
+        WHERE lp.IsActive = 1
+        GROUP BY lp.LocationCode, lp.PlotName, s.AreaAcres
+        ORDER BY lp.LocationCode, lp.PlotName
+      `, params),
+      executeQuery(`
+        SELECT YEAR(ProductionDate) AS YearNum, SUM(ProductionQuantityMT) AS SaltMT
+        FROM dbo.SaltProduction
+        WHERE Status <> 'REJECTED'
+        GROUP BY YEAR(ProductionDate)
+        ORDER BY YearNum
+      `),
+    ]);
+
+    const ps = panStatsRes.recordset[0] || {};
+    const cfgMap = Object.fromEntries(settingsRes.recordset.map((r) => [r.SettingKey, Number(r.SettingValue)]));
+    const loadInCostPerMT = Number.isFinite(cfgMap.MD_LOAD_IN_COST_PER_MT) ? cfgMap.MD_LOAD_IN_COST_PER_MT : 10000;
+    const loadOutCostPerMT = Number.isFinite(cfgMap.MD_LOAD_OUT_COST_PER_MT) ? cfgMap.MD_LOAD_OUT_COST_PER_MT : 10000;
+
+    const inStats = loadInRes.recordset[0] || { IncomingLoads: 0, IncomingQtyMT: 0 };
+    const outStats = loadOutRes.recordset[0] || { OutgoingLoads: 0, OutgoingQtyMT: 0, SalesRevenue: 0 };
+
+    const incomingQty = Number(inStats.IncomingQtyMT || 0);
+    const outgoingQty = Number(outStats.OutgoingQtyMT || 0);
+    const incomingCost = round(incomingQty * loadInCostPerMT, 2);
+    const outgoingCost = round(outgoingQty * loadOutCostPerMT, 2);
+    const totalMdCost = round(incomingCost + outgoingCost, 2);
+
+    const totalAcres = Number(ps.TotalAcres || 0);
+    const totalSaltMT = Number(k.MonthlySaltProductionMT || 0) + Number(ps.ActivePanProductionMT || 0) + Number(ps.InactivePanProductionMT || 0);
+    const avgProductionPerAcre = totalAcres > 0 ? round(totalSaltMT / totalAcres, 3) : 0;
+    const productionValue = round(totalSaltMT * loadInCostPerMT, 2);
+    const salesRevenue = Number(outStats.SalesRevenue || 0);
+    const operatingExpenses = Number(k.OperatingExpenses || 0);
+    const overallRevenue = round(salesRevenue, 2);
+    const netProfitLoss = round(overallRevenue - operatingExpenses - totalMdCost, 2);
+
     res.json({
       success: true,
       data: {
@@ -384,10 +469,38 @@ async function getMdDashboard(req, res, next) {
         kpis: {
           ...k,
           ProductionCostPerMT: productionCostPerMT,
+          TotalAreas: ps.TotalAreas || 0,
+          TotalAcres: round(totalAcres, 2),
+          TotalPatthy: ps.TotalPatthy || 0,
+          ActivePatthy: ps.ActivePatthy || 0,
+          InactivePatthy: ps.InactivePatthy || 0,
+          TotalTheppam: ps.TotalTheppam || 0,
+          ActiveTheppam: ps.ActiveTheppam || 0,
+          InactiveTheppam: ps.InactiveTheppam || 0,
+          TotalSaltProductionMT: round(totalSaltMT, 3),
+          ActivePanProductionMT: round(ps.ActivePanProductionMT || 0, 3),
+          InactivePanProductionMT: round(ps.InactivePanProductionMT || 0, 3),
+          AvgProductionPerAcre: avgProductionPerAcre,
+          LoadInCostPerMT: loadInCostPerMT,
+          LoadOutCostPerMT: loadOutCostPerMT,
+          IncomingLoads: inStats.IncomingLoads || 0,
+          IncomingQtyMT: round(incomingQty, 3),
+          IncomingMDUnits: round(incomingQty, 3),
+          IncomingCost: incomingCost,
+          OutgoingLoads: outStats.OutgoingLoads || 0,
+          OutgoingQtyMT: round(outgoingQty, 3),
+          OutgoingMDUnits: round(outgoingQty, 3),
+          OutgoingCost: outgoingCost,
+          TotalMDCost: totalMdCost,
+          ProductionValue: productionValue,
+          SalesRevenue: salesRevenue,
+          OverallRevenue: overallRevenue,
+          NetProfitLoss: netProfitLoss,
         },
         charts: {
           dailySaltTrend: dailySaltTrend.recordset,
           monthlyComparison: monthlyComparison.recordset,
+          yearlyProduction: yearlyProdRes.recordset,
           panComparison: panComparisonRes.recordset,
           gypsumTrend: gypsumTrend.recordset,
           waterUtilization: waterUtilRes.recordset,
@@ -404,6 +517,14 @@ async function getMdDashboard(req, res, next) {
         },
         tables: {
           saltpanPerformance: panComparisonRes.recordset,
+          areaWiseProduction: areaProdRes.recordset.map((a) => ({
+            ...a,
+            ProductionPerAcre: Number(a.AreaAcres) > 0 ? round(Number(a.SaltMT) / Number(a.AreaAcres), 3) : 0,
+          })),
+          sectionWiseProduction: sectionProdRes.recordset.map((s) => ({
+            ...s,
+            ProductionPerAcre: Number(s.AreaAcres) > 0 ? round(Number(s.SaltMT) / Number(s.AreaAcres), 3) : 0,
+          })),
           recentDailyReports: recentDailyReports.recordset,
           pendingApprovals: pendingApprovalsList.recordset,
           machineryBreakdowns: breakdownsList.recordset,
@@ -417,8 +538,104 @@ async function getMdDashboard(req, res, next) {
   }
 }
 
+async function updateMdCostConfig(req, res, next) {
+  try {
+    const loadInCost = Number(req.body.loadInCostPerMT ?? 10000);
+    const loadOutCost = Number(req.body.loadOutCostPerMT ?? 10000);
+    const pairs = [
+      ['MD_LOAD_IN_COST_PER_MT', String(loadInCost), 'MD Load In cost per MT unit (INR)'],
+      ['MD_LOAD_OUT_COST_PER_MT', String(loadOutCost), 'MD Load Out cost per MT unit (INR)'],
+    ];
+    for (const [k, v, desc] of pairs) {
+      await executeQuery(
+        `MERGE dbo.ReportSettings AS tgt
+         USING (SELECT @Key AS SettingKey) AS src ON tgt.SettingKey = src.SettingKey
+         WHEN MATCHED THEN UPDATE SET SettingValue = @Val, UpdatedBy = @UserId, UpdatedAt = SYSUTCDATETIME()
+         WHEN NOT MATCHED THEN INSERT (SettingKey, SettingValue, SettingGroup, Description, UpdatedBy)
+           VALUES (@Key, @Val, 'MD_COST', @Desc, @UserId);`,
+        [
+          { name: 'Key', type: sql.NVarChar(100), value: k },
+          { name: 'Val', type: sql.NVarChar(100), value: v },
+          { name: 'Desc', type: sql.NVarChar(300), value: desc },
+          { name: 'UserId', type: sql.Int, value: req.user.userId },
+        ]
+      );
+    }
+    res.json({ success: true, message: 'MD cost configuration saved', data: { loadInCostPerMT: loadInCost, loadOutCostPerMT: loadOutCost } });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function addMdArea(req, res, next) {
+  try {
+    const areaName = String(req.body.areaName || '').trim();
+    const acres = Number(req.body.acres || 1);
+    if (!areaName) return res.status(400).json({ success: false, message: 'areaName is required' });
+    const hectares = Number((acres * 0.404686).toFixed(4));
+    const panNumber = `${areaName.replace(/[^A-Za-z0-9]+/g, '').toUpperCase().slice(0, 14)}-AREA-${Date.now().toString().slice(-4)}`;
+
+    const panRes = await executeQuery(
+      `INSERT INTO dbo.Saltpans (PanNumber, PanName, AreaAcres, AreaHectares, PanType, CapacityKL, Location, PanCategory, Status, OpeningDate, IsActive)
+       OUTPUT INSERTED.SaltpanId
+       VALUES (@PanNumber, @PanName, @Acres, @Hectares, 'COMBINED', @Cap, @Loc, 'PLOT_MASTER', 'ACTIVE', '2020-01-01', 1)`,
+      [
+        { name: 'PanNumber', type: sql.NVarChar(30), value: panNumber },
+        { name: 'PanName', type: sql.NVarChar(120), value: `${areaName} - Main` },
+        { name: 'Acres', type: sql.Decimal(12, 4), value: acres },
+        { name: 'Hectares', type: sql.Decimal(12, 4), value: hectares },
+        { name: 'Cap', type: sql.Decimal(14, 2), value: acres * 1000 },
+        { name: 'Loc', type: sql.NVarChar(150), value: areaName },
+      ]
+    );
+    const saltpanId = panRes.recordset[0].SaltpanId;
+
+    await executeQuery(
+      `INSERT INTO dbo.LocationPlots (LocationCode, LocationName, PlotName, PlotOrder, AreaType, PatthyCount, TheppamCount, SaltpanId, IsActive)
+       VALUES (@Loc, @Loc, 'Main Plot', 1, 'PATTHY_AND_THEPPAM', 0, 0, @SaltpanId, 1)`,
+      [
+        { name: 'Loc', type: sql.NVarChar(40), value: areaName.slice(0, 40) },
+        { name: 'SaltpanId', type: sql.Int, value: saltpanId },
+      ]
+    );
+
+    res.status(201).json({ success: true, message: `Area "${areaName}" added (${acres} acres)` });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function addMdAcres(req, res, next) {
+  try {
+    const saltpanId = Number(req.body.saltpanId);
+    const addAcres = Number(req.body.acres || 0);
+    if (!saltpanId || addAcres <= 0) {
+      return res.status(400).json({ success: false, message: 'Valid saltpanId and positive acres required' });
+    }
+    const addHectares = Number((addAcres * 0.404686).toFixed(4));
+    await executeQuery(
+      `UPDATE dbo.Saltpans
+       SET AreaAcres = AreaAcres + @Acres,
+           AreaHectares = AreaHectares + @Hectares,
+           UpdatedAt = SYSUTCDATETIME()
+       WHERE SaltpanId = @SaltpanId`,
+      [
+        { name: 'SaltpanId', type: sql.Int, value: saltpanId },
+        { name: 'Acres', type: sql.Decimal(12, 4), value: addAcres },
+        { name: 'Hectares', type: sql.Decimal(12, 4), value: addHectares },
+      ]
+    );
+    res.json({ success: true, message: `Added ${addAcres} acres` });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getSupervisorDashboard,
   getManagerDashboard,
   getMdDashboard,
+  updateMdCostConfig,
+  addMdArea,
+  addMdAcres,
 };

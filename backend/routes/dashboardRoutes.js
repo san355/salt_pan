@@ -9,5 +9,8 @@ router.use(authenticate);
 router.get('/supervisor', requireRoles('SUPERVISOR'), ctrl.getSupervisorDashboard);
 router.get('/manager', requireRoles('MANAGER'), ctrl.getManagerDashboard);
 router.get('/md', requireRoles('MD'), ctrl.getMdDashboard);
+router.post('/md/config', requireRoles('MD'), ctrl.updateMdCostConfig);
+router.post('/md/add-area', requireRoles('MD'), ctrl.addMdArea);
+router.post('/md/add-acres', requireRoles('MD'), ctrl.addMdAcres);
 
 module.exports = router;

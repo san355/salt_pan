@@ -20,11 +20,13 @@ import AdminUsersSettingsPage from '../modules/AdminUsersSettingsPage';
 import PlotWiseEntriesPage from '../modules/PlotWiseEntriesPage';
 import UserPanAssignmentsPage from '../modules/UserPanAssignmentsPage';
 import AllPansPage from '../modules/AllPansPage';
+import PanDataPage from '../modules/PanDataPage';
 import ExceptionsPage from '../modules/ExceptionsPage';
 import TargetConfigurationPage from '../modules/TargetConfigurationPage';
 import DailyPanEntryPage from '../modules/DailyPanEntryPage';
 import CrystallizerCyclePage from '../modules/CrystallizerCyclePage';
 import DailyValidationApprovalPage from '../modules/DailyValidationApprovalPage';
+import MdAiPage from '../modules/MdAiPage';
 
 function ProtectedRoute({ children, roles }) {
   const { user, loading } = useAuth();
@@ -52,7 +54,7 @@ export default function AppRoutes() {
         }
       >
         <Route index element={<Navigate to="/dashboard" replace />} />
-        <Route path="dashboard" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><DashboardPage /></ProtectedRoute>} />
+        <Route path="dashboard" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><DashboardPage /></ProtectedRoute>} />
         <Route path="daily-entries" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><DailyEntriesPage /></ProtectedRoute>} />
         <Route path="approvals" element={<ProtectedRoute roles={['MANAGER']}><ApprovalsPage /></ProtectedRoute>} />
         <Route path="water" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><WaterManagementPage /></ProtectedRoute>} />
@@ -81,13 +83,15 @@ export default function AppRoutes() {
         <Route path="reports" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><ReportsPage /></ProtectedRoute>} />
         <Route path="plot-entries" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><PlotWiseEntriesPage /></ProtectedRoute>} />
         <Route path="all-pans" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><AllPansPage /></ProtectedRoute>} />
+        <Route path="pan-data" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><PanDataPage /></ProtectedRoute>} />
         <Route path="user-pan-assignments" element={<ProtectedRoute roles={['MANAGER', 'MD']}><UserPanAssignmentsPage /></ProtectedRoute>} />
-        <Route path="exceptions" element={<ProtectedRoute roles={['MANAGER', 'MD']}><ExceptionsPage /></ProtectedRoute>} />
+        <Route path="exceptions" element={<ProtectedRoute roles={['MANAGER', 'MD', 'PA']}><ExceptionsPage /></ProtectedRoute>} />
         <Route path="production/targets" element={<ProtectedRoute roles={['MANAGER', 'MD', 'ADMIN']}><TargetConfigurationPage /></ProtectedRoute>} />
         <Route path="production/pan-entry" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'ADMIN']}><DailyPanEntryPage /></ProtectedRoute>} />
-        <Route path="production/crystallizer-cycles" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'ADMIN']}><CrystallizerCyclePage /></ProtectedRoute>} />
-        <Route path="production/validation-approval" element={<ProtectedRoute roles={['MANAGER', 'MD', 'ADMIN']}><DailyValidationApprovalPage /></ProtectedRoute>} />
+        <Route path="production/crystallizer-cycles" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN']}><CrystallizerCyclePage /></ProtectedRoute>} />
+        <Route path="production/validation-approval" element={<ProtectedRoute roles={['MANAGER', 'MD', 'PA', 'ADMIN']}><DailyValidationApprovalPage /></ProtectedRoute>} />
         <Route path="users" element={<ProtectedRoute roles={['MD']}><AdminUsersSettingsPage /></ProtectedRoute>} />
+        <Route path="md-ai" element={<ProtectedRoute roles={['MD']}><MdAiPage /></ProtectedRoute>} />
         <Route path="profile" element={<ProfileSecurityPage />} />
       </Route>
 

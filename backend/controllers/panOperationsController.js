@@ -4,7 +4,7 @@ const { getPool, sql } = require('../config/db');
  * Automatic Target Validation Engine
  * Evaluates a daily pan entry against its effective manager-approved target.
  */
-async function validatePanEntry(transaction, entry, target, stages, dimensions) {
+async function validatePanEntry(transaction, entry, target, stages, dimensions, panMaster) {
   const results = [];
   let overallStatus = 'NORMAL';
   let isPoisonCritical = false;
@@ -16,6 +16,28 @@ async function validatePanEntry(transaction, entry, target, stages, dimensions) 
     else if (severity === 'HIGH' && overallStatus !== 'CRITICAL') overallStatus = 'OUT OF RANGE';
     else if (severity === 'WARNING' && !['CRITICAL', 'OUT OF RANGE'].includes(overallStatus)) overallStatus = 'WARNING';
   };
+
+  // 0. Compare Supervisor Entry (Width, Height, Vertical Lines, Horizontal Lines) vs Manager-filled Master
+  if (panMaster) {
+    if (panMaster.PanWidthM != null && entry.panWidthM != null && Number(entry.panWidthM) !== Number(panMaster.PanWidthM)) {
+      addResult('Pan Width', `${panMaster.PanWidthM} m`, `${entry.panWidthM} m`, 'OUT OF RANGE', 'HIGH',
+        `Width mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.PanWidthM}m, Supervisor entered ${entry.panWidthM}m.`);
+    }
+    if (panMaster.PanHeightM != null && entry.panHeightM != null && Number(entry.panHeightM) !== Number(panMaster.PanHeightM)) {
+      addResult('Pan Height', `${panMaster.PanHeightM} m`, `${entry.panHeightM} m`, 'OUT OF RANGE', 'HIGH',
+        `Height mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.PanHeightM}m, Supervisor entered ${entry.panHeightM}m.`);
+    }
+    const supVert = entry.completedVerticalLines ?? entry.totalVerticalLines;
+    if (panMaster.VerticalLines != null && supVert != null && Number(supVert) !== Number(panMaster.VerticalLines)) {
+      addResult('Vertical Line Count', `${panMaster.VerticalLines}`, `${supVert}`, 'OUT OF RANGE', 'HIGH',
+        `Vertical lines mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.VerticalLines}, Supervisor entered ${supVert}.`);
+    }
+    const supHoriz = entry.completedHorizontalLines ?? entry.totalHorizontalLines;
+    if (panMaster.HorizontalLines != null && supHoriz != null && Number(supHoriz) !== Number(panMaster.HorizontalLines)) {
+      addResult('Horizontal Line Count', `${panMaster.HorizontalLines}`, `${supHoriz}`, 'OUT OF RANGE', 'HIGH',
+        `Horizontal lines mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.HorizontalLines}, Supervisor entered ${supHoriz}.`);
+    }
+  }
 
   const degree = entry.currentDegree ?? entry.brineDensity ?? entry.headDegree ?? null;
 
@@ -105,15 +127,21 @@ exports.submitPanEntry = async (req, res, next) => {
       const saltpanId = Number(e.saltpanId);
       const entryDate = e.entryDate || new Date().toISOString().slice(0, 10);
 
-      // Fetch effective target for this pan
-      const targetRes = await new sql.Request(transaction)
-        .input('saltpanId', sql.Int, saltpanId)
-        .input('entryDate', sql.Date, entryDate)
-        .query(`
-          SELECT TOP 1 * FROM dbo.PanTargets
-          WHERE SaltpanId = @saltpanId AND IsActive = 1 AND EffectiveDate <= @entryDate
-          ORDER BY EffectiveDate DESC, TargetId DESC
-        `);
+      // Fetch Pan Master (Manager Width, Height, VerticalLines, HorizontalLines) & effective target
+      const [panMasterRes, targetRes] = await Promise.all([
+        new sql.Request(transaction)
+          .input('saltpanId', sql.Int, saltpanId)
+          .query(`SELECT SaltpanId, PanNumber, PanName, Location, PanWidthM, PanHeightM, VerticalLines, HorizontalLines FROM dbo.Saltpans WHERE SaltpanId = @saltpanId`),
+        new sql.Request(transaction)
+          .input('saltpanId', sql.Int, saltpanId)
+          .input('entryDate', sql.Date, entryDate)
+          .query(`
+            SELECT TOP 1 * FROM dbo.PanTargets
+            WHERE SaltpanId = @saltpanId AND IsActive = 1 AND EffectiveDate <= @entryDate
+            ORDER BY EffectiveDate DESC, TargetId DESC
+          `),
+      ]);
+      const panMaster = panMasterRes.recordset[0] || null;
       const target = targetRes.recordset[0] || null;
 
       let stages = [];
@@ -131,7 +159,7 @@ exports.submitPanEntry = async (req, res, next) => {
 
       const validation = e.isDraft
         ? { overallStatus: 'PENDING MANAGER REVIEW', isPoisonCritical: false, detectedStageNumber: null, results: [] }
-        : await validatePanEntry(transaction, e, target, stages, dimensions);
+        : await validatePanEntry(transaction, e, target, stages, dimensions, panMaster);
 
       // Auto-calculate work completion %
       let workPct = e.workCompletionPct ?? null;
@@ -183,6 +211,11 @@ exports.submitPanEntry = async (req, res, next) => {
         .input('MachineDowntimeMins', sql.Int, e.machineDowntimeMins ?? null)
         .input('BreakdownDetails', sql.NVarChar(500), e.breakdownDetails || null)
         .input('Remarks', sql.NVarChar(1000), e.remarks || null)
+        .input('PhotoUrls', sql.NVarChar(sql.MAX), e.photoUrls ? JSON.stringify(e.photoUrls) : null)
+        .input('PanWidthM', sql.Decimal(10, 2), e.panWidthM ?? null)
+        .input('PanHeightM', sql.Decimal(10, 2), e.panHeightM ?? null)
+        .input('DensityPhotoUrl', sql.NVarChar(500), e.densityPhotoUrl || null)
+        .input('TemperaturePhotoUrl', sql.NVarChar(500), e.temperaturePhotoUrl || null)
         .input('ValidationStatus', sql.NVarChar(30), validation.overallStatus)
         .input('IsPoisonCritical', sql.Bit, validation.isPoisonCritical ? 1 : 0)
         .query(`
@@ -194,7 +227,7 @@ exports.submitPanEntry = async (req, res, next) => {
             TotalVerticalLines, CompletedVerticalLines, TotalHorizontalLines, CompletedHorizontalLines,
             VerticalHarvestHeight, HorizontalHarvestHeight, CompletedPasses, WorkCompletionPct,
             TotalWorkers, ProductionQtyMT, HarvestedSaltMT, WastageMT, RejectedSaltMT,
-            MachineDowntimeMins, BreakdownDetails, Remarks, ValidationStatus, IsPoisonCritical
+            MachineDowntimeMins, BreakdownDetails, Remarks, PhotoUrls, PanWidthM, PanHeightM, DensityPhotoUrl, TemperaturePhotoUrl, ValidationStatus, IsPoisonCritical
           )
           OUTPUT INSERTED.PanEntryId
           VALUES (
@@ -205,7 +238,7 @@ exports.submitPanEntry = async (req, res, next) => {
             @TotalVerticalLines, @CompletedVerticalLines, @TotalHorizontalLines, @CompletedHorizontalLines,
             @VerticalHarvestHeight, @HorizontalHarvestHeight, @CompletedPasses, @WorkCompletionPct,
             @TotalWorkers, @ProductionQtyMT, @HarvestedSaltMT, @WastageMT, @RejectedSaltMT,
-            @MachineDowntimeMins, @BreakdownDetails, @Remarks, @ValidationStatus, @IsPoisonCritical
+            @MachineDowntimeMins, @BreakdownDetails, @Remarks, @PhotoUrls, @PanWidthM, @PanHeightM, @DensityPhotoUrl, @TemperaturePhotoUrl, @ValidationStatus, @IsPoisonCritical
           );
         `);
 
@@ -238,6 +271,19 @@ exports.submitPanEntry = async (req, res, next) => {
               INSERT INTO dbo.ProductionAlerts (PanEntryId, SaltpanId, AlertType, Severity, Title, Message)
               VALUES (@PanEntryId, @SaltpanId, @AlertType, @Severity, @Title, @Message);
             `);
+
+          // Notify Manager, MD, and PA
+          for (const roleTarget of ['MANAGER', 'MD', 'PA']) {
+            await new sql.Request(transaction)
+              .input('RoleTarget', sql.NVarChar(30), roleTarget)
+              .input('Title', sql.NVarChar(200), `${r.severity}: ${r.ruleName}`)
+              .input('Message', sql.NVarChar(1000), r.message)
+              .input('RelatedRecordId', sql.Int, panEntryId)
+              .query(`
+                INSERT INTO dbo.Notifications (RoleTarget, Title, Message, NotificationType, RelatedModule, RelatedRecordId)
+                VALUES (@RoleTarget, @Title, @Message, 'PAN_VALIDATION_ALERT', 'PanDailyEntries', @RelatedRecordId);
+              `);
+          }
         }
       }
 

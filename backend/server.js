@@ -33,6 +33,7 @@ const monitoringRoutes = require('./routes/monitoringRoutes');
 const panTargetRoutes = require('./routes/panTargetRoutes');
 const panOperationsRoutes = require('./routes/panOperationsRoutes');
 const crystallizerCycleRoutes = require('./routes/crystallizerCycleRoutes');
+const mdAiRoutes = require('./routes/mdAiRoutes');
 const { startBackgroundScheduler, stopBackgroundScheduler } = require('./services/schedulerService');
 const { startReminderScheduler } = require('./services/reminderScheduler');
 
@@ -110,6 +111,7 @@ app.use('/api', monitoringRoutes);
 app.use('/api/pan-targets', panTargetRoutes);
 app.use('/api/pan-operations', panOperationsRoutes);
 app.use('/api/crystallizer-cycles', crystallizerCycleRoutes);
+app.use('/api/md-ai', mdAiRoutes);
 
 // 404 & Centralized Error Handler
 app.use(notFoundHandler);

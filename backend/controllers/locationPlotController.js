@@ -521,10 +521,421 @@ async function listInvalidPlotAlerts(req, res, next) {
   }
 }
 
+async function getPlotPans(req, res, next) {
+  try {
+    const plotId = parseInt(req.params.plotId, 10);
+    const panCategory = (req.query.panCategory || '').trim().toUpperCase() || null;
+    const r = await executeQuery(
+      `SELECT SaltpanId, PanNumber, PanName, Location, PanCategory, PlotId, Status, PanWidthM, PanHeightM
+       FROM dbo.Saltpans
+       WHERE PlotId = @PlotId AND IsActive = 1
+         AND (@PanCategory IS NULL OR PanCategory = @PanCategory)
+       ORDER BY PanCategory, SaltpanId`,
+      [
+        { name: 'PlotId', type: sql.Int, value: plotId },
+        { name: 'PanCategory', type: sql.NVarChar(30), value: panCategory },
+      ]
+    );
+    res.json({ success: true, data: r.recordset });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function generatePlotPans(req, res, next) {
+  try {
+    const plotId = parseInt(req.params.plotId, 10);
+    const plotRes = await executeQuery(`SELECT * FROM dbo.LocationPlots WHERE PlotId = @PlotId`, [
+      { name: 'PlotId', type: sql.Int, value: plotId },
+    ]);
+    const plot = plotRes.recordset[0];
+    if (!plot) throw new ApiError(404, 'Plot not found');
+
+    const cleanPlot = plot.PlotName.replace(/[^A-Za-z0-9]+/g, '').toUpperCase().slice(0, 8);
+    const prefix = `${plot.LocationCode}-${cleanPlot}`.slice(0, 18);
+
+    const createdCount = await withTransaction(async (tx, s) => {
+      let count = 0;
+      const insertPan = async (panNumber, panName, panCategory, panType) => {
+        const exists = await new s.Request(tx)
+          .input('PanNumber', s.NVarChar(30), panNumber)
+          .query(`SELECT 1 FROM dbo.Saltpans WHERE PanNumber = @PanNumber`);
+        if (exists.recordset.length > 0) return;
+        await new s.Request(tx)
+          .input('PanNumber', s.NVarChar(30), panNumber)
+          .input('PanName', s.NVarChar(120), panName)
+          .input('PanType', s.NVarChar(30), panType)
+          .input('Location', s.NVarChar(150), plot.LocationCode)
+          .input('PlotId', s.Int, plot.PlotId)
+          .input('PanCategory', s.NVarChar(30), panCategory)
+          .query(`
+            INSERT INTO dbo.Saltpans (
+              PanNumber, PanName, AreaAcres, AreaHectares, PanType, CapacityKL,
+              CurrentWaterLevelCm, CurrentWaterVolKL, Location, PlotId, PanCategory, Status, OpeningDate, IsActive
+            )
+            VALUES (
+              @PanNumber, @PanName, 1.0, 0.4047, @PanType, 1000,
+              0, 0, @Location, @PlotId, @PanCategory, 'ACTIVE', '2020-01-01', 1
+            )
+          `);
+        count++;
+      };
+
+      const patthyTotal = Number(plot.PatthyCount || 0);
+      for (let i = 1; i <= patthyTotal; i++) {
+        const num = String(i).padStart(2, '0');
+        await insertPan(`${prefix}-PAT-${num}`, `${plot.LocationCode} ${plot.PlotName} Patthy ${num}`, 'PATTHY', 'CRYSTALLIZER');
+      }
+
+      const theppamTotal = Number(plot.TheppamCount || 0);
+      for (let i = 1; i <= theppamTotal; i++) {
+        const num = String(i).padStart(2, '0');
+        await insertPan(`${prefix}-THP-${num}`, `${plot.LocationCode} ${plot.PlotName} Theppam ${num}`, 'THEPPAM', 'EVAPORATION');
+      }
+
+      return count;
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Generated ${createdCount} individual Patthy/Theppam pans for ${plot.LocationCode} — ${plot.PlotName}`,
+      data: { plotId, createdCount },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function listPanData(req, res, next) {
+  try {
+    const includePans = req.query.includePans === '1' || req.query.includePans === 'true';
+    const locationCode = (req.query.locationCode || '').trim() || null;
+    const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
+
+    let supFilter = '';
+    if (req.user?.role === 'SUPERVISOR') {
+      supFilter = assignedIds.length > 0
+        ? `AND (lp.SaltpanId IN (${assignedIds.join(',')}) OR lp.LocationCode IN (SELECT DISTINCT Location FROM dbo.Saltpans WHERE SaltpanId IN (${assignedIds.join(',')})))`
+        : 'AND 1 = 0';
+    }
+
+    const r = await executeQuery(
+      `SELECT lp.PlotId, lp.LocationCode, lp.LocationName, lp.PlotName, lp.AreaType,
+              lp.PatthyCount, lp.TheppamCount, lp.TheppamGroupCode, lp.HasTheppamData,
+              lp.SaltpanId, lp.Remarks, lp.CreatedAt
+       FROM dbo.LocationPlots lp
+       WHERE lp.IsActive = 1
+         AND (@LocationCode IS NULL OR lp.LocationCode = @LocationCode)
+         ${supFilter}
+       ORDER BY lp.LocationCode, lp.PlotOrder, lp.PlotId`,
+      [{ name: 'LocationCode', type: sql.NVarChar(40), value: locationCode }]
+    );
+
+    const plots = r.recordset;
+    if (includePans && plots.length > 0) {
+      const pansRes = await executeQuery(
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, s.PlotId,
+                s.PanWidthM, s.PanHeightM, s.VerticalLines, s.HorizontalLines,
+                le.PanEntryId AS LatestEntryId, le.EntryDate AS LatestEntryDate,
+                le.PanWidthM AS SupWidthM, le.PanHeightM AS SupHeightM,
+                le.CompletedVerticalLines AS SupVertLines, le.CompletedHorizontalLines AS SupHorizLines,
+                le.HarvestedSaltMT AS LatestSaltMT, le.CurrentDegree AS LatestDensity,
+                le.TemperatureC AS LatestTemp, le.DensityPhotoUrl, le.TemperaturePhotoUrl,
+                le.ValidationStatus AS LatestValidationStatus
+         FROM dbo.Saltpans s
+         OUTER APPLY (
+           SELECT TOP 1 *
+           FROM dbo.PanDailyEntries e
+           WHERE e.SaltpanId = s.SaltpanId AND e.IsDraft = 0
+           ORDER BY e.EntryDate DESC, e.CreatedAt DESC
+         ) le
+         WHERE s.IsActive = 1 AND s.PlotId IS NOT NULL AND s.PanCategory IN ('PATTHY', 'THEPPAM')
+           AND (@LocationCode IS NULL OR s.Location = @LocationCode)
+         ORDER BY s.PanCategory, s.SaltpanId`,
+        [{ name: 'LocationCode', type: sql.NVarChar(150), value: locationCode }]
+      );
+      const map = {};
+      for (const pan of pansRes.recordset) {
+        if (!map[pan.PlotId]) map[pan.PlotId] = [];
+        map[pan.PlotId].push(pan);
+      }
+      for (const pl of plots) {
+        pl.pans = map[pl.PlotId] || [];
+      }
+    }
+
+    res.json({ success: true, data: plots });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getPanRecords(req, res, next) {
+  try {
+    const saltpanId = parseInt(req.params.saltpanId, 10);
+    const [panRes, entriesRes] = await Promise.all([
+      executeQuery(
+        `SELECT SaltpanId, PanNumber, PanName, Location, PanCategory, PlotId,
+                PanWidthM, PanHeightM, VerticalLines, HorizontalLines
+         FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
+      executeQuery(
+        `SELECT e.*, u.FullName AS SupervisorName
+         FROM dbo.PanDailyEntries e
+         LEFT JOIN dbo.Users u ON u.UserId = e.SupervisorId
+         WHERE e.SaltpanId = @SaltpanId
+         ORDER BY e.EntryDate DESC, e.CreatedAt DESC`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        pan: panRes.recordset[0] || null,
+        records: entriesRes.recordset,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createPanData(req, res, next) {
+  try {
+    const {
+      locationCode,
+      plotName,
+      patthyCount = 0,
+      theppamCount = 0,
+      theppamGroupCode = null,
+      areaType = 'PATTHY_AND_THEPPAM',
+      remarks = null,
+      generateIndividualPans = true,
+    } = req.body;
+
+    if (!locationCode || !plotName) {
+      throw new ApiError(400, 'locationCode and plotName are required');
+    }
+
+    const pCount = Number(patthyCount || 0);
+    const tCount = theppamCount === '' || theppamCount === null || theppamCount === undefined ? null : Number(theppamCount);
+    const cleanLoc = String(locationCode).trim();
+    const cleanPlot = String(plotName).trim();
+    const codeSlug = `${cleanLoc}-${cleanPlot.replace(/[^A-Za-z0-9]+/g, '').toUpperCase()}`.slice(0, 26);
+
+    const created = await withTransaction(async (tx, s) => {
+      // 1. Create or reactivate plot-level Saltpan record for Supervisor Pan Assignments
+      const panNumber = `${codeSlug}-${Date.now().toString().slice(-3)}`.slice(0, 30);
+      const panRes = await new s.Request(tx)
+        .input('PanNumber', s.NVarChar(30), panNumber)
+        .input('PanName', s.NVarChar(120), `${cleanLoc} - ${cleanPlot}`)
+        .input('Location', s.NVarChar(150), cleanLoc)
+        .input('Remarks', s.NVarChar(500), `Patthy: ${pCount}, Theppam: ${tCount ?? 0}${theppamGroupCode ? ` (Group: ${theppamGroupCode})` : ''}`)
+        .query(`
+          INSERT INTO dbo.Saltpans (
+            PanNumber, PanName, AreaAcres, AreaHectares, PanType, CapacityKL,
+            CurrentWaterLevelCm, CurrentWaterVolKL, Location, PanCategory, Status, OpeningDate, Remarks, IsActive
+          )
+          OUTPUT INSERTED.SaltpanId
+          VALUES (
+            @PanNumber, @PanName, 1.0, 0.4047, 'COMBINED', 1000,
+            0, 0, @Location, 'PLOT_MASTER', 'ACTIVE', '2020-01-01', @Remarks, 1
+          )
+        `);
+      const saltpanId = panRes.recordset[0].SaltpanId;
+
+      // 2. Insert LocationPlots row
+      const plotRes = await new s.Request(tx)
+        .input('LocationCode', s.NVarChar(40), cleanLoc)
+        .input('LocationName', s.NVarChar(100), cleanLoc)
+        .input('PlotName', s.NVarChar(80), cleanPlot)
+        .input('AreaType', s.NVarChar(30), areaType)
+        .input('PatthyCount', s.Int, pCount)
+        .input('TheppamCount', s.Int, tCount)
+        .input('TheppamGroupCode', s.NVarChar(50), theppamGroupCode || null)
+        .input('HasTheppamData', s.Bit, tCount !== null && tCount > 0 ? 1 : 0)
+        .input('SaltpanId', s.Int, saltpanId)
+        .input('Remarks', s.NVarChar(500), remarks)
+        .query(`
+          INSERT INTO dbo.LocationPlots (
+            LocationCode, LocationName, PlotName, PlotOrder, AreaType,
+            PatthyCount, TheppamCount, TheppamGroupCode, HasTheppamData, SaltpanId, Remarks, IsActive
+          )
+          OUTPUT INSERTED.*
+          VALUES (
+            @LocationCode, @LocationName, @PlotName, 1, @AreaType,
+            @PatthyCount, @TheppamCount, @TheppamGroupCode, @HasTheppamData, @SaltpanId, @Remarks, 1
+          )
+        `);
+      const plot = plotRes.recordset[0];
+
+      await new s.Request(tx)
+        .input('SaltpanId', s.Int, saltpanId)
+        .input('PlotId', s.Int, plot.PlotId)
+        .query(`UPDATE dbo.Saltpans SET PlotId = @PlotId WHERE SaltpanId = @SaltpanId`);
+
+      // 3. Optionally auto-generate numbered PAT-01..N and THP-01..N pans in fast batches
+      if (generateIndividualPans) {
+        const prefix = `${cleanLoc}-${cleanPlot.replace(/[^A-Za-z0-9]+/g, '').toUpperCase().slice(0, 6)}`.slice(0, 16);
+        const batchItems = [];
+        for (let i = 1; i <= pCount; i++) {
+          const num = String(i).padStart(2, '0');
+          batchItems.push({
+            panNumber: `${prefix}-P${num}-${plot.PlotId}`.slice(0, 30),
+            panName: `${cleanLoc} ${cleanPlot} Patthy ${num}`,
+            panType: 'CRYSTALLIZER',
+            panCategory: 'PATTHY',
+          });
+        }
+        for (let i = 1; i <= (tCount || 0); i++) {
+          const num = String(i).padStart(2, '0');
+          batchItems.push({
+            panNumber: `${prefix}-T${num}-${plot.PlotId}`.slice(0, 30),
+            panName: `${cleanLoc} ${cleanPlot} Theppam ${num}`,
+            panType: 'EVAPORATION',
+            panCategory: 'THEPPAM',
+          });
+        }
+
+        const CHUNK_SIZE = 100;
+        for (let start = 0; start < batchItems.length; start += CHUNK_SIZE) {
+          const chunk = batchItems.slice(start, start + CHUNK_SIZE);
+          const reqBatch = new s.Request(tx)
+            .input('Location', s.NVarChar(150), cleanLoc)
+            .input('PlotId', s.Int, plot.PlotId);
+          const valuesSql = chunk.map((item, idx) => {
+            reqBatch.input(`pn${idx}`, s.NVarChar(30), item.panNumber);
+            reqBatch.input(`nm${idx}`, s.NVarChar(120), item.panName);
+            reqBatch.input(`pt${idx}`, s.NVarChar(30), item.panType);
+            reqBatch.input(`pc${idx}`, s.NVarChar(30), item.panCategory);
+            return `(@pn${idx}, @nm${idx}, 1.0, 0.4047, @pt${idx}, 1000, 0, 0, @Location, @PlotId, @pc${idx}, 'ACTIVE', '2020-01-01', 1)`;
+          }).join(',\n');
+
+          await reqBatch.query(`
+            INSERT INTO dbo.Saltpans (
+              PanNumber, PanName, AreaAcres, AreaHectares, PanType, CapacityKL,
+              CurrentWaterLevelCm, CurrentWaterVolKL, Location, PlotId, PanCategory, Status, OpeningDate, IsActive
+            )
+            VALUES ${valuesSql};
+          `);
+        }
+      }
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'CREATE_PAN_DATA',
+        module: 'LocationPlots',
+        recordId: plot.PlotId,
+        newValue: plot,
+        ipAddress: req.clientIp,
+      });
+
+      return plot;
+    });
+
+    res.status(201).json({ success: true, data: created, message: 'Pan data added successfully' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deletePanData(req, res, next) {
+  try {
+    const plotId = parseInt(req.params.plotId, 10);
+    await withTransaction(async (tx, s) => {
+      await new s.Request(tx)
+        .input('PlotId', s.Int, plotId)
+        .query(`UPDATE dbo.LocationPlots SET IsActive = 0, UpdatedAt = SYSUTCDATETIME() WHERE PlotId = @PlotId`);
+
+      await new s.Request(tx)
+        .input('PlotId', s.Int, plotId)
+        .query(`UPDATE dbo.Saltpans SET IsActive = 0, Status = 'INACTIVE', UpdatedAt = SYSUTCDATETIME() WHERE PlotId = @PlotId OR SaltpanId IN (SELECT SaltpanId FROM dbo.LocationPlots WHERE PlotId = @PlotId AND SaltpanId IS NOT NULL)`);
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'DELETE_PAN_DATA',
+        module: 'LocationPlots',
+        recordId: plotId,
+        ipAddress: req.clientIp,
+      });
+    });
+    res.json({ success: true, message: 'Pan data deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updatePanDimensions(req, res, next) {
+  try {
+    const saltpanId = parseInt(req.params.saltpanId, 10);
+    const { panWidthM, panHeightM, verticalLines = null, horizontalLines = null, applyToPlot = false } = req.body;
+    const w = Number(panWidthM);
+    const h = Number(panHeightM);
+    const vLines = verticalLines !== '' && verticalLines !== null && verticalLines !== undefined ? parseInt(verticalLines, 10) : null;
+    const hLines = horizontalLines !== '' && horizontalLines !== null && horizontalLines !== undefined ? parseInt(horizontalLines, 10) : null;
+    if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(h) || h <= 0) {
+      throw new ApiError(400, 'Valid positive Width and Height are required');
+    }
+
+    await withTransaction(async (tx, s) => {
+      if (applyToPlot) {
+        const panRes = await new s.Request(tx)
+          .input('SaltpanId', s.Int, saltpanId)
+          .query(`SELECT PlotId, PanCategory FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`);
+        const pan = panRes.recordset[0];
+        if (pan?.PlotId) {
+          await new s.Request(tx)
+            .input('PlotId', s.Int, pan.PlotId)
+            .input('PanCategory', s.NVarChar(30), pan.PanCategory)
+            .input('W', s.Decimal(10, 2), w)
+            .input('H', s.Decimal(10, 2), h)
+            .input('VL', s.Int, vLines)
+            .input('HL', s.Int, hLines)
+            .query(`
+              UPDATE dbo.Saltpans
+              SET PanWidthM = @W, PanHeightM = @H, VerticalLines = @VL, HorizontalLines = @HL, UpdatedAt = SYSUTCDATETIME()
+              WHERE PlotId = @PlotId AND PanCategory = @PanCategory AND IsActive = 1
+            `);
+          return;
+        }
+      }
+
+      await new s.Request(tx)
+        .input('SaltpanId', s.Int, saltpanId)
+        .input('W', s.Decimal(10, 2), w)
+        .input('H', s.Decimal(10, 2), h)
+        .input('VL', s.Int, vLines)
+        .input('HL', s.Int, hLines)
+        .query(`
+          UPDATE dbo.Saltpans
+          SET PanWidthM = @W, PanHeightM = @H, VerticalLines = @VL, HorizontalLines = @HL, UpdatedAt = SYSUTCDATETIME()
+          WHERE SaltpanId = @SaltpanId
+        `);
+    });
+
+    res.json({ success: true, message: 'Dimensions & line counts updated', data: { saltpanId, panWidthM: w, panHeightM: h, verticalLines: vLines, horizontalLines: hLines } });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listLocationPlots,
   updateLocationPlot,
   savePlotEntry,
   deletePlotEntry,
   listInvalidPlotAlerts,
+  getPlotPans,
+  generatePlotPans,
+  listPanData,
+  getPanRecords,
+  createPanData,
+  deletePanData,
+  updatePanDimensions,
 };

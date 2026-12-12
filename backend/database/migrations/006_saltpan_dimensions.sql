@@ -1,0 +1,9 @@
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+IF COL_LENGTH('dbo.Saltpans', 'PanWidthM') IS NULL
+  ALTER TABLE dbo.Saltpans ADD PanWidthM DECIMAL(10, 2) NULL;
+IF COL_LENGTH('dbo.Saltpans', 'PanHeightM') IS NULL
+  ALTER TABLE dbo.Saltpans ADD PanHeightM DECIMAL(10, 2) NULL;
+GO

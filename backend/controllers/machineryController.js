@@ -313,6 +313,299 @@ async function updateBreakdown(req, res, next) {
   }
 }
 
+async function listMachines(req, res, next) {
+  try {
+    const rowsRes = await executeQuery(`
+      SELECT
+        m.MachineId,
+        m.MachineCode,
+        m.MachineName,
+        m.MachineType,
+        m.Location,
+        m.TotalCount,
+        m.Remarks,
+        m.IsActive,
+        m.CreatedAt,
+        cu.FullName AS CreatedByName,
+        latest.StatusLogId AS LatestStatusLogId,
+        latest.EntryDate AS LatestEntryDate,
+        ISNULL(latest.InUseCount, 0) AS LatestInUseCount,
+        ISNULL(latest.NotInUseCount, 0) AS LatestNotInUseCount,
+        ISNULL(latest.IssueNotWorkingCount, 0) AS LatestIssueNotWorkingCount,
+        latest.IssueDetails AS LatestIssueDetails,
+        ISNULL(latest.GivenForRepairCount, 0) AS LatestGivenForRepairCount,
+        ISNULL(latest.RepairCost, 0) AS LatestRepairCost,
+        latest.VendorOrTechnician AS LatestVendorOrTechnician,
+        ISNULL(latest.RepairStatus, 'NONE') AS LatestRepairStatus,
+        latest.ExpectedReturnDate AS LatestExpectedReturnDate,
+        latest.Remarks AS LatestLogRemarks,
+        latest.EnteredByName AS LatestEnteredByName,
+        latest.PanNumber AS LatestPanNumber,
+        ISNULL(agg.CumulativeRepairCost, 0) AS CumulativeRepairCost,
+        ISNULL(agg.LogCount, 0) AS LogCount
+      FROM dbo.Machines m
+      LEFT JOIN dbo.Users cu ON cu.UserId = m.CreatedBy
+      OUTER APPLY (
+        SELECT TOP 1
+          l.*,
+          u.FullName AS EnteredByName,
+          s.PanNumber
+        FROM dbo.MachineDailyStatusLogs l
+        LEFT JOIN dbo.Users u ON u.UserId = l.EnteredBy
+        LEFT JOIN dbo.Saltpans s ON s.SaltpanId = l.SaltpanId
+        WHERE l.MachineId = m.MachineId
+        ORDER BY l.EntryDate DESC, l.StatusLogId DESC
+      ) latest
+      OUTER APPLY (
+        SELECT
+          ISNULL(SUM(l2.RepairCost), 0) AS CumulativeRepairCost,
+          COUNT(*) AS LogCount
+        FROM dbo.MachineDailyStatusLogs l2
+        WHERE l2.MachineId = m.MachineId
+      ) agg
+      WHERE m.IsActive = 1
+      ORDER BY m.MachineName ASC, m.MachineId ASC
+    `);
+
+    const rows = rowsRes.recordset;
+    const summary = rows.reduce(
+      (acc, r) => {
+        acc.totalMachineTypes += 1;
+        acc.totalFixedCount += Number(r.TotalCount || 0);
+        acc.totalInUse += Number(r.LatestInUseCount || 0);
+        acc.totalNotInUse += Number(r.LatestNotInUseCount || 0);
+        acc.totalIssueNotWorking += Number(r.LatestIssueNotWorkingCount || 0);
+        acc.totalGivenForRepair += Number(r.LatestGivenForRepairCount || 0);
+        acc.totalRepairCost += Number(r.CumulativeRepairCost || 0);
+        return acc;
+      },
+      {
+        totalMachineTypes: 0,
+        totalFixedCount: 0,
+        totalInUse: 0,
+        totalNotInUse: 0,
+        totalIssueNotWorking: 0,
+        totalGivenForRepair: 0,
+        totalRepairCost: 0,
+      }
+    );
+
+    res.json({ success: true, data: rows, summary });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createMachine(req, res, next) {
+  try {
+    const b = req.body;
+    const created = await withTransaction(async (tx, s) => {
+      const dupRes = await new s.Request(tx)
+        .input('MachineName', s.NVarChar(150), b.machineName)
+        .query(`SELECT MachineId FROM dbo.Machines WHERE IsActive = 1 AND LOWER(MachineName) = LOWER(@MachineName)`);
+      if (dupRes.recordset.length > 0) {
+        throw new ApiError(409, `Machine "${b.machineName}" already exists`);
+      }
+
+      const nextCodeNumRes = await new s.Request(tx).query(`SELECT ISNULL(MAX(MachineId), 0) + 1 AS NextId FROM dbo.Machines`);
+      const autoCode = (b.machineCode && b.machineCode.trim()) || `MCH-${String(nextCodeNumRes.recordset[0].NextId).padStart(3, '0')}`;
+
+      const ins = await new s.Request(tx)
+        .input('MachineCode', s.NVarChar(30), autoCode)
+        .input('MachineName', s.NVarChar(150), b.machineName)
+        .input('MachineType', s.NVarChar(60), b.machineType || 'GENERAL')
+        .input('Location', s.NVarChar(150), b.location || null)
+        .input('TotalCount', s.Int, b.totalCount)
+        .input('Remarks', s.NVarChar(400), b.remarks || null)
+        .input('CreatedBy', s.Int, req.user.userId)
+        .query(`
+          INSERT INTO dbo.Machines
+            (MachineCode, MachineName, MachineType, Location, TotalCount, Remarks, CreatedBy)
+          OUTPUT INSERTED.*
+          VALUES
+            (@MachineCode, @MachineName, @MachineType, @Location, @TotalCount, @Remarks, @CreatedBy)
+        `);
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'CREATE',
+        module: 'Machines',
+        recordId: ins.recordset[0].MachineId,
+        newValue: ins.recordset[0],
+        ipAddress: req.clientIp,
+      });
+
+      return ins.recordset[0];
+    });
+
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function listMachineStatusLogs(req, res, next) {
+  try {
+    const { page, limit, offset } = parsePagination(req.query);
+    const conds = ['m.IsActive = 1'];
+    const params = [
+      { name: 'Offset', type: sql.Int, value: offset },
+      { name: 'Limit', type: sql.Int, value: limit },
+    ];
+
+    if (req.query.machineId) {
+      conds.push('l.MachineId = @MachineId');
+      params.push({ name: 'MachineId', type: sql.Int, value: parseInt(req.query.machineId, 10) });
+    }
+    if (req.query.repairStatus) {
+      conds.push('l.RepairStatus = @RepairStatus');
+      params.push({ name: 'RepairStatus', type: sql.NVarChar(30), value: req.query.repairStatus });
+    }
+    if (req.query.startDate) {
+      conds.push('l.EntryDate >= @StartDate');
+      params.push({ name: 'StartDate', type: sql.Date, value: req.query.startDate });
+    }
+    if (req.query.endDate) {
+      conds.push('l.EntryDate <= @EndDate');
+      params.push({ name: 'EndDate', type: sql.Date, value: req.query.endDate });
+    }
+
+    const whereSql = conds.join(' AND ');
+    const countRes = await executeQuery(
+      `SELECT COUNT(*) AS Total
+       FROM dbo.MachineDailyStatusLogs l
+       INNER JOIN dbo.Machines m ON m.MachineId = l.MachineId
+       WHERE ${whereSql}`,
+      params
+    );
+    const rowsRes = await executeQuery(
+      `SELECT
+         l.*,
+         m.MachineCode,
+         m.MachineName,
+         m.MachineType,
+         m.Location AS MachineLocation,
+         m.TotalCount AS FixedTotalCount,
+         s.PanNumber,
+         s.PanName,
+         u.FullName AS EnteredByName
+       FROM dbo.MachineDailyStatusLogs l
+       INNER JOIN dbo.Machines m ON m.MachineId = l.MachineId
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = l.SaltpanId
+       INNER JOIN dbo.Users u ON u.UserId = l.EnteredBy
+       WHERE ${whereSql}
+       ORDER BY l.EntryDate DESC, l.StatusLogId DESC
+       OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY`,
+      params
+    );
+    res.json(paginatedResponse(rowsRes.recordset, countRes.recordset[0].Total, page, limit));
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createMachineStatusLog(req, res, next) {
+  try {
+    const b = req.body;
+    if (b.saltpanId && !hasSaltpanAccess(req.user, b.saltpanId)) {
+      throw new ApiError(403, 'You do not have access to the selected saltpan');
+    }
+
+    const entryDate = b.entryDate || new Date().toISOString().slice(0, 10);
+
+    const created = await withTransaction(async (tx, s) => {
+      const mRes = await new s.Request(tx)
+        .input('MachineId', s.Int, b.machineId)
+        .query(`SELECT MachineId, MachineCode, MachineName, TotalCount FROM dbo.Machines WHERE MachineId = @MachineId AND IsActive = 1`);
+      const machine = mRes.recordset[0];
+      if (!machine) throw new ApiError(404, 'Machine not found');
+
+      const total = Number(machine.TotalCount);
+      const inUse = Number(b.inUseCount || 0);
+      const notInUse = Number(b.notInUseCount || 0);
+      const issueNotWorking = Number(b.issueNotWorkingCount || 0);
+      const givenForRepair = Number(b.givenForRepairCount || 0);
+
+      if (inUse > total || notInUse > total || issueNotWorking > total || givenForRepair > total) {
+        throw new ApiError(400, `Individual machine counts cannot exceed the fixed total count (${total}) for ${machine.MachineName}`);
+      }
+      if (inUse + notInUse + issueNotWorking > total) {
+        throw new ApiError(400, `In Use (${inUse}) + Not In Use (${notInUse}) + Issue/Not Working (${issueNotWorking}) exceeds fixed total count (${total}) for ${machine.MachineName}`);
+      }
+
+      const effectiveRepairStatus = b.repairStatus && b.repairStatus !== 'NONE'
+        ? b.repairStatus
+        : (givenForRepair > 0 ? 'IN_REPAIR' : 'NONE');
+
+      const ins = await new s.Request(tx)
+        .input('MachineId', s.Int, b.machineId)
+        .input('SaltpanId', s.Int, b.saltpanId || null)
+        .input('EntryDate', s.Date, entryDate)
+        .input('InUseCount', s.Int, inUse)
+        .input('NotInUseCount', s.Int, notInUse)
+        .input('IssueNotWorkingCount', s.Int, issueNotWorking)
+        .input('IssueDetails', s.NVarChar(1000), b.issueDetails || null)
+        .input('GivenForRepairCount', s.Int, givenForRepair)
+        .input('RepairCost', s.Decimal(14, 2), Number(b.repairCost || 0))
+        .input('VendorOrTechnician', s.NVarChar(150), b.vendorOrTechnician || null)
+        .input('RepairStatus', s.NVarChar(30), effectiveRepairStatus)
+        .input('ExpectedReturnDate', s.Date, b.expectedReturnDate || null)
+        .input('Remarks', s.NVarChar(500), b.remarks || null)
+        .input('EnteredBy', s.Int, req.user.userId)
+        .query(`
+          INSERT INTO dbo.MachineDailyStatusLogs
+            (MachineId, SaltpanId, EntryDate, InUseCount, NotInUseCount, IssueNotWorkingCount, IssueDetails,
+             GivenForRepairCount, RepairCost, VendorOrTechnician, RepairStatus, ExpectedReturnDate, Remarks, EnteredBy)
+          OUTPUT INSERTED.*
+          VALUES
+            (@MachineId, @SaltpanId, @EntryDate, @InUseCount, @NotInUseCount, @IssueNotWorkingCount, @IssueDetails,
+             @GivenForRepairCount, @RepairCost, @VendorOrTechnician, @RepairStatus, @ExpectedReturnDate, @Remarks, @EnteredBy)
+        `);
+
+      if (issueNotWorking > 0 || givenForRepair > 0) {
+        const msg = `${machine.MachineName}: ${inUse} in use, ${notInUse} not in use, ${issueNotWorking} not working${b.issueDetails ? ` (${b.issueDetails})` : ''}, ${givenForRepair} sent for repair (Cost: ₹${Number(b.repairCost || 0).toLocaleString('en-IN')}).`;
+        await createNotification({
+          transaction: tx,
+          roleTarget: 'MANAGER',
+          title: `Machine Status Alert (${machine.MachineName})`,
+          message: msg,
+          notificationType: 'MACHINERY_STATUS',
+          relatedModule: 'MachineDailyStatusLogs',
+          relatedRecordId: ins.recordset[0].StatusLogId,
+        });
+        await createNotification({
+          transaction: tx,
+          roleTarget: 'MD',
+          title: `Machine Status Alert (${machine.MachineName})`,
+          message: msg,
+          notificationType: 'MACHINERY_STATUS',
+          relatedModule: 'MachineDailyStatusLogs',
+          relatedRecordId: ins.recordset[0].StatusLogId,
+        });
+      }
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'CREATE',
+        module: 'MachineDailyStatusLogs',
+        recordId: ins.recordset[0].StatusLogId,
+        newValue: ins.recordset[0],
+        ipAddress: req.clientIp,
+      });
+
+      return ins.recordset[0];
+    });
+
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listMaintenanceLogs,
   createMaintenanceLog,
@@ -320,4 +613,8 @@ module.exports = {
   listBreakdowns,
   createBreakdown,
   updateBreakdown,
+  listMachines,
+  createMachine,
+  listMachineStatusLogs,
+  createMachineStatusLog,
 };

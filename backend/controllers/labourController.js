@@ -213,6 +213,7 @@ async function getMonthlyWageSummary(req, res, next) {
           e.Name AS EmployeeName,
           e.EmploymentType,
           e.Designation,
+          COALESCE(e.Location, MAX(s.Location), 'Unassigned') AS AreaLocation,
           e.WageRate AS CurrentDailyRate,
           SUM(CASE WHEN la.AttendanceStatus = 'PRESENT' THEN 1 ELSE 0 END) AS FullDaysPresent,
           SUM(CASE WHEN la.AttendanceStatus = 'HALF_DAY' THEN 1 ELSE 0 END) AS HalfDays,
@@ -221,12 +222,37 @@ async function getMonthlyWageSummary(req, res, next) {
           SUM(la.CalculatedWage) AS TotalWageAmount
        FROM dbo.LabourAttendance la
        INNER JOIN dbo.Employees e ON e.EmployeeId = la.EmployeeId
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = la.SaltpanId
        WHERE YEAR(la.AttendanceDate) = @Year
          AND MONTH(la.AttendanceDate) = @Month
          AND la.Status <> 'REJECTED'
          AND ${scope.clause}
-       GROUP BY e.EmployeeId, e.EmployeeCode, e.Name, e.EmploymentType, e.Designation, e.WageRate
-       ORDER BY e.EmployeeCode`,
+       GROUP BY e.EmployeeId, e.EmployeeCode, e.Name, e.EmploymentType, e.Designation, e.Location, e.WageRate
+       ORDER BY AreaLocation, e.EmployeeCode`,
+      [
+        { name: 'Year', type: sql.Int, value: year },
+        { name: 'Month', type: sql.Int, value: month },
+      ]
+    );
+
+    const areaRes = await executeQuery(
+      `SELECT
+          COALESCE(s.Location, e.Location, 'Unassigned') AS AreaLocation,
+          COUNT(DISTINCT la.EmployeeId) AS WorkerCount,
+          SUM(CASE WHEN la.AttendanceStatus = 'PRESENT' THEN 1 ELSE 0 END) AS FullDaysPresent,
+          SUM(CASE WHEN la.AttendanceStatus = 'HALF_DAY' THEN 1 ELSE 0 END) AS HalfDays,
+          SUM(CASE WHEN la.AttendanceStatus = 'ABSENT' THEN 1 ELSE 0 END) AS DaysAbsent,
+          SUM(la.WorkMultiplier) AS TotalEffectiveDays,
+          SUM(la.CalculatedWage) AS TotalWageAmount
+       FROM dbo.LabourAttendance la
+       INNER JOIN dbo.Employees e ON e.EmployeeId = la.EmployeeId
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = la.SaltpanId
+       WHERE YEAR(la.AttendanceDate) = @Year
+         AND MONTH(la.AttendanceDate) = @Month
+         AND la.Status <> 'REJECTED'
+         AND ${scope.clause}
+       GROUP BY COALESCE(s.Location, e.Location, 'Unassigned')
+       ORDER BY AreaLocation`,
       [
         { name: 'Year', type: sql.Int, value: year },
         { name: 'Month', type: sql.Int, value: month },
@@ -240,9 +266,204 @@ async function getMonthlyWageSummary(req, res, next) {
         year,
         month,
         totalWages: Number(totalWages.toFixed(2)),
+        areaSummary: areaRes.recordset,
         employees: rowsRes.recordset,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getAbsenceSummary(req, res, next) {
+  try {
+    const now = new Date();
+    const year = parseInt(req.query.year || now.getFullYear(), 10);
+    const month = parseInt(req.query.month || (now.getMonth() + 1), 10);
+    const date = req.query.date || null;
+    const location = (req.query.location || '').trim() || null;
+    const scope = getSaltpanScopeFilter(req.user, 'la.SaltpanId');
+
+    const dateFilter = date
+      ? 'la.AttendanceDate = @Date'
+      : 'YEAR(la.AttendanceDate) = @Year AND MONTH(la.AttendanceDate) = @Month';
+
+    const params = [
+      { name: 'Year', type: sql.Int, value: year },
+      { name: 'Month', type: sql.Int, value: month },
+      { name: 'Date', type: sql.Date, value: date },
+      { name: 'Location', type: sql.NVarChar(150), value: location },
+    ];
+
+    const panRes = await executeQuery(
+      `SELECT
+          COALESCE(s.Location, e.Location, 'Unassigned') AS AreaLocation,
+          s.SaltpanId,
+          s.PanNumber,
+          s.PanName,
+          COUNT(*) AS AbsentCount,
+          COUNT(DISTINCT la.EmployeeId) AS DistinctAbsentEmployees
+       FROM dbo.LabourAttendance la
+       INNER JOIN dbo.Employees e ON e.EmployeeId = la.EmployeeId
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = la.SaltpanId
+       WHERE la.AttendanceStatus = 'ABSENT'
+         AND la.Status <> 'REJECTED'
+         AND ${dateFilter}
+         AND ${scope.clause}
+         AND (@Location IS NULL OR COALESCE(s.Location, e.Location) = @Location)
+       GROUP BY COALESCE(s.Location, e.Location, 'Unassigned'), s.SaltpanId, s.PanNumber, s.PanName
+       ORDER BY AreaLocation, s.PanNumber`,
+      params
+    );
+
+    const detailRes = await executeQuery(
+      `SELECT
+          la.AttendanceId,
+          la.AttendanceDate,
+          la.Shift,
+          COALESCE(s.Location, e.Location, 'Unassigned') AS AreaLocation,
+          s.SaltpanId,
+          s.PanNumber,
+          s.PanName,
+          e.EmployeeId,
+          e.EmployeeCode,
+          e.Name AS EmployeeName,
+          e.Designation,
+          e.EmploymentType,
+          la.Remarks
+       FROM dbo.LabourAttendance la
+       INNER JOIN dbo.Employees e ON e.EmployeeId = la.EmployeeId
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = la.SaltpanId
+       WHERE la.AttendanceStatus = 'ABSENT'
+         AND la.Status <> 'REJECTED'
+         AND ${dateFilter}
+         AND ${scope.clause}
+         AND (@Location IS NULL OR COALESCE(s.Location, e.Location) = @Location)
+       ORDER BY la.AttendanceDate DESC, AreaLocation, s.PanNumber, e.EmployeeCode`,
+      params
+    );
+
+    res.json({
+      success: true,
+      data: {
+        year,
+        month,
+        date,
+        totalAbsences: detailRes.recordset.length,
+        panSummary: panRes.recordset,
+        records: detailRes.recordset,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function recordOrUpdateAbsence(req, res, next) {
+  try {
+    const { attendanceDate, saltpanId, shift = 'DAY', employeeId, remarks } = req.body;
+    if (!attendanceDate || !saltpanId || !employeeId) {
+      throw new ApiError(400, 'attendanceDate, saltpanId, and employeeId are required');
+    }
+    if (!hasSaltpanAccess(req.user, Number(saltpanId))) {
+      throw new ApiError(403, 'You do not have access to this saltpan');
+    }
+
+    const saved = await withTransaction(async (tx, s) => {
+      const empRes = await new s.Request(tx)
+        .input('EmployeeId', s.Int, Number(employeeId))
+        .query(`SELECT EmployeeId, Name, WageRate FROM dbo.Employees WHERE EmployeeId = @EmployeeId AND IsActive = 1`);
+      const emp = empRes.recordset[0];
+      if (!emp) throw new ApiError(404, 'Employee not found or inactive');
+
+      const existing = await new s.Request(tx)
+        .input('Date', s.Date, attendanceDate)
+        .input('EmployeeId', s.Int, Number(employeeId))
+        .query(`SELECT TOP 1 AttendanceId FROM dbo.LabourAttendance WHERE AttendanceDate = @Date AND EmployeeId = @EmployeeId`);
+
+      let row;
+      if (existing.recordset[0]) {
+        const upd = await new s.Request(tx)
+          .input('AttendanceId', s.BigInt, existing.recordset[0].AttendanceId)
+          .input('SaltpanId', s.Int, Number(saltpanId))
+          .input('Shift', s.NVarChar(20), shift)
+          .input('RecordedBy', s.Int, req.user.userId)
+          .input('Remarks', s.NVarChar(300), remarks || 'Marked absent by supervisor')
+          .query(`
+            UPDATE dbo.LabourAttendance
+            SET SaltpanId = @SaltpanId,
+                Shift = @Shift,
+                AttendanceStatus = 'ABSENT',
+                WorkMultiplier = 0,
+                CalculatedWage = 0,
+                RecordedBy = @RecordedBy,
+                Remarks = @Remarks,
+                UpdatedAt = SYSUTCDATETIME()
+            OUTPUT INSERTED.*
+            WHERE AttendanceId = @AttendanceId
+          `);
+        row = upd.recordset[0];
+      } else {
+        const ins = await new s.Request(tx)
+          .input('AttendanceDate', s.Date, attendanceDate)
+          .input('EmployeeId', s.Int, Number(employeeId))
+          .input('SaltpanId', s.Int, Number(saltpanId))
+          .input('Shift', s.NVarChar(20), shift)
+          .input('DailyWageRate', s.Decimal(12, 2), emp.WageRate)
+          .input('RecordedBy', s.Int, req.user.userId)
+          .input('Remarks', s.NVarChar(300), remarks || 'Marked absent by supervisor')
+          .input('Status', s.NVarChar(30), req.user.role === 'SUPERVISOR' ? 'SUBMITTED' : 'APPROVED')
+          .query(`
+            INSERT INTO dbo.LabourAttendance
+              (AttendanceDate, EmployeeId, SaltpanId, Shift, AttendanceStatus, WorkMultiplier, DailyWageRate, CalculatedWage, WorkDescription, RecordedBy, Remarks, Status)
+            OUTPUT INSERTED.*
+            VALUES
+              (@AttendanceDate, @EmployeeId, @SaltpanId, @Shift, 'ABSENT', 0, @DailyWageRate, 0, 'Absent', @RecordedBy, @Remarks, @Status)
+          `);
+        row = ins.recordset[0];
+      }
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: existing.recordset[0] ? 'UPDATE_ABSENCE' : 'CREATE_ABSENCE',
+        module: 'LabourAttendance',
+        recordId: row.AttendanceId,
+        newValue: row,
+        ipAddress: req.clientIp,
+      });
+      return row;
+    });
+
+    res.status(201).json({ success: true, data: saved, message: 'Employee absence updated' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getAreaSupervisors(req, res, next) {
+  try {
+    const result = await executeQuery(`
+      SELECT
+        u.UserId,
+        u.Username,
+        u.FullName,
+        u.Email,
+        u.IsActive,
+        COALESCE(s.Location, 'Unassigned') AS AreaLocation,
+        s.SaltpanId,
+        s.PanNumber,
+        s.PanName
+      FROM dbo.Users u
+      INNER JOIN dbo.Roles r ON r.RoleId = u.RoleId
+      LEFT JOIN dbo.UserSaltpanAssignments usa ON usa.UserId = u.UserId AND usa.IsActive = 1
+      LEFT JOIN dbo.Saltpans s ON s.SaltpanId = usa.SaltpanId AND s.IsActive = 1
+      WHERE r.RoleName = 'SUPERVISOR' AND u.IsActive = 1
+      ORDER BY AreaLocation, u.FullName, s.PanNumber
+    `);
+
+    res.json({ success: true, data: result.recordset });
   } catch (err) {
     next(err);
   }
@@ -254,4 +475,7 @@ module.exports = {
   listWorkAllocations,
   createWorkAllocation,
   getMonthlyWageSummary,
+  getAbsenceSummary,
+  recordOrUpdateAbsence,
+  getAreaSupervisors,
 };

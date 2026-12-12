@@ -4,7 +4,7 @@ const { getPool, sql } = require('../config/db');
 
 async function main() {
   const pool = await getPool();
-  const migPath = path.join(__dirname, '../../database/migrations/003_fix_locationplots_dailyplotentries_cycles.sql');
+  const migPath = path.join(__dirname, '../database/migrations/003_fix_locationplots_dailyplotentries_cycles.sql');
   const migSql = fs.readFileSync(migPath, 'utf8');
   const batches = migSql.split(/^\s*GO\s*$/gim).map((b) => b.trim()).filter(Boolean);
 

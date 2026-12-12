@@ -4,10 +4,17 @@ const authenticate = require('../middleware/auth');
 const { requireRoles } = require('../middleware/rbac');
 const ctrl = require('../controllers/locationPlotController');
 
-router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD'));
+router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'));
 
 router.get('/', ctrl.listLocationPlots);
 router.get('/invalid-alerts', ctrl.listInvalidPlotAlerts);
+router.get('/pan-data', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.listPanData);
+router.get('/pan-records/:saltpanId', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getPanRecords);
+router.post('/pan-data', requireRoles('MANAGER', 'ADMIN'), ctrl.createPanData);
+router.delete('/pan-data/:plotId', requireRoles('MANAGER', 'ADMIN'), ctrl.deletePanData);
+router.put('/pan-dimensions/:saltpanId', requireRoles('MANAGER', 'ADMIN'), ctrl.updatePanDimensions);
+router.get('/:plotId/pans', ctrl.getPlotPans);
+router.post('/:plotId/generate-pans', requireRoles('MANAGER', 'MD', 'ADMIN'), ctrl.generatePlotPans);
 router.put('/:plotId', requireRoles('SUPERVISOR'), ctrl.updateLocationPlot);
 router.post('/entries', requireRoles('SUPERVISOR'), ctrl.savePlotEntry);
 router.delete('/entries/:entryId', requireRoles('SUPERVISOR'), ctrl.deletePlotEntry);

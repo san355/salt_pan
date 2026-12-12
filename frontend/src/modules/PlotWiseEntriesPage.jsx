@@ -53,6 +53,8 @@ export default function PlotWiseEntriesPage() {
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [formOpen, setFormOpen] = useState(false);
+  const [entryMode, setEntryMode] = useState('PATTHY'); // 'PATTHY' | 'THEPPAM'
+  const [entryTab, setEntryTab] = useState('all'); // 'all' | 'patthy' | 'theppam'
   const [form, setForm] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -94,7 +96,8 @@ export default function PlotWiseEntriesPage() {
     setRefreshVersion((version) => version + 1);
   };
 
-  const openEntry = (plot) => {
+  const openEntry = (plot, mode = 'PATTHY') => {
+    setEntryMode(mode);
     setForm(emptyForm(entryDate, plot));
     setFormOpen(true);
   };
@@ -186,10 +189,18 @@ export default function PlotWiseEntriesPage() {
       label: 'Actions',
       render: (row) => (
         <div className="flex-gap">
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => openEntry(row)}>
-            {row.HasEntryForSelectedDate ? <Edit3 size={13} /> : <Plus size={13} />}
-            {row.HasEntryForSelectedDate ? 'Edit' : 'Enter'}
-          </button>
+          {(entryTab === 'all' || entryTab === 'patthy') && (
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => openEntry(row, 'PATTHY')}>
+              {row.HasEntryForSelectedDate ? <Edit3 size={13} /> : <Plus size={13} />}
+              {row.HasEntryForSelectedDate ? 'Edit Patthy' : 'Patthy Entry'}
+            </button>
+          )}
+          {(entryTab === 'all' || entryTab === 'theppam') && row.HasTheppamData && (
+            <button type="button" className="btn btn-teal btn-sm" onClick={() => openEntry(row, 'THEPPAM')}>
+              {row.HasEntryForSelectedDate ? <Edit3 size={13} /> : <Plus size={13} />}
+              {row.HasEntryForSelectedDate ? 'Edit Theppam' : 'Theppam Entry'}
+            </button>
+          )}
           {row.HasEntryForSelectedDate && row.PlotEntryId && (
             <button type="button" className="btn btn-danger btn-sm" onClick={() => setDeleteTarget(row)}>
               <Trash2 size={13} /> Delete
@@ -254,8 +265,47 @@ export default function PlotWiseEntriesPage() {
 
       {isSupervisor && (
         <div className="card mb-4">
-          <div className="card-header"><span className="card-title">All Location Plots</span></div>
-          <DataTable keyField="PlotId" loading={loading} rows={plots} columns={entryColumns} emptyMessage="No active plots found." />
+          <div className="card-header">
+            <span className="card-title">All Location Plots — Separate Patthy &amp; Theppam Entry</span>
+            <div className="tab-bar" style={{ marginBottom: 0 }}>
+              <button type="button" className={`tab-btn ${entryTab === 'all' ? 'active' : ''}`} onClick={() => setEntryTab('all')}>All Plots</button>
+              <button type="button" className={`tab-btn ${entryTab === 'patthy' ? 'active' : ''}`} onClick={() => setEntryTab('patthy')}>Patthy Entry</button>
+              <button type="button" className={`tab-btn ${entryTab === 'theppam' ? 'active' : ''}`} onClick={() => setEntryTab('theppam')}>Theppam Entry</button>
+            </div>
+          </div>
+          <DataTable
+            keyField="PlotId"
+            loading={loading}
+            rows={entryTab === 'theppam' ? plots.filter((p) => p.HasTheppamData) : plots}
+            columns={
+              entryTab === 'patthy'
+                ? [
+                    { key: 'LocationCode', label: 'Location' },
+                    { key: 'PlotName', label: 'Plot' },
+                    { key: 'PatthyCount', label: 'Patthy Count', align: 'right', render: (r) => showValue(r.PatthyCount) },
+                    { key: 'PatthyTemperatureC', label: 'Patthy Temp (°C)', align: 'right', render: (r) => showValue(r.PatthyTemperatureC, 1) },
+                    { key: 'VerticalLineWorkerCount', label: 'Vert. Workers', align: 'right', render: (r) => showValue(r.VerticalLineWorkerCount) },
+                    { key: 'HorizontalLineWorkerCount', label: 'Horiz. Workers', align: 'right', render: (r) => showValue(r.HorizontalLineWorkerCount) },
+                    { key: 'SaltProductionMT', label: 'Salt (MT)', align: 'right', render: (r) => showValue(r.SaltProductionMT, 2) },
+                    entryColumns[entryColumns.length - 2],
+                    entryColumns[entryColumns.length - 1],
+                  ]
+                : entryTab === 'theppam'
+                  ? [
+                      { key: 'LocationCode', label: 'Location' },
+                      { key: 'PlotName', label: 'Plot' },
+                      { key: 'TheppamCount', label: 'Theppam Count', align: 'right', render: (r) => `${showValue(r.TheppamCount)}${r.TheppamHasStar ? '*' : ''}` },
+                      { key: 'TheppamTemperatureC', label: 'Theppam Temp (°C)', align: 'right', render: (r) => showValue(r.TheppamTemperatureC, 1) },
+                      { key: 'BrineLevelCm', label: 'Brine (cm)', align: 'right', render: (r) => showValue(r.BrineLevelCm, 1) },
+                      { key: 'BrineDensityBe', label: 'Density (°Bé)', align: 'right', render: (r) => showValue(r.BrineDensityBe, 1) },
+                      { key: 'GypsumCollectedMT', label: 'Gypsum (MT)', align: 'right', render: (r) => showValue(r.GypsumCollectedMT, 2) },
+                      entryColumns[entryColumns.length - 2],
+                      entryColumns[entryColumns.length - 1],
+                    ]
+                  : entryColumns
+            }
+            emptyMessage="No active plots found."
+          />
           <div className="card-body text-muted" style={{ fontSize: 12 }}>
             * An asterisk marks a Theppam value flagged in the source data. Missing source counts remain blank.
           </div>
@@ -277,7 +327,7 @@ export default function PlotWiseEntriesPage() {
         <Modal
           isOpen={formOpen}
           onClose={() => { if (!saving) { setFormOpen(false); setForm(null); } }}
-          title={`Pan-wise Entry — ${selectedPlot?.LocationCode} / ${selectedPlot?.PlotName}`}
+          title={`${entryMode === 'THEPPAM' ? 'Theppam Entry' : 'Patthy Entry'} — ${selectedPlot?.LocationCode} / ${selectedPlot?.PlotName}`}
           footer={null}
         >
           <form onSubmit={saveEntry}>
@@ -286,14 +336,18 @@ export default function PlotWiseEntriesPage() {
                 <label className="form-label" htmlFor="plot-entry-form-date">Date *</label>
                 <input id="plot-entry-form-date" type="date" className="form-control" required value={form.entryDate} readOnly />
               </div>
-              <div className="form-group">
-                <label className="form-label">Patthy count (expected {plots.find((plot) => plot.PlotId === form.plotId)?.MasterPatthyCount})</label>
-                <input type="number" min="0" max="500" step="1" className="form-control" value={form.patthyCount} onChange={(event) => setForm({ ...form, patthyCount: event.target.value })} />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Theppam count (expected {showValue(plots.find((plot) => plot.PlotId === form.plotId)?.MasterTheppamCount)})</label>
-                <input type="number" min="0" max="500" step="1" className="form-control" value={form.theppamCount} onChange={(event) => setForm({ ...form, theppamCount: event.target.value })} />
-              </div>
+              {entryMode === 'PATTHY' && (
+                <div className="form-group">
+                  <label className="form-label">Patthy count (expected {plots.find((plot) => plot.PlotId === form.plotId)?.MasterPatthyCount})</label>
+                  <input type="number" min="0" max="500" step="1" className="form-control" value={form.patthyCount} onChange={(event) => setForm({ ...form, patthyCount: event.target.value })} />
+                </div>
+              )}
+              {entryMode === 'THEPPAM' && (
+                <div className="form-group">
+                  <label className="form-label">Theppam count (expected {showValue(plots.find((plot) => plot.PlotId === form.plotId)?.MasterTheppamCount)})</label>
+                  <input type="number" min="0" max="500" step="1" className="form-control" value={form.theppamCount} onChange={(event) => setForm({ ...form, theppamCount: event.target.value })} />
+                </div>
+              )}
               <div className="form-group">
                 <label className="form-label">Pan height (m) *</label>
                 <input type="number" min="0.01" max="500" step="0.01" required className="form-control" value={form.panHeightM} onChange={(event) => setForm({ ...form, panHeightM: event.target.value })} />
@@ -302,22 +356,30 @@ export default function PlotWiseEntriesPage() {
                 <label className="form-label">Pan width (m) *</label>
                 <input type="number" min="0.01" max="500" step="0.01" required className="form-control" value={form.panWidthM} onChange={(event) => setForm({ ...form, panWidthM: event.target.value })} />
               </div>
-              <div className="form-group">
-                <label className="form-label">Vertical line workers</label>
-                <input type="number" min="0" step="1" className="form-control" value={form.verticalLineWorkerCount} onChange={(event) => setForm({ ...form, verticalLineWorkerCount: event.target.value })} />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Horizontal line workers</label>
-                <input type="number" min="0" step="1" className="form-control" value={form.horizontalLineWorkerCount} onChange={(event) => setForm({ ...form, horizontalLineWorkerCount: event.target.value })} />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Patthy temperature (°C) — valid 24–26 *</label>
-                <input type="number" min="0" max="60" step="0.1" required className="form-control" value={form.patthyTemperatureC} onChange={(event) => setForm({ ...form, patthyTemperatureC: event.target.value })} />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Theppam temperature (°C) — valid 7–24{selectedPlot?.HasTheppamData ? ' *' : ''}</label>
-                <input type="number" min="0" max="60" step="0.1" required={Boolean(selectedPlot?.HasTheppamData)} className="form-control" value={form.theppamTemperatureC} onChange={(event) => setForm({ ...form, theppamTemperatureC: event.target.value })} />
-              </div>
+              {entryMode === 'PATTHY' && (
+                <>
+                  <div className="form-group">
+                    <label className="form-label">Vertical line workers</label>
+                    <input type="number" min="0" step="1" className="form-control" value={form.verticalLineWorkerCount} onChange={(event) => setForm({ ...form, verticalLineWorkerCount: event.target.value })} />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Horizontal line workers</label>
+                    <input type="number" min="0" step="1" className="form-control" value={form.horizontalLineWorkerCount} onChange={(event) => setForm({ ...form, horizontalLineWorkerCount: event.target.value })} />
+                  </div>
+                </>
+              )}
+              {entryMode === 'PATTHY' && (
+                <div className="form-group">
+                  <label className="form-label">Patthy temperature (°C) — valid 24–26 *</label>
+                  <input type="number" min="0" max="60" step="0.1" required className="form-control" value={form.patthyTemperatureC} onChange={(event) => setForm({ ...form, patthyTemperatureC: event.target.value })} />
+                </div>
+              )}
+              {entryMode === 'THEPPAM' && (
+                <div className="form-group">
+                  <label className="form-label">Theppam temperature (°C) — valid 7–24 *</label>
+                  <input type="number" min="0" max="60" step="0.1" required className="form-control" value={form.theppamTemperatureC} onChange={(event) => setForm({ ...form, theppamTemperatureC: event.target.value })} />
+                </div>
+              )}
               <div className="form-group">
                 <label className="form-label">Water flow status *</label>
                 <select required className="form-control" value={form.waterFlowStatus} onChange={(event) => setForm({ ...form, waterFlowStatus: event.target.value })}>

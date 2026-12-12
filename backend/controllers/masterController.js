@@ -21,6 +21,7 @@ async function listSaltpans(req, res, next) {
     const search = (req.query.search || '').trim();
     const status = (req.query.status || '').trim();
     const panType = (req.query.panType || '').trim();
+    const panCategory = (req.query.panCategory || '').trim();
     const includeInactive = req.query.includeInactive === 'true';
 
     const scope = getSaltpanScopeFilter(req.user, 's.SaltpanId');
@@ -42,6 +43,10 @@ async function listSaltpans(req, res, next) {
     if (panType) {
       conditions.push('s.PanType = @PanType');
       params.push({ name: 'PanType', type: sql.NVarChar(30), value: panType });
+    }
+    if (panCategory) {
+      conditions.push('s.PanCategory = @PanCategory');
+      params.push({ name: 'PanCategory', type: sql.NVarChar(30), value: panCategory });
     }
 
     const whereSql = conditions.join(' AND ');
@@ -483,23 +488,48 @@ async function listEmployees(req, res, next) {
     const { page, limit, offset } = parsePagination(req.query);
     const search = (req.query.search || '').trim();
     const employmentType = (req.query.employmentType || '').trim();
-    const conds = [req.query.includeInactive === 'true' ? '1=1' : 'IsActive = 1'];
+    const location = (req.query.location || '').trim();
+    const conds = [req.query.includeInactive === 'true' ? '1=1' : 'e.IsActive = 1'];
     const params = [
       { name: 'Offset', type: sql.Int, value: offset },
       { name: 'Limit', type: sql.Int, value: limit },
     ];
     if (search) {
-      conds.push('(EmployeeCode LIKE @Search OR Name LIKE @Search OR Department LIKE @Search OR Designation LIKE @Search)');
+      conds.push('(e.EmployeeCode LIKE @Search OR e.Name LIKE @Search OR e.Department LIKE @Search OR e.Designation LIKE @Search OR e.Location LIKE @Search)');
       params.push({ name: 'Search', type: sql.NVarChar(150), value: `%${search}%` });
     }
     if (employmentType) {
-      conds.push('EmploymentType = @EmploymentType');
+      conds.push('e.EmploymentType = @EmploymentType');
       params.push({ name: 'EmploymentType', type: sql.NVarChar(30), value: employmentType });
     }
+    if (location) {
+      conds.push('e.Location = @Location');
+      params.push({ name: 'Location', type: sql.NVarChar(150), value: location });
+    }
+    // Supervisors automatically see area-wise employees matching their assigned saltpans/locations
+    if (req.user?.role === 'SUPERVISOR') {
+      const assignedIds = (req.user.assignedSaltpanIds || []).map(Number).filter(Boolean);
+      if (assignedIds.length > 0) {
+        const idList = assignedIds.join(',');
+        conds.push(`(
+          e.SaltpanId IN (${idList})
+          OR e.Location IN (SELECT DISTINCT Location FROM dbo.Saltpans WHERE SaltpanId IN (${idList}))
+          OR (e.Location IS NULL AND e.SaltpanId IS NULL)
+        )`);
+      }
+    }
     const whereSql = conds.join(' AND ');
-    const countRes = await executeQuery(`SELECT COUNT(*) AS Total FROM dbo.Employees WHERE ${whereSql}`, params);
+    const countRes = await executeQuery(
+      `SELECT COUNT(*) AS Total FROM dbo.Employees e WHERE ${whereSql}`,
+      params
+    );
     const rowsRes = await executeQuery(
-      `SELECT * FROM dbo.Employees WHERE ${whereSql} ORDER BY EmployeeCode OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY`,
+      `SELECT e.*, s.PanNumber, s.PanName, COALESCE(e.Location, s.Location) AS AreaLocation
+       FROM dbo.Employees e
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = e.SaltpanId
+       WHERE ${whereSql}
+       ORDER BY COALESCE(e.Location, s.Location), e.EmployeeCode
+       OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY`,
       params
     );
     res.json(paginatedResponse(rowsRes.recordset, countRes.recordset[0].Total, page, limit));
@@ -519,13 +549,15 @@ async function createEmployee(req, res, next) {
         .input('Designation', s.NVarChar(80), b.designation)
         .input('EmploymentType', s.NVarChar(30), b.employmentType)
         .input('ContactNumber', s.NVarChar(20), b.contactNumber || null)
+        .input('Location', s.NVarChar(150), b.location || null)
+        .input('SaltpanId', s.Int, b.saltpanId ? Number(b.saltpanId) : null)
         .input('WageRate', s.Decimal(12, 2), b.wageRate)
         .input('JoiningDate', s.Date, b.joiningDate)
         .input('Status', s.NVarChar(20), b.status ?? 'ACTIVE')
         .query(`
-          INSERT INTO dbo.Employees (EmployeeCode, Name, Department, Designation, EmploymentType, ContactNumber, WageRate, JoiningDate, Status)
+          INSERT INTO dbo.Employees (EmployeeCode, Name, Department, Designation, EmploymentType, ContactNumber, Location, SaltpanId, WageRate, JoiningDate, Status)
           OUTPUT INSERTED.*
-          VALUES (@EmployeeCode, @Name, @Department, @Designation, @EmploymentType, @ContactNumber, @WageRate, @JoiningDate, @Status)
+          VALUES (@EmployeeCode, @Name, @Department, @Designation, @EmploymentType, @ContactNumber, @Location, @SaltpanId, @WageRate, @JoiningDate, @Status)
         `);
       await logAudit({ transaction: tx, userId: req.user.userId, username: req.user.username, action: 'CREATE', module: 'Employees', recordId: r.recordset[0].EmployeeId, newValue: r.recordset[0], ipAddress: req.clientIp });
       return r.recordset[0];
@@ -551,14 +583,16 @@ async function updateEmployee(req, res, next) {
         .input('Designation', s.NVarChar(80), b.designation)
         .input('EmploymentType', s.NVarChar(30), b.employmentType)
         .input('ContactNumber', s.NVarChar(20), b.contactNumber || null)
+        .input('Location', s.NVarChar(150), b.location !== undefined ? (b.location || null) : oldRes.recordset[0].Location)
+        .input('SaltpanId', s.Int, b.saltpanId !== undefined ? (b.saltpanId ? Number(b.saltpanId) : null) : oldRes.recordset[0].SaltpanId)
         .input('WageRate', s.Decimal(12, 2), b.wageRate)
         .input('JoiningDate', s.Date, b.joiningDate)
         .input('Status', s.NVarChar(20), b.status ?? oldRes.recordset[0].Status)
         .query(`
           UPDATE dbo.Employees
           SET EmployeeCode=@EmployeeCode, Name=@Name, Department=@Department, Designation=@Designation,
-              EmploymentType=@EmploymentType, ContactNumber=@ContactNumber, WageRate=@WageRate,
-              JoiningDate=@JoiningDate, Status=@Status, UpdatedAt=SYSUTCDATETIME()
+              EmploymentType=@EmploymentType, ContactNumber=@ContactNumber, Location=@Location, SaltpanId=@SaltpanId,
+              WageRate=@WageRate, JoiningDate=@JoiningDate, Status=@Status, UpdatedAt=SYSUTCDATETIME()
           OUTPUT INSERTED.*
           WHERE EmployeeId = @Id
         `);

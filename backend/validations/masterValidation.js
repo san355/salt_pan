@@ -47,6 +47,8 @@ const employeeSchema = z.object({
   designation: z.string().trim().min(2).max(80),
   employmentType: z.enum(['PERMANENT', 'CONTRACT', 'OPERATOR']),
   contactNumber: z.string().trim().max(20).nullable().optional(),
+  location: z.string().trim().max(150).nullable().optional(),
+  saltpanId: z.coerce.number().int().positive().nullable().optional(),
   wageRate: z.coerce.number().min(0),
   joiningDate: z.string().min(8),
   status: z.enum(['ACTIVE', 'ON_LEAVE', 'INACTIVE']).optional().default('ACTIVE'),
