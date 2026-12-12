@@ -726,50 +726,100 @@ async function createPanData(req, res, next) {
     const codeSlug = `${cleanLoc}-${cleanPlot.replace(/[^A-Za-z0-9]+/g, '').toUpperCase()}`.slice(0, 26);
 
     const created = await withTransaction(async (tx, s) => {
-      // 1. Create or reactivate plot-level Saltpan record for Supervisor Pan Assignments
-      const panNumber = `${codeSlug}-${Date.now().toString().slice(-3)}`.slice(0, 30);
-      const panRes = await new s.Request(tx)
-        .input('PanNumber', s.NVarChar(30), panNumber)
-        .input('PanName', s.NVarChar(120), `${cleanLoc} - ${cleanPlot}`)
-        .input('Location', s.NVarChar(150), cleanLoc)
-        .input('Remarks', s.NVarChar(500), `Patthy: ${pCount}, Theppam: ${tCount ?? 0}${theppamGroupCode ? ` (Group: ${theppamGroupCode})` : ''}`)
-        .query(`
-          INSERT INTO dbo.Saltpans (
-            PanNumber, PanName, AreaAcres, AreaHectares, PanType, CapacityKL,
-            CurrentWaterLevelCm, CurrentWaterVolKL, Location, PanCategory, Status, OpeningDate, Remarks, IsActive
-          )
-          OUTPUT INSERTED.SaltpanId
-          VALUES (
-            @PanNumber, @PanName, 1.0, 0.4047, 'COMBINED', 1000,
-            0, 0, @Location, 'PLOT_MASTER', 'ACTIVE', '2020-01-01', @Remarks, 1
-          )
-        `);
-      const saltpanId = panRes.recordset[0].SaltpanId;
+      const uniq = `${Date.now().toString().slice(-4)}${Math.floor(Math.random() * 90 + 10)}`;
 
-      // 2. Insert LocationPlots row
-      const plotRes = await new s.Request(tx)
+      // Check if LocationCode + PlotName already exists (active or previously deleted/inactive)
+      const existingPlotRes = await new s.Request(tx)
         .input('LocationCode', s.NVarChar(40), cleanLoc)
-        .input('LocationName', s.NVarChar(100), cleanLoc)
         .input('PlotName', s.NVarChar(80), cleanPlot)
-        .input('AreaType', s.NVarChar(30), areaType)
-        .input('PatthyCount', s.Int, pCount)
-        .input('TheppamCount', s.Int, tCount)
-        .input('TheppamGroupCode', s.NVarChar(50), theppamGroupCode || null)
-        .input('HasTheppamData', s.Bit, tCount !== null && tCount > 0 ? 1 : 0)
-        .input('SaltpanId', s.Int, saltpanId)
-        .input('Remarks', s.NVarChar(500), remarks)
-        .query(`
-          INSERT INTO dbo.LocationPlots (
-            LocationCode, LocationName, PlotName, PlotOrder, AreaType,
-            PatthyCount, TheppamCount, TheppamGroupCode, HasTheppamData, SaltpanId, Remarks, IsActive
-          )
-          OUTPUT INSERTED.*
-          VALUES (
-            @LocationCode, @LocationName, @PlotName, 1, @AreaType,
-            @PatthyCount, @TheppamCount, @TheppamGroupCode, @HasTheppamData, @SaltpanId, @Remarks, 1
-          )
-        `);
-      const plot = plotRes.recordset[0];
+        .query(`SELECT TOP 1 * FROM dbo.LocationPlots WHERE LocationCode = @LocationCode AND PlotName = @PlotName`);
+      const existingPlot = existingPlotRes.recordset[0] || null;
+
+      let saltpanId = existingPlot?.SaltpanId || null;
+      if (saltpanId) {
+        await new s.Request(tx)
+          .input('SaltpanId', s.Int, saltpanId)
+          .input('PanName', s.NVarChar(120), `${cleanLoc} - ${cleanPlot}`)
+          .input('Location', s.NVarChar(150), cleanLoc)
+          .input('Remarks', s.NVarChar(500), `Patthy: ${pCount}, Theppam: ${tCount ?? 0}${theppamGroupCode ? ` (Group: ${theppamGroupCode})` : ''}`)
+          .query(`
+            UPDATE dbo.Saltpans
+            SET PanName = @PanName, Location = @Location, PanCategory = 'PLOT_MASTER',
+                Remarks = @Remarks, Status = 'ACTIVE', IsActive = 1, UpdatedAt = SYSUTCDATETIME()
+            WHERE SaltpanId = @SaltpanId
+          `);
+      } else {
+        const panNumber = `${codeSlug}-${uniq}`.slice(0, 30);
+        const panRes = await new s.Request(tx)
+          .input('PanNumber', s.NVarChar(30), panNumber)
+          .input('PanName', s.NVarChar(120), `${cleanLoc} - ${cleanPlot}`)
+          .input('Location', s.NVarChar(150), cleanLoc)
+          .input('Remarks', s.NVarChar(500), `Patthy: ${pCount}, Theppam: ${tCount ?? 0}${theppamGroupCode ? ` (Group: ${theppamGroupCode})` : ''}`)
+          .query(`
+            INSERT INTO dbo.Saltpans (
+              PanNumber, PanName, AreaAcres, AreaHectares, PanType, CapacityKL,
+              CurrentWaterLevelCm, CurrentWaterVolKL, Location, PanCategory, Status, OpeningDate, Remarks, IsActive
+            )
+            OUTPUT INSERTED.SaltpanId
+            VALUES (
+              @PanNumber, @PanName, 1.0, 0.4047, 'COMBINED', 1000,
+              0, 0, @Location, 'PLOT_MASTER', 'ACTIVE', '2020-01-01', @Remarks, 1
+            )
+          `);
+        saltpanId = panRes.recordset[0].SaltpanId;
+      }
+
+      // 2. Insert or reactivate/update LocationPlots row
+      let plot;
+      if (existingPlot) {
+        const updPlotRes = await new s.Request(tx)
+          .input('PlotId', s.Int, existingPlot.PlotId)
+          .input('AreaType', s.NVarChar(30), areaType)
+          .input('PatthyCount', s.Int, pCount)
+          .input('TheppamCount', s.Int, tCount)
+          .input('TheppamGroupCode', s.NVarChar(50), theppamGroupCode || null)
+          .input('HasTheppamData', s.Bit, tCount !== null && tCount > 0 ? 1 : 0)
+          .input('SaltpanId', s.Int, saltpanId)
+          .input('Remarks', s.NVarChar(500), remarks)
+          .query(`
+            UPDATE dbo.LocationPlots
+            SET AreaType = @AreaType, PatthyCount = @PatthyCount, TheppamCount = @TheppamCount,
+                TheppamGroupCode = @TheppamGroupCode, HasTheppamData = @HasTheppamData,
+                SaltpanId = @SaltpanId, Remarks = @Remarks, IsActive = 1, UpdatedAt = SYSUTCDATETIME()
+            OUTPUT INSERTED.*
+            WHERE PlotId = @PlotId
+          `);
+        plot = updPlotRes.recordset[0];
+
+        // Deactivate previous child pans before generating the updated set
+        await new s.Request(tx)
+          .input('PlotId', s.Int, plot.PlotId)
+          .query(`UPDATE dbo.Saltpans SET IsActive = 0, Status = 'INACTIVE' WHERE PlotId = @PlotId AND PanCategory IN ('PATTHY', 'THEPPAM')`);
+      } else {
+        const plotRes = await new s.Request(tx)
+          .input('LocationCode', s.NVarChar(40), cleanLoc)
+          .input('LocationName', s.NVarChar(100), cleanLoc)
+          .input('PlotName', s.NVarChar(80), cleanPlot)
+          .input('AreaType', s.NVarChar(30), areaType)
+          .input('PatthyCount', s.Int, pCount)
+          .input('TheppamCount', s.Int, tCount)
+          .input('TheppamGroupCode', s.NVarChar(50), theppamGroupCode || null)
+          .input('HasTheppamData', s.Bit, tCount !== null && tCount > 0 ? 1 : 0)
+          .input('SaltpanId', s.Int, saltpanId)
+          .input('Remarks', s.NVarChar(500), remarks)
+          .query(`
+            INSERT INTO dbo.LocationPlots (
+              LocationCode, LocationName, PlotName, PlotOrder, AreaType,
+              PatthyCount, TheppamCount, TheppamGroupCode, HasTheppamData, SaltpanId, Remarks, IsActive
+            )
+            OUTPUT INSERTED.*
+            VALUES (
+              @LocationCode, @LocationName, @PlotName, 1, @AreaType,
+              @PatthyCount, @TheppamCount, @TheppamGroupCode, @HasTheppamData, @SaltpanId, @Remarks, 1
+            )
+          `);
+        plot = plotRes.recordset[0];
+      }
 
       await new s.Request(tx)
         .input('SaltpanId', s.Int, saltpanId)
@@ -778,12 +828,12 @@ async function createPanData(req, res, next) {
 
       // 3. Optionally auto-generate numbered PAT-01..N and THP-01..N pans in fast batches
       if (generateIndividualPans) {
-        const prefix = `${cleanLoc}-${cleanPlot.replace(/[^A-Za-z0-9]+/g, '').toUpperCase().slice(0, 6)}`.slice(0, 16);
+        const prefix = `${cleanLoc}-${cleanPlot.replace(/[^A-Za-z0-9]+/g, '').toUpperCase().slice(0, 5)}`.slice(0, 12);
         const batchItems = [];
         for (let i = 1; i <= pCount; i++) {
           const num = String(i).padStart(2, '0');
           batchItems.push({
-            panNumber: `${prefix}-P${num}-${plot.PlotId}`.slice(0, 30),
+            panNumber: `${prefix}-P${num}-${plot.PlotId}-${uniq.slice(-3)}`.slice(0, 30),
             panName: `${cleanLoc} ${cleanPlot} Patthy ${num}`,
             panType: 'CRYSTALLIZER',
             panCategory: 'PATTHY',
@@ -792,7 +842,7 @@ async function createPanData(req, res, next) {
         for (let i = 1; i <= (tCount || 0); i++) {
           const num = String(i).padStart(2, '0');
           batchItems.push({
-            panNumber: `${prefix}-T${num}-${plot.PlotId}`.slice(0, 30),
+            panNumber: `${prefix}-T${num}-${plot.PlotId}-${uniq.slice(-3)}`.slice(0, 30),
             panName: `${cleanLoc} ${cleanPlot} Theppam ${num}`,
             panType: 'EVAPORATION',
             panCategory: 'THEPPAM',
