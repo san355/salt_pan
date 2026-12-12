@@ -81,10 +81,9 @@ export default function MdDashboard() {
 
   return (
     <div>
-      {/* ── Compact inline logo banner ── */}
-      <div className="dashboard-logo-banner">
+      <div className="dashboard-logo-banner" style={{ marginBottom: 16 }}>
         <div className="dashboard-logo-banner-left">
-          <img src={sbmLogo} alt="SBM Group of Companies" className="dashboard-logo" />
+          <img src={sbmLogo} alt="SBM Group of Companies" className="dashboard-logo" style={{ height: 52 }} />
           <div className="dashboard-logo-info">
             <span className="dashboard-logo-title">SBM SALTPAN ERP</span>
             <span className="dashboard-logo-tagline">MD Executive Dashboard</span>
@@ -107,48 +106,6 @@ export default function MdDashboard() {
           </>
         }
       />
-
-      <div className="filter-bar">
-        <div className="form-group">
-          <label className="form-label">From Date</label>
-          <input type="date" className="form-control" value={filters.startDate} onChange={(e) => setFilters((f) => ({ ...f, startDate: e.target.value }))} />
-        </div>
-        <div className="form-group">
-          <label className="form-label">To Date</label>
-          <input type="date" className="form-control" value={filters.endDate} onChange={(e) => setFilters((f) => ({ ...f, endDate: e.target.value }))} />
-        </div>
-        <div className="form-group">
-          <label className="form-label">Saltpan</label>
-          <select className="form-control" value={filters.saltpanId} onChange={(e) => setFilters((f) => ({ ...f, saltpanId: e.target.value }))}>
-            <option value="">All Saltpans</option>
-            {masters.saltpans.map((p) => <option key={p.SaltpanId} value={p.SaltpanId}>{formatPanLabel(p)}</option>)}
-          </select>
-        </div>
-        <div className="form-group">
-          <label className="form-label">Product</label>
-          <select className="form-control" value={filters.productId} onChange={(e) => setFilters((f) => ({ ...f, productId: e.target.value }))}>
-            <option value="">All Products</option>
-            {masters.products.map((p) => <option key={p.ProductId} value={p.ProductId}>{p.ProductName}</option>)}
-          </select>
-        </div>
-        <div className="form-group">
-          <label className="form-label">Supervisor</label>
-          <select className="form-control" value={filters.supervisorId} onChange={(e) => setFilters((f) => ({ ...f, supervisorId: e.target.value }))}>
-            <option value="">All Supervisors</option>
-            {masters.supervisors.map((u) => <option key={u.UserId} value={u.UserId}>{u.FullName}</option>)}
-          </select>
-        </div>
-        <div className="form-group">
-          <label className="form-label">Report Status</label>
-          <select className="form-control" value={filters.status} onChange={(e) => setFilters((f) => ({ ...f, status: e.target.value }))}>
-            <option value="">All Statuses</option>
-            <option value="SUBMITTED">Submitted</option>
-            <option value="APPROVED">Approved</option>
-            <option value="REJECTED">Rejected</option>
-            <option value="CORRECTION_REQUESTED">Correction Requested</option>
-          </select>
-        </div>
-      </div>
 
       {error && <div className="alert-banner danger">{error}</div>}
       {loading && !data ? (
