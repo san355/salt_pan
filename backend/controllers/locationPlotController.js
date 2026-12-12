@@ -1005,11 +1005,56 @@ async function updatePanGps(req, res, next) {
     const saltpanId = parseInt(req.params.saltpanId, 10);
     const lat = Number(req.body.latitude);
     const lng = Number(req.body.longitude);
-    const accuracyM = req.body.accuracyM != null ? Number(req.body.accuracyM) : null;
+    const accuracyM = req.body.accuracyM !== undefined && req.body.accuracyM !== null && req.body.accuracyM !== ''
+      ? Number(req.body.accuracyM)
+      : null;
+    const expectedLocation = req.body.locationCode ? String(req.body.locationCode).trim() : null;
+    const expectedPlotId = req.body.plotId ? parseInt(req.body.plotId, 10) : null;
 
-    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
-      throw new ApiError(400, 'Valid latitude and longitude are required');
+    // 1. Validate latitude & longitude values
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) {
+      throw new ApiError(400, 'Valid non-zero latitude and longitude are required');
     }
+
+    // 2. Validate Pan ID exists & verify Area / Section association
+    const panRes = await executeQuery(
+      `SELECT SaltpanId, PanNumber, Location, PlotId, Latitude, Longitude
+       FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId AND IsActive = 1`,
+      [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+    );
+    const pan = panRes.recordset[0];
+    if (!pan) {
+      throw new ApiError(404, `Pan ID ${saltpanId} does not exist or is inactive`);
+    }
+    if (!pan.Location || !pan.PlotId) {
+      throw new ApiError(400, 'Pan must be associated with a valid Area and Section/Plot before registering GPS');
+    }
+    if (expectedLocation && pan.Location !== expectedLocation) {
+      throw new ApiError(400, `Area mismatch: Pan belongs to ${pan.Location}, not ${expectedLocation}`);
+    }
+    if (expectedPlotId && pan.PlotId !== expectedPlotId) {
+      throw new ApiError(400, 'Section/Plot mismatch for this Pan ID');
+    }
+
+    // 3. Prevent duplicate GPS registration on this Pan ID or identical coordinates on another Pan ID
+    if (pan.Latitude != null && pan.Longitude != null) {
+      throw new ApiError(409, `Duplicate registration: GPS is already registered for ${pan.PanNumber}`);
+    }
+    const dupCoordRes = await executeQuery(
+      `SELECT TOP 1 PanNumber FROM dbo.Saltpans
+       WHERE IsActive = 1 AND SaltpanId <> @SaltpanId AND Latitude = @Lat AND Longitude = @Lng`,
+      [
+        { name: 'SaltpanId', type: sql.Int, value: saltpanId },
+        { name: 'Lat', type: sql.Decimal(10, 7), value: lat },
+        { name: 'Lng', type: sql.Decimal(10, 7), value: lng },
+      ]
+    );
+    if (dupCoordRes.recordset[0]) {
+      throw new ApiError(409, `Duplicate GPS coordinates: already registered to ${dupCoordRes.recordset[0].PanNumber}`);
+    }
+
+    // 4. Flag missing or inaccurate accuracy (> 50 metres)
+    const isInaccurate = accuracyM === null || !Number.isFinite(accuracyM) || accuracyM > 50;
 
     await executeQuery(
       `UPDATE dbo.Saltpans
@@ -1029,10 +1074,27 @@ async function updatePanGps(req, res, next) {
       ]
     );
 
+    if (isInaccurate) {
+      const msg = `GPS Accuracy Flag on ${pan.Location} / ${pan.PanNumber}: accuracy is ${accuracyM ?? 'missing'}m (>50m threshold).`;
+      await executeQuery(
+        `INSERT INTO dbo.ProductionAlerts (SaltpanId, AlertType, Severity, Title, Message)
+         VALUES (@SaltpanId, 'INACCURATE_GPS', 'WARNING', 'Inaccurate GPS Coordinates', @Msg);
+         INSERT INTO dbo.Notifications (RoleTarget, Title, Message, NotificationType, RelatedModule, RelatedRecordId)
+         VALUES ('MANAGER', 'Inaccurate GPS Coordinates', @Msg, 'GPS_VALIDATION', 'Saltpans', @SaltpanId),
+                ('MD', 'Inaccurate GPS Coordinates', @Msg, 'GPS_VALIDATION', 'Saltpans', @SaltpanId);`,
+        [
+          { name: 'SaltpanId', type: sql.Int, value: saltpanId },
+          { name: 'Msg', type: sql.NVarChar(1000), value: msg },
+        ]
+      );
+    }
+
     res.json({
       success: true,
-      message: 'GPS Location registered against Pan ID',
-      data: { saltpanId, latitude: lat, longitude: lng, accuracyM },
+      message: isInaccurate
+        ? 'GPS registered with INACCURATE warning (>50m); Manager & MD notified.'
+        : 'GPS Location registered against Pan ID',
+      data: { saltpanId, latitude: lat, longitude: lng, accuracyM, isInaccurate },
     });
   } catch (err) {
     next(err);

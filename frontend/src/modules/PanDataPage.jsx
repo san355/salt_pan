@@ -278,6 +278,8 @@ export default function PanDataPage() {
         latitude: Number(gpsState.latitude),
         longitude: Number(gpsState.longitude),
         accuracyM: gpsState.accuracyM ? Number(gpsState.accuracyM) : null,
+        locationCode: selectedPan.Location,
+        plotId: selectedPan.PlotId,
       });
       setGpsState((g) => ({ ...g, status: 'Registered' }));
       toastRef.current.success(`GPS registered for ${selectedPan.PanNumber}`);
@@ -628,10 +630,10 @@ export default function PanDataPage() {
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  disabled={!gpsState.latitude || !gpsState.longitude || saving}
+                  disabled={!gpsState.latitude || !gpsState.longitude || gpsState.status === 'Registered' || saving}
                   onClick={handleRegisterGps}
                 >
-                  Register Location
+                  {gpsState.status === 'Registered' ? 'Already Registered' : 'Register Location'}
                 </button>
               </div>
             )}

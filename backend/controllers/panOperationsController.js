@@ -1,5 +1,14 @@
 const { getPool, sql } = require('../config/db');
 
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
 /**
  * Automatic Target Validation Engine
  * Evaluates a daily pan entry against its effective manager-approved target.
@@ -36,6 +45,24 @@ async function validatePanEntry(transaction, entry, target, stages, dimensions, 
     if (panMaster.HorizontalLines != null && supHoriz != null && Number(supHoriz) !== Number(panMaster.HorizontalLines)) {
       addResult('Horizontal Line Count', `${panMaster.HorizontalLines}`, `${supHoriz}`, 'OUT OF RANGE', 'HIGH',
         `Horizontal lines mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.HorizontalLines}, Supervisor entered ${supHoriz}.`);
+    }
+
+    // 0b. GPS Coordinate Validation (missing, inaccurate >50m, or distance >200m from registered Pan ID)
+    if (panMaster.Latitude == null || panMaster.Longitude == null) {
+      addResult('Pan GPS Missing', 'Registered GPS', 'Missing', 'WARNING', 'WARNING',
+        `Missing GPS coordinates on ${panMaster.PanNumber} (${panMaster.Location}) during Supervisor entry.`);
+    } else {
+      if (panMaster.GpsAccuracyM == null || Number(panMaster.GpsAccuracyM) > 50) {
+        addResult('Pan GPS Accuracy', '<= 50m', `${panMaster.GpsAccuracyM ?? 'Unknown'}m`, 'WARNING', 'WARNING',
+          `Inaccurate GPS accuracy (${panMaster.GpsAccuracyM ?? 'missing'}m) on ${panMaster.PanNumber}.`);
+      }
+      if (entry.supervisorLat != null && entry.supervisorLng != null) {
+        const dist = haversineMeters(Number(panMaster.Latitude), Number(panMaster.Longitude), Number(entry.supervisorLat), Number(entry.supervisorLng));
+        if (dist > 200) {
+          addResult('Supervisor GPS Location', `${panMaster.Latitude}, ${panMaster.Longitude}`, `${entry.supervisorLat}, ${entry.supervisorLng} (${Math.round(dist)}m away)`, 'OUT OF RANGE', 'HIGH',
+            `Wrong GPS location on ${panMaster.PanNumber}: Supervisor submitted ${Math.round(dist)}m away from registered pan coordinates.`);
+        }
+      }
     }
   }
 
@@ -130,7 +157,7 @@ exports.submitPanEntry = async (req, res, next) => {
       // Fetch Pan Master (Manager Width, Height, VerticalLines, HorizontalLines) & effective target sequentially on transaction
       const panMasterRes = await new sql.Request(transaction)
         .input('saltpanId', sql.Int, saltpanId)
-        .query(`SELECT SaltpanId, PanNumber, PanName, Location, PanWidthM, PanHeightM, VerticalLines, HorizontalLines FROM dbo.Saltpans WHERE SaltpanId = @saltpanId`);
+        .query(`SELECT SaltpanId, PanNumber, PanName, Location, PanWidthM, PanHeightM, VerticalLines, HorizontalLines, Latitude, Longitude, GpsAccuracyM FROM dbo.Saltpans WHERE SaltpanId = @saltpanId`);
       const targetRes = await new sql.Request(transaction)
         .input('saltpanId', sql.Int, saltpanId)
         .input('entryDate', sql.Date, entryDate)
