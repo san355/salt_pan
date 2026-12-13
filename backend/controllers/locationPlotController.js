@@ -636,11 +636,14 @@ async function listPanData(req, res, next) {
       const pansRes = await executeQuery(
         `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, s.PlotId,
                 s.PanWidthM, s.PanHeightM, s.VerticalLines, s.HorizontalLines,
+                s.WaterLevelMinCm, s.WaterLevelMaxCm,
                 s.Latitude, s.Longitude, s.GpsAccuracyM, s.GpsRegisteredAt,
+                s.WaterSupplyDone, s.WaterSuppliedDate, s.ExpectedHarvestDate,
                 le.PanEntryId AS LatestEntryId, le.EntryDate AS LatestEntryDate,
                 le.PanWidthM AS SupWidthM, le.PanHeightM AS SupHeightM,
                 le.CompletedVerticalLines AS SupVertLines, le.CompletedHorizontalLines AS SupHorizLines,
                 le.HarvestedSaltMT AS LatestSaltMT, le.CurrentDegree AS LatestDensity,
+                le.WaterLevelCm AS LatestWaterLevelCm,
                 le.TemperatureC AS LatestTemp, le.DensityPhotoUrl, le.TemperaturePhotoUrl,
                 le.ValidationStatus AS LatestValidationStatus,
                 (SELECT STRING_AGG(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')', '; ')
@@ -681,6 +684,7 @@ async function getPanRecords(req, res, next) {
       executeQuery(
         `SELECT SaltpanId, PanNumber, PanName, Location, PanCategory, PlotId,
                 PanWidthM, PanHeightM, VerticalLines, HorizontalLines,
+                WaterLevelMinCm, WaterLevelMaxCm,
                 Latitude, Longitude, GpsAccuracyM, GpsRegisteredAt
          FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`,
         [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
@@ -932,52 +936,125 @@ async function deletePanData(req, res, next) {
 async function updatePanDimensions(req, res, next) {
   try {
     const saltpanId = parseInt(req.params.saltpanId, 10);
-    const { panWidthM, panHeightM, verticalLines = null, horizontalLines = null, applyToPlot = false } = req.body;
+    const {
+      panWidthM,
+      panHeightM,
+      verticalLines = null,
+      horizontalLines = null,
+      waterLevelMinCm = null,
+      waterLevelMaxCm = null,
+      applyToPlot = false,
+    } = req.body;
     const w = Number(panWidthM);
     const h = Number(panHeightM);
-    const vLines = verticalLines !== '' && verticalLines !== null && verticalLines !== undefined ? parseInt(verticalLines, 10) : null;
-    const hLines = horizontalLines !== '' && horizontalLines !== null && horizontalLines !== undefined ? parseInt(horizontalLines, 10) : null;
+    let vLines = verticalLines !== '' && verticalLines !== null && verticalLines !== undefined ? parseInt(verticalLines, 10) : null;
+    let hLines = horizontalLines !== '' && horizontalLines !== null && horizontalLines !== undefined ? parseInt(horizontalLines, 10) : null;
+    const wlMin = waterLevelMinCm !== '' && waterLevelMinCm !== null && waterLevelMinCm !== undefined ? Number(waterLevelMinCm) : null;
+    const wlMax = waterLevelMaxCm !== '' && waterLevelMaxCm !== null && waterLevelMaxCm !== undefined ? Number(waterLevelMaxCm) : null;
+
     if (!Number.isFinite(w) || w <= 0 || !Number.isFinite(h) || h <= 0) {
       throw new ApiError(400, 'Valid positive Width and Height are required');
     }
+    if (wlMin !== null && (!Number.isFinite(wlMin) || wlMin < 0)) {
+      throw new ApiError(400, 'Water level minimum must be 0 or greater');
+    }
+    if (wlMax !== null && (!Number.isFinite(wlMax) || wlMax < 0)) {
+      throw new ApiError(400, 'Water level maximum must be 0 or greater');
+    }
+    if (wlMin !== null && wlMax !== null && wlMin > wlMax) {
+      throw new ApiError(400, 'Water level minimum cannot exceed water level maximum');
+    }
 
     await withTransaction(async (tx, s) => {
-      if (applyToPlot) {
-        const panRes = await new s.Request(tx)
-          .input('SaltpanId', s.Int, saltpanId)
-          .query(`SELECT PlotId, PanCategory FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`);
-        const pan = panRes.recordset[0];
-        if (pan?.PlotId) {
-          await new s.Request(tx)
-            .input('PlotId', s.Int, pan.PlotId)
-            .input('PanCategory', s.NVarChar(30), pan.PanCategory)
-            .input('W', s.Decimal(10, 2), w)
-            .input('H', s.Decimal(10, 2), h)
-            .input('VL', s.Int, vLines)
-            .input('HL', s.Int, hLines)
-            .query(`
-              UPDATE dbo.Saltpans
-              SET PanWidthM = @W, PanHeightM = @H, VerticalLines = @VL, HorizontalLines = @HL, UpdatedAt = SYSUTCDATETIME()
-              WHERE PlotId = @PlotId AND PanCategory = @PanCategory AND IsActive = 1
-            `);
-          return;
-        }
+      const panRes = await new s.Request(tx)
+        .input('SaltpanId', s.Int, saltpanId)
+        .query(`SELECT PlotId, PanCategory FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`);
+      const pan = panRes.recordset[0];
+      if (!pan) throw new ApiError(404, 'Saltpan not found');
+
+      if (pan.PanCategory === 'THEPPAM') {
+        vLines = null;
+        hLines = null;
       }
 
-      await new s.Request(tx)
-        .input('SaltpanId', s.Int, saltpanId)
-        .input('W', s.Decimal(10, 2), w)
-        .input('H', s.Decimal(10, 2), h)
-        .input('VL', s.Int, vLines)
-        .input('HL', s.Int, hLines)
-        .query(`
-          UPDATE dbo.Saltpans
-          SET PanWidthM = @W, PanHeightM = @H, VerticalLines = @VL, HorizontalLines = @HL, UpdatedAt = SYSUTCDATETIME()
-          WHERE SaltpanId = @SaltpanId
-        `);
+      let targetSaltpanIds = [saltpanId];
+      if (applyToPlot && pan.PlotId) {
+        const grpRes = await new s.Request(tx)
+          .input('PlotId', s.Int, pan.PlotId)
+          .input('PanCategory', s.NVarChar(30), pan.PanCategory)
+          .input('W', s.Decimal(10, 2), w)
+          .input('H', s.Decimal(10, 2), h)
+          .input('VL', s.Int, vLines)
+          .input('HL', s.Int, hLines)
+          .input('WLMin', s.Decimal(10, 2), wlMin)
+          .input('WLMax', s.Decimal(10, 2), wlMax)
+          .query(`
+            UPDATE dbo.Saltpans
+            SET PanWidthM = @W, PanHeightM = @H, VerticalLines = @VL, HorizontalLines = @HL,
+                WaterLevelMinCm = @WLMin, WaterLevelMaxCm = @WLMax, UpdatedAt = SYSUTCDATETIME()
+            OUTPUT INSERTED.SaltpanId
+            WHERE PlotId = @PlotId AND PanCategory = @PanCategory AND IsActive = 1
+          `);
+        targetSaltpanIds = grpRes.recordset.map((r) => r.SaltpanId);
+      } else {
+        await new s.Request(tx)
+          .input('SaltpanId', s.Int, saltpanId)
+          .input('W', s.Decimal(10, 2), w)
+          .input('H', s.Decimal(10, 2), h)
+          .input('VL', s.Int, vLines)
+          .input('HL', s.Int, hLines)
+          .input('WLMin', s.Decimal(10, 2), wlMin)
+          .input('WLMax', s.Decimal(10, 2), wlMax)
+          .query(`
+            UPDATE dbo.Saltpans
+            SET PanWidthM = @W, PanHeightM = @H, VerticalLines = @VL, HorizontalLines = @HL,
+                WaterLevelMinCm = @WLMin, WaterLevelMaxCm = @WLMax, UpdatedAt = SYSUTCDATETIME()
+            WHERE SaltpanId = @SaltpanId
+          `);
+      }
+
+      if (wlMin !== null || wlMax !== null) {
+        const panCat = ['PUMP', 'PATTHY', 'THEPPAM', 'CRYSTALLIZER'].includes(pan.PanCategory) ? pan.PanCategory : 'OTHER';
+        for (const sid of targetSaltpanIds) {
+          const updTgt = await new s.Request(tx)
+            .input('SaltpanId', s.Int, sid)
+            .input('WLMin', s.Decimal(10, 2), wlMin)
+            .input('WLMax', s.Decimal(10, 2), wlMax)
+            .input('UpdatedBy', s.Int, req.user.userId)
+            .query(`
+              UPDATE dbo.PanTargets
+              SET WaterLevelMinCm = @WLMin, WaterLevelMaxCm = @WLMax, UpdatedBy = @UpdatedBy, UpdatedAt = SYSUTCDATETIME()
+              WHERE SaltpanId = @SaltpanId AND IsActive = 1
+            `);
+          if (updTgt.rowsAffected[0] === 0) {
+            await new s.Request(tx)
+              .input('SaltpanId', s.Int, sid)
+              .input('PanCategory', s.NVarChar(30), panCat)
+              .input('WLMin', s.Decimal(10, 2), wlMin)
+              .input('WLMax', s.Decimal(10, 2), wlMax)
+              .input('CreatedBy', s.Int, req.user.userId)
+              .query(`
+                INSERT INTO dbo.PanTargets (SaltpanId, PanCategory, WaterLevelMinCm, WaterLevelMaxCm, IsActive, CreatedBy)
+                VALUES (@SaltpanId, @PanCategory, @WLMin, @WLMax, 1, @CreatedBy)
+              `);
+          }
+        }
+      }
     });
 
-    res.json({ success: true, message: 'Dimensions & line counts updated', data: { saltpanId, panWidthM: w, panHeightM: h, verticalLines: vLines, horizontalLines: hLines } });
+    res.json({
+      success: true,
+      message: 'Dimensions & targets updated',
+      data: {
+        saltpanId,
+        panWidthM: w,
+        panHeightM: h,
+        verticalLines: vLines,
+        horizontalLines: hLines,
+        waterLevelMinCm: wlMin,
+        waterLevelMaxCm: wlMax,
+      },
+    });
   } catch (err) {
     next(err);
   }

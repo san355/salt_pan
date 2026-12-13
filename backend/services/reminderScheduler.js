@@ -59,6 +59,33 @@ async function runCrystallizerReminderCheck() {
           `);
       }
     }
+    // 3. Check Patthy pans within 2 days of (or past) their 15-day Water Supply Harvest Date and remind Supervisor
+    const patthyDue = await pool.request().query(`
+      SELECT SaltpanId, PanNumber, Location, WaterSuppliedDate, ExpectedHarvestDate
+      FROM dbo.Saltpans
+      WHERE IsActive = 1 AND PanCategory = 'PATTHY' AND WaterSupplyDone = 1
+        AND ExpectedHarvestDate IS NOT NULL
+        AND DATEDIFF(DAY, CAST(GETDATE() AS DATE), ExpectedHarvestDate) <= 2;
+    `);
+    for (const p of patthyDue.recordset) {
+      const supStr = new Date(p.WaterSuppliedDate).toISOString().slice(0, 10);
+      const harvStr = new Date(p.ExpectedHarvestDate).toISOString().slice(0, 10);
+      const msg = `PATTHY SALT HARVEST REMINDER: ${p.Location} / ${p.PanNumber} (Water supplied: ${supStr}). 15-day Salt Harvest Date is ${harvStr}. Please inspect and harvest salt.`;
+      await pool.request()
+        .input('SaltpanId', sql.Int, p.SaltpanId)
+        .input('Title', sql.NVarChar(200), 'Patthy Salt Harvest Reminder (15 Days)')
+        .input('Message', sql.NVarChar(1000), msg)
+        .query(`
+          IF NOT EXISTS (
+            SELECT 1 FROM dbo.Notifications
+            WHERE RelatedModule = 'Saltpans' AND RelatedRecordId = @SaltpanId
+              AND NotificationType = 'PATTHY_HARVEST_REMINDER'
+              AND CAST(CreatedAt AS DATE) = CAST(GETDATE() AS DATE)
+          )
+          INSERT INTO dbo.Notifications (RoleTarget, Title, Message, NotificationType, RelatedModule, RelatedRecordId)
+          VALUES ('SUPERVISOR', @Title, @Message, 'PATTHY_HARVEST_REMINDER', 'Saltpans', @SaltpanId);
+        `);
+    }
   } catch (err) {
     // Non-fatal background check; log and continue
     console.error('[ReminderScheduler] Error:', err.message);

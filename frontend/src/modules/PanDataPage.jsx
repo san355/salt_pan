@@ -50,6 +50,8 @@ export default function PanDataPage() {
     temperatureC: '',
     densityPhotoUrl: '',
     temperaturePhotoUrl: '',
+    waterSupplyDone: false,
+    waterSuppliedDate: '',
     remarks: '',
   });
 
@@ -156,6 +158,8 @@ export default function PanDataPage() {
       temperatureC: pan.LatestTemp ?? '',
       densityPhotoUrl: '',
       temperaturePhotoUrl: '',
+      waterSupplyDone: Boolean(pan.WaterSupplyDone),
+      waterSuppliedDate: pan.WaterSuppliedDate ? String(pan.WaterSuppliedDate).slice(0, 10) : '',
       remarks: '',
     });
     setRecordsLoading(true);
@@ -212,6 +216,8 @@ export default function PanDataPage() {
           densityPhotoUrl: supForm.densityPhotoUrl || null,
           temperaturePhotoUrl: supForm.temperaturePhotoUrl || null,
           photoUrls: [supForm.densityPhotoUrl, supForm.temperaturePhotoUrl].filter(Boolean),
+          waterSupplyDone: Boolean(supForm.waterSupplyDone),
+          waterSuppliedDate: supForm.waterSupplyDone && supForm.waterSuppliedDate ? supForm.waterSuppliedDate : null,
           remarks: supForm.remarks || null,
         }],
       });
@@ -357,6 +363,21 @@ export default function PanDataPage() {
           {pan.PanNumber}
           {pan.Latitude != null && <span style={{ marginLeft: 4, color: '#0284c7', fontWeight: 700 }}>· GPS ✓</span>}
         </div>
+        <div style={{ fontSize: 10, marginBottom: 4, color: pan.WaterSupplyDone ? '#0369a1' : '#94a3b8', fontWeight: 600 }}>
+          {pan.WaterSupplyDone
+            ? `Water: Done (${pan.WaterSuppliedDate ? String(pan.WaterSuppliedDate).slice(0, 10) : '-'})`
+            : 'Water: Not Done'}
+        </div>
+        {isPatthy && pan.ExpectedHarvestDate && (() => {
+          const harvStr = String(pan.ExpectedHarvestDate).slice(0, 10);
+          const daysLeft = Math.ceil((new Date(harvStr) - new Date(new Date().toISOString().slice(0, 10))) / 86400000);
+          const near = daysLeft <= 2;
+          return (
+            <div style={{ fontSize: 10, fontWeight: 700, marginBottom: 4, color: near ? '#b45309' : '#0f766e' }}>
+              Harvest (15d): {harvStr} {near ? (daysLeft <= 0 ? '· HARVEST DUE!' : `· ${daysLeft}d LEFT`) : `(${daysLeft}d)`}
+            </div>
+          );
+        })()}
         {hasDim ? (
           <div style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>
             Target: {pan.PanWidthM}×{pan.PanHeightM}m
@@ -418,6 +439,38 @@ export default function PanDataPage() {
           </div>
         )}
       />
+
+      {(() => {
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const dueHarvestPans = Object.values(plotPansMap)
+          .flat()
+          .filter((p) => {
+            if (p.PanCategory !== 'PATTHY' || !p.WaterSupplyDone || !p.ExpectedHarvestDate) return false;
+            const daysLeft = Math.ceil((new Date(String(p.ExpectedHarvestDate).slice(0, 10)) - new Date(todayStr)) / 86400000);
+            return daysLeft <= 2;
+          });
+        if (dueHarvestPans.length === 0) return null;
+        return (
+          <div className="card" style={{ padding: 14, background: '#fffbeb', border: '1.5px solid #f59e0b' }}>
+            <div style={{ fontWeight: 700, fontSize: 13, color: '#92400e', marginBottom: 6 }}>
+              15-Day Salt Harvest Reminder ({dueHarvestPans.length} Patthy Pan{dueHarvestPans.length > 1 ? 's' : ''} Near / Ready for Harvest)
+            </div>
+            <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+              {dueHarvestPans.map((p) => (
+                <button
+                  key={p.SaltpanId}
+                  type="button"
+                  onClick={() => openPanPopup(p)}
+                  className="btn btn-sm"
+                  style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', fontSize: 11 }}
+                >
+                  {p.Location} · {p.PanNumber} (Harvest: {String(p.ExpectedHarvestDate).slice(0, 10)})
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {isManager && showAreaBox && (
         <form onSubmit={handleStartAreaSetup} className="card" style={{ padding: 16, borderLeft: '4px solid #0d9488' }}>
@@ -720,6 +773,38 @@ export default function PanDataPage() {
                   <input type="file" accept="image/*" required={!supForm.temperaturePhotoUrl} className="form-control" onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'temperaturePhotoUrl')} />
                   {supForm.temperaturePhotoUrl && <span style={{ fontSize: 11, color: '#059669' }}>Uploaded</span>}
                 </div>
+                <div className="form-group">
+                  <label className="form-label">Water Supply Done? *</label>
+                  <select
+                    className="form-control"
+                    value={supForm.waterSupplyDone ? 'YES' : 'NO'}
+                    onChange={(e) => setSupForm({ ...supForm, waterSupplyDone: e.target.value === 'YES' })}
+                  >
+                    <option value="NO">No</option>
+                    <option value="YES">Yes (Water Supplied)</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Water Supplied Date {supForm.waterSupplyDone ? '*' : ''}</label>
+                  <input
+                    type="date"
+                    className="form-control"
+                    required={supForm.waterSupplyDone}
+                    disabled={!supForm.waterSupplyDone}
+                    value={supForm.waterSuppliedDate}
+                    onChange={(e) => setSupForm({ ...supForm, waterSuppliedDate: e.target.value })}
+                  />
+                </div>
+                {selectedPan?.PanCategory === 'PATTHY' && supForm.waterSupplyDone && supForm.waterSuppliedDate && (() => {
+                  const d = new Date(supForm.waterSuppliedDate);
+                  d.setUTCDate(d.getUTCDate() + 15);
+                  const harvStr = d.toISOString().slice(0, 10);
+                  return (
+                    <div className="form-group full" style={{ padding: '8px 12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: 8, fontSize: 12, color: '#92400e' }}>
+                      <strong>15-Day Salt Harvest Reminder Date:</strong> {harvStr} (15 days after {supForm.waterSuppliedDate})
+                    </div>
+                  );
+                })()}
                 <div className="form-group full">
                   <label className="form-label">Remarks</label>
                   <input className="form-control" value={supForm.remarks} onChange={(e) => setSupForm({ ...supForm, remarks: e.target.value })} />

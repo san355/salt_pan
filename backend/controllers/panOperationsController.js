@@ -36,15 +36,18 @@ async function validatePanEntry(transaction, entry, target, stages, dimensions, 
       addResult('Pan Height', `${panMaster.PanHeightM} m`, `${entry.panHeightM} m`, 'OUT OF RANGE', 'HIGH',
         `Height mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.PanHeightM}m, Supervisor entered ${entry.panHeightM}m.`);
     }
-    const supVert = entry.completedVerticalLines ?? entry.totalVerticalLines;
-    if (panMaster.VerticalLines != null && supVert != null && Number(supVert) !== Number(panMaster.VerticalLines)) {
-      addResult('Vertical Line Count', `${panMaster.VerticalLines}`, `${supVert}`, 'OUT OF RANGE', 'HIGH',
-        `Vertical lines mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.VerticalLines}, Supervisor entered ${supVert}.`);
-    }
-    const supHoriz = entry.completedHorizontalLines ?? entry.totalHorizontalLines;
-    if (panMaster.HorizontalLines != null && supHoriz != null && Number(supHoriz) !== Number(panMaster.HorizontalLines)) {
-      addResult('Horizontal Line Count', `${panMaster.HorizontalLines}`, `${supHoriz}`, 'OUT OF RANGE', 'HIGH',
-        `Horizontal lines mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.HorizontalLines}, Supervisor entered ${supHoriz}.`);
+    const isTheppam = panMaster.PanCategory === 'THEPPAM' || entry.panCategory === 'THEPPAM';
+    if (!isTheppam) {
+      const supVert = entry.completedVerticalLines ?? entry.totalVerticalLines;
+      if (panMaster.VerticalLines != null && supVert != null && Number(supVert) !== Number(panMaster.VerticalLines)) {
+        addResult('Vertical Line Count', `${panMaster.VerticalLines}`, `${supVert}`, 'OUT OF RANGE', 'HIGH',
+          `Vertical lines mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.VerticalLines}, Supervisor entered ${supVert}.`);
+      }
+      const supHoriz = entry.completedHorizontalLines ?? entry.totalHorizontalLines;
+      if (panMaster.HorizontalLines != null && supHoriz != null && Number(supHoriz) !== Number(panMaster.HorizontalLines)) {
+        addResult('Horizontal Line Count', `${panMaster.HorizontalLines}`, `${supHoriz}`, 'OUT OF RANGE', 'HIGH',
+          `Horizontal lines mismatch on ${panMaster.PanNumber}: Manager set ${panMaster.HorizontalLines}, Supervisor entered ${supHoriz}.`);
+      }
     }
 
     // 0b. GPS Coordinate Validation (only flag if Supervisor explicitly sent wrong GPS >200m away)
@@ -106,13 +109,15 @@ async function validatePanEntry(transaction, entry, target, stages, dimensions, 
     }
   }
 
-  // 4. Water Level Validation
-  if (entry.waterLevelCm != null && target && (target.WaterLevelMinCm != null || target.WaterLevelMaxCm != null)) {
-    const wMin = target.WaterLevelMinCm ?? 0;
-    const wMax = target.WaterLevelMaxCm ?? 99999;
+  // 4. Water Level Validation (checks PanTargets first, falls back to Saltpans target)
+  const wlMinTarget = target?.WaterLevelMinCm ?? panMaster?.WaterLevelMinCm ?? null;
+  const wlMaxTarget = target?.WaterLevelMaxCm ?? panMaster?.WaterLevelMaxCm ?? null;
+  if (entry.waterLevelCm != null && (wlMinTarget != null || wlMaxTarget != null)) {
+    const wMin = wlMinTarget ?? 0;
+    const wMax = wlMaxTarget ?? 99999;
     if (entry.waterLevelCm < wMin || entry.waterLevelCm > wMax) {
-      addResult('Water Level', `${target.WaterLevelMinCm ?? '-'} - ${target.WaterLevelMaxCm ?? '-'} cm`, `${entry.waterLevelCm} cm`,
-        'OUT OF RANGE', 'WARNING', `Water level ${entry.waterLevelCm} cm is outside target range.`);
+      addResult('Water Level', `${wlMinTarget ?? '-'} - ${wlMaxTarget ?? '-'} cm`, `${entry.waterLevelCm} cm`,
+        'OUT OF RANGE', 'HIGH', `Water level ${entry.waterLevelCm} cm is outside target range (${wlMinTarget ?? '-'} - ${wlMaxTarget ?? '-'} cm).`);
     }
   }
 
@@ -148,7 +153,7 @@ exports.submitPanEntry = async (req, res, next) => {
       // Fetch Pan Master (Manager Width, Height, VerticalLines, HorizontalLines) & effective target sequentially on transaction
       const panMasterRes = await new sql.Request(transaction)
         .input('saltpanId', sql.Int, saltpanId)
-        .query(`SELECT SaltpanId, PanNumber, PanName, Location, PanWidthM, PanHeightM, VerticalLines, HorizontalLines, Latitude, Longitude, GpsAccuracyM FROM dbo.Saltpans WHERE SaltpanId = @saltpanId`);
+        .query(`SELECT SaltpanId, PanNumber, PanName, PanCategory, Location, PanWidthM, PanHeightM, VerticalLines, HorizontalLines, WaterLevelMinCm, WaterLevelMaxCm, Latitude, Longitude, GpsAccuracyM FROM dbo.Saltpans WHERE SaltpanId = @saltpanId`);
       const targetRes = await new sql.Request(transaction)
         .input('saltpanId', sql.Int, saltpanId)
         .input('entryDate', sql.Date, entryDate)
@@ -181,6 +186,15 @@ exports.submitPanEntry = async (req, res, next) => {
         const total = (e.totalVerticalLines || 0) + (e.totalHorizontalLines || 0);
         const done = (e.completedVerticalLines || 0) + (e.completedHorizontalLines || 0);
         if (total > 0) workPct = Number(((done / total) * 100).toFixed(2));
+      }
+
+      const waterSupplyDone = Boolean(e.waterSupplyDone);
+      const waterSuppliedDate = waterSupplyDone && e.waterSuppliedDate ? e.waterSuppliedDate : null;
+      let expectedHarvestDate = null;
+      if ((e.panCategory || target?.PanCategory || 'PATTHY') === 'PATTHY' && waterSupplyDone && waterSuppliedDate) {
+        const d = new Date(waterSuppliedDate);
+        d.setUTCDate(d.getUTCDate() + 15);
+        expectedHarvestDate = d.toISOString().slice(0, 10);
       }
 
       const insertRes = await new sql.Request(transaction)
@@ -230,6 +244,9 @@ exports.submitPanEntry = async (req, res, next) => {
         .input('PanHeightM', sql.Decimal(10, 2), e.panHeightM ?? null)
         .input('DensityPhotoUrl', sql.NVarChar(500), e.densityPhotoUrl || null)
         .input('TemperaturePhotoUrl', sql.NVarChar(500), e.temperaturePhotoUrl || null)
+        .input('WaterSupplyDone', sql.Bit, waterSupplyDone ? 1 : 0)
+        .input('WaterSuppliedDate', sql.Date, waterSuppliedDate)
+        .input('ExpectedHarvestDate', sql.Date, expectedHarvestDate)
         .input('ValidationStatus', sql.NVarChar(30), validation.overallStatus)
         .input('IsPoisonCritical', sql.Bit, validation.isPoisonCritical ? 1 : 0)
         .query(`
@@ -241,7 +258,7 @@ exports.submitPanEntry = async (req, res, next) => {
             TotalVerticalLines, CompletedVerticalLines, TotalHorizontalLines, CompletedHorizontalLines,
             VerticalHarvestHeight, HorizontalHarvestHeight, CompletedPasses, WorkCompletionPct,
             TotalWorkers, ProductionQtyMT, HarvestedSaltMT, WastageMT, RejectedSaltMT,
-            MachineDowntimeMins, BreakdownDetails, Remarks, PhotoUrls, PanWidthM, PanHeightM, DensityPhotoUrl, TemperaturePhotoUrl, ValidationStatus, IsPoisonCritical
+            MachineDowntimeMins, BreakdownDetails, Remarks, PhotoUrls, PanWidthM, PanHeightM, DensityPhotoUrl, TemperaturePhotoUrl, WaterSupplyDone, WaterSuppliedDate, ExpectedHarvestDate, ValidationStatus, IsPoisonCritical
           )
           OUTPUT INSERTED.PanEntryId
           VALUES (
@@ -252,11 +269,44 @@ exports.submitPanEntry = async (req, res, next) => {
             @TotalVerticalLines, @CompletedVerticalLines, @TotalHorizontalLines, @CompletedHorizontalLines,
             @VerticalHarvestHeight, @HorizontalHarvestHeight, @CompletedPasses, @WorkCompletionPct,
             @TotalWorkers, @ProductionQtyMT, @HarvestedSaltMT, @WastageMT, @RejectedSaltMT,
-            @MachineDowntimeMins, @BreakdownDetails, @Remarks, @PhotoUrls, @PanWidthM, @PanHeightM, @DensityPhotoUrl, @TemperaturePhotoUrl, @ValidationStatus, @IsPoisonCritical
+            @MachineDowntimeMins, @BreakdownDetails, @Remarks, @PhotoUrls, @PanWidthM, @PanHeightM, @DensityPhotoUrl, @TemperaturePhotoUrl, @WaterSupplyDone, @WaterSuppliedDate, @ExpectedHarvestDate, @ValidationStatus, @IsPoisonCritical
           );
         `);
 
       const panEntryId = insertRes.recordset[0].PanEntryId;
+
+      // Sync latest Water Supply & 15-day Harvest Reminder Date onto dbo.Saltpans
+      if (!e.isDraft) {
+        await new sql.Request(transaction)
+          .input('SaltpanId', sql.Int, saltpanId)
+          .input('WaterSupplyDone', sql.Bit, waterSupplyDone ? 1 : 0)
+          .input('WaterSuppliedDate', sql.Date, waterSuppliedDate)
+          .input('ExpectedHarvestDate', sql.Date, expectedHarvestDate)
+          .query(`
+            UPDATE dbo.Saltpans
+            SET WaterSupplyDone = @WaterSupplyDone,
+                WaterSuppliedDate = @WaterSuppliedDate,
+                ExpectedHarvestDate = COALESCE(@ExpectedHarvestDate, ExpectedHarvestDate),
+                UpdatedAt = SYSUTCDATETIME()
+            WHERE SaltpanId = @SaltpanId;
+          `);
+
+        // If 15-day Patthy harvest date is near (within 2 days) or due, remind Supervisor immediately
+        if (expectedHarvestDate) {
+          const daysToHarvest = Math.ceil((new Date(expectedHarvestDate) - new Date(new Date().toISOString().slice(0, 10))) / 86400000);
+          if (daysToHarvest <= 2) {
+            const msg = `PATTHY SALT HARVEST REMINDER: ${panMaster?.Location || ''} / ${panMaster?.PanNumber || saltpanId} reached 15 days from water supply (${waterSuppliedDate}). Harvest Date: ${expectedHarvestDate}.`;
+            await new sql.Request(transaction)
+              .input('Title', sql.NVarChar(200), 'Patthy Salt Harvest Reminder (15 Days)')
+              .input('Message', sql.NVarChar(1000), msg)
+              .input('SaltpanId', sql.Int, saltpanId)
+              .query(`
+                INSERT INTO dbo.Notifications (RoleTarget, Title, Message, NotificationType, RelatedModule, RelatedRecordId)
+                VALUES ('SUPERVISOR', @Title, @Message, 'PATTHY_HARVEST_REMINDER', 'Saltpans', @SaltpanId);
+              `);
+          }
+        }
+      }
 
       // Map Salt Production value directly to dbo.SaltProduction when not a draft
       const saltMT = Number(e.productionQtyMT ?? e.harvestedSaltMT ?? 0);
