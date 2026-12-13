@@ -4,6 +4,7 @@ import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import PageHeader from '../components/PageHeader';
+import KpiCard from '../components/KpiCard';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
@@ -15,7 +16,12 @@ export default function WaterManagementPage() {
   const { toast } = useToast();
   const canWrite = user?.role === 'SUPERVISOR';
   const [tab, setTab] = useState('balances');
-  const [balances, setBalances] = useState({ reservoirs: [], saltpans: [] });
+  const [balances, setBalances] = useState({
+    reservoirs: [],
+    saltpans: [],
+    waterSuppliedSummary: { dailyKL: 0, weeklyKL: 0, monthlyKL: 0, yearlyKL: 0 },
+    panSuppliedReport: [],
+  });
   const [transfers, setTransfers] = useState([]);
   const [entries, setEntries] = useState([]);
   const [saltpans, setSaltpans] = useState([]);
@@ -131,11 +137,69 @@ export default function WaterManagementPage() {
         )}
       />
 
+      <div className="mb-4">
+        <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 8, color: 'var(--color-text)' }}>
+          Total Water Supplied Report (Auto-Calculated from Supervisor Daily Reports)
+        </div>
+        <div className="kpi-grid">
+          <KpiCard
+            label="Daily Water Supplied (Today)"
+            value={`${formatNumber(balances.waterSuppliedSummary?.dailyKL, 2)} KL`}
+            icon={Droplets}
+            variant="teal"
+          />
+          <KpiCard
+            label="Weekly Water Supplied (7 Days)"
+            value={`${formatNumber(balances.waterSuppliedSummary?.weeklyKL, 2)} KL`}
+            icon={Droplets}
+            variant="navy"
+          />
+          <KpiCard
+            label="Monthly Water Supplied"
+            value={`${formatNumber(balances.waterSuppliedSummary?.monthlyKL, 2)} KL`}
+            icon={Droplets}
+            variant="teal"
+          />
+          <KpiCard
+            label="Yearly Water Supplied"
+            value={`${formatNumber(balances.waterSuppliedSummary?.yearlyKL, 2)} KL`}
+            icon={Droplets}
+            variant="navy"
+          />
+        </div>
+      </div>
+
       <div className="tab-bar">
         <button type="button" className={`tab-btn ${tab === 'balances' ? 'active' : ''}`} onClick={() => setTab('balances')}>Water Balances</button>
+        <button type="button" className={`tab-btn ${tab === 'supplied' ? 'active' : ''}`} onClick={() => setTab('supplied')}>Water Supplied (D / W / M / Y)</button>
         <button type="button" className={`tab-btn ${tab === 'transfers' ? 'active' : ''}`} onClick={() => setTab('transfers')}>Transfer History</button>
         <button type="button" className={`tab-btn ${tab === 'entries' ? 'active' : ''}`} onClick={() => setTab('entries')}>Intake & Daily Entries</button>
       </div>
+
+      {tab === 'supplied' && (
+        <div className="card">
+          <div className="card-header">
+            <span className="card-title">
+              <Droplets size={16} /> Pan-wise Total Water Supplied — Daily, Weekly, Monthly &amp; Yearly
+            </span>
+          </div>
+          <DataTable
+            keyField="SaltpanId"
+            loading={loading}
+            rows={balances.panSuppliedReport || []}
+            emptyMessage="No supervisor water supply entries recorded yet."
+            columns={[
+              { key: 'Location', label: 'Area' },
+              { key: 'PanNumber', label: 'Pan Code' },
+              { key: 'PanName', label: 'Saltpan Name' },
+              { key: 'DailyKL', label: 'Daily (KL)', align: 'right', render: (r) => formatNumber(r.DailyKL, 2) },
+              { key: 'WeeklyKL', label: 'Weekly (KL)', align: 'right', render: (r) => formatNumber(r.WeeklyKL, 2) },
+              { key: 'MonthlyKL', label: 'Monthly (KL)', align: 'right', render: (r) => formatNumber(r.MonthlyKL, 2) },
+              { key: 'YearlyKL', label: 'Yearly (KL)', align: 'right', render: (r) => <strong>{formatNumber(r.YearlyKL, 2)}</strong> },
+            ]}
+          />
+        </div>
+      )}
 
       {tab === 'balances' && (
         <>

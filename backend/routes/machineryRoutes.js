@@ -19,7 +19,7 @@ router.post('/machines', requireRoles('MANAGER'), validate(machineCreateSchema),
 
 // Supervisor Daily Machine Usage, Issues & Repair Logs (Supervisor creates, MD/Manager/Supervisor view)
 router.get('/machine-status-logs', ctrl.listMachineStatusLogs);
-router.post('/machine-status-logs', requireRoles('SUPERVISOR'), validate(machineStatusLogSchema), ctrl.createMachineStatusLog);
+router.post('/machine-status-logs', requireRoles('SUPERVISOR', 'MANAGER'), validate(machineStatusLogSchema), ctrl.createMachineStatusLog);
 
 router.get('/maintenance-logs', ctrl.listMaintenanceLogs);
 router.post('/maintenance-logs', requireRoles('SUPERVISOR'), validate(maintenanceSchema), ctrl.createMaintenanceLog);

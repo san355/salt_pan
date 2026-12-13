@@ -83,21 +83,30 @@ export default function MdDashboard() {
 
   return (
     <div>
-      {/* ── Top Executive Actions ── */}
-
-        <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'flex-end', marginBottom: 14 }}>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>
-            <Plus size={14} /> Add Area
-          </button>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => setAcresModal(true)}>
-            <Plus size={14} /> Add Acres
-          </button>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/exceptions')}>
-            <AlertTriangle size={14} /> Exceptions
-          </button>
-          <button type="button" className="btn btn-teal btn-sm" onClick={() => navigate('/reports')}>
-            <FileBarChart size={14} /> Reports
-          </button>
+      {/* ── Top Executive Actions & Left-Corner Overview ── */}
+        <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, gap: 12 }}>
+          <div style={{ flex: '1 1 320px', textAlign: 'left' }}>
+            <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--color-text)' }}>
+              SBM Group — Executive Saltpan Operations &amp; Financial Control
+            </div>
+            <div className="text-muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 2 }}>
+              Monitor all production Areas &amp; Acres, Manager-approved Salt &amp; Gypsum output, Load In / Load Out MD unit costs, machinery repair expenses, and pending approvals. Use Add Area or Add Acres to expand operational capacity, or click any card below to open its module.
+            </div>
+          </div>
+          <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>
+              <Plus size={14} /> Add Area
+            </button>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => setAcresModal(true)}>
+              <Plus size={14} /> Add Acres
+            </button>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/exceptions')}>
+              <AlertTriangle size={14} /> Exceptions
+            </button>
+            <button type="button" className="btn btn-teal btn-sm" onClick={() => navigate('/reports')}>
+              <FileBarChart size={14} /> Reports
+            </button>
+          </div>
         </div>
 
       {error && <div className="alert-banner danger">{error}</div>}

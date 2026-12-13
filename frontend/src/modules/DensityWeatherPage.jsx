@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CloudRain, Plus } from 'lucide-react';
-import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -15,7 +14,7 @@ export default function DensityWeatherPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const canWrite = user?.role === 'SUPERVISOR';
-  const [tab, setTab] = useState('density');
+  const [tab, setTab] = useState('all');
   const [readings, setReadings] = useState([]);
   const [weatherLogs, setWeatherLogs] = useState([]);
   const [saltpans, setSaltpans] = useState([]);
@@ -120,19 +119,13 @@ export default function DensityWeatherPage() {
     }
   };
 
-  const chartData = [...readings].reverse().map((r) => ({
-    label: `${formatDate(r.ReadingDate)} ${r.PanNumber}`,
-    DensityBe: Number(r.DensityBe),
-    WaterLevelCm: Number(r.WaterLevelCm),
-  }));
-
   return (
     <div>
       <PageHeader
-        title={canWrite ? 'Density & Weather — Entry' : 'Density & Weather — Review'}
+        title={canWrite ? 'Brine Density, Weather & Rainfall — Entry' : 'Brine Density, Weather & Rainfall — Review'}
         subtitle={canWrite
-          ? 'Record pan-wise density and weather readings for assigned pans.'
-          : 'Read-only density and weather records with flagged readings.'}
+          ? 'Record pan-wise brine density, temperature, weather conditions, and daily rainfall logs.'
+          : 'Consolidated brine density readings, temperature, and weather & rainfall logs across all pans.'}
         actions={canWrite && (
           <>
             <button type="button" className="btn btn-outline" onClick={() => setWeatherModal(true)}>
@@ -146,11 +139,12 @@ export default function DensityWeatherPage() {
       />
 
       <div className="tab-bar">
+        <button type="button" className={`tab-btn ${tab === 'all' ? 'active' : ''}`} onClick={() => setTab('all')}>All (Density + Weather &amp; Rainfall)</button>
         <button type="button" className={`tab-btn ${tab === 'density' ? 'active' : ''}`} onClick={() => setTab('density')}>Brine Density Readings</button>
-        <button type="button" className={`tab-btn ${tab === 'weather' ? 'active' : ''}`} onClick={() => setTab('weather')}>Weather & Rainfall Logs</button>
+        <button type="button" className={`tab-btn ${tab === 'weather' ? 'active' : ''}`} onClick={() => setTab('weather')}>Weather &amp; Rainfall Logs</button>
       </div>
 
-      {tab === 'density' ? (
+      {(tab === 'all' || tab === 'density') && (
         <>
           <div className="filter-bar">
             <div className="form-group">
@@ -175,23 +169,7 @@ export default function DensityWeatherPage() {
           </div>
 
           <div className="card mb-4">
-            <div className="card-header"><span className="card-title">Density (°Bé) & Water Level Trend</span></div>
-            <div className="card-body chart-box">
-              <ResponsiveContainer>
-                <LineChart data={chartData}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="label" />
-                  <YAxis />
-                  <Tooltip />
-                  <Legend />
-                  <Line type="monotone" dataKey="DensityBe" name="Density (°Bé)" stroke="#0d6e6e" strokeWidth={2} />
-                  <Line type="monotone" dataKey="WaterLevelCm" name="Water Level (cm)" stroke="#0f2942" strokeWidth={1.5} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          <div className="card">
+            <div className="card-header"><span className="card-title">Brine Density Readings</span></div>
             <DataTable
               keyField="ReadingId"
               loading={loading}
@@ -210,20 +188,32 @@ export default function DensityWeatherPage() {
             />
           </div>
         </>
-      ) : (
+      )}
+
+      {(tab === 'all' || tab === 'weather') && (
         <div className="card">
+          <div className="card-header">
+            <span className="card-title"><CloudRain size={16} /> Weather &amp; Rainfall Logs</span>
+            {canWrite && (
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setWeatherModal(true)}>
+                <Plus size={14} /> Add Rainfall / Weather Log
+              </button>
+            )}
+          </div>
           <DataTable
             keyField="WeatherLogId"
             loading={loading}
             rows={weatherLogs}
+            emptyMessage="No weather or rainfall logs recorded yet."
             columns={[
               { key: 'LogDate', label: 'Date', render: (r) => formatDate(r.LogDate) },
               { key: 'PanNumber', label: 'Scope', render: (r) => r.PanNumber || 'Plant-Wide' },
-              { key: 'WeatherCondition', label: 'Condition' },
-              { key: 'RainfallMm', label: 'Rainfall (mm)', align: 'right', render: (r) => formatNumber(r.RainfallMm, 2) },
+              { key: 'WeatherCondition', label: 'Weather Condition' },
+              { key: 'RainfallMm', label: 'Rainfall (mm)', align: 'right', render: (r) => <strong>{formatNumber(r.RainfallMm, 2)}</strong> },
               { key: 'TemperatureMaxC', label: 'Max Temp (°C)', align: 'right', render: (r) => r.TemperatureMaxC !== null ? formatNumber(r.TemperatureMaxC, 1) : '-' },
               { key: 'HumidityPct', label: 'Humidity %', align: 'right', render: (r) => r.HumidityPct !== null ? formatNumber(r.HumidityPct, 1) : '-' },
               { key: 'WindSpeedKmh', label: 'Wind (km/h)', align: 'right', render: (r) => r.WindSpeedKmh !== null ? formatNumber(r.WindSpeedKmh, 1) : '-' },
+              { key: 'Remarks', label: 'Remarks', render: (r) => r.Remarks || '-' },
               { key: 'RecordedByName', label: 'Recorded By' },
             ]}
           />

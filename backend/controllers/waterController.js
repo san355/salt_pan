@@ -342,9 +342,65 @@ async function getWaterBalances(req, res, next) {
     );
 
     let pans = panRes.recordset;
-    if (req.user.role === 'SUPERVISOR') {
-      pans = pans.filter((p) => req.user.assignedSaltpanIds.includes(p.SaltpanId));
+    const isSup = req.user.role === 'SUPERVISOR';
+    const supPanIds = (req.user.assignedSaltpanIds || []).map((id) => Number(id)).filter((n) => !Number.isNaN(n));
+    if (isSup) {
+      pans = pans.filter((p) => supPanIds.includes(p.SaltpanId));
     }
+
+    const supClauseWater = isSup
+      ? (supPanIds.length > 0 ? `SaltpanId IN (${supPanIds.join(',')})` : '1=0')
+      : '1=1';
+    const supClauseTransfer = isSup
+      ? (supPanIds.length > 0 ? `DestinationSaltpanId IN (${supPanIds.join(',')})` : '1=0')
+      : '1=1';
+
+    const suppliedAggRes = await executeQuery(
+      `SELECT
+         ISNULL((SELECT SUM(IntakeKL) FROM dbo.DailyWaterEntries WHERE Status <> 'REJECTED' AND ${supClauseWater} AND EntryDate = @Today), 0)
+         + ISNULL((SELECT SUM(TransferQuantityKL) FROM dbo.WaterTransfers WHERE Status <> 'REJECTED' AND SourceType = 'RESERVOIR' AND ${supClauseTransfer} AND CAST(TransferDateTime AS DATE) = @Today), 0) AS DailyKL,
+         ISNULL((SELECT SUM(IntakeKL) FROM dbo.DailyWaterEntries WHERE Status <> 'REJECTED' AND ${supClauseWater} AND EntryDate BETWEEN DATEADD(DAY, -6, @Today) AND @Today), 0)
+         + ISNULL((SELECT SUM(TransferQuantityKL) FROM dbo.WaterTransfers WHERE Status <> 'REJECTED' AND SourceType = 'RESERVOIR' AND ${supClauseTransfer} AND CAST(TransferDateTime AS DATE) BETWEEN DATEADD(DAY, -6, @Today) AND @Today), 0) AS WeeklyKL,
+         ISNULL((SELECT SUM(IntakeKL) FROM dbo.DailyWaterEntries WHERE Status <> 'REJECTED' AND ${supClauseWater} AND YEAR(EntryDate) = YEAR(@Today) AND MONTH(EntryDate) = MONTH(@Today)), 0)
+         + ISNULL((SELECT SUM(TransferQuantityKL) FROM dbo.WaterTransfers WHERE Status <> 'REJECTED' AND SourceType = 'RESERVOIR' AND ${supClauseTransfer} AND YEAR(TransferDateTime) = YEAR(@Today) AND MONTH(TransferDateTime) = MONTH(@Today)), 0) AS MonthlyKL,
+         ISNULL((SELECT SUM(IntakeKL) FROM dbo.DailyWaterEntries WHERE Status <> 'REJECTED' AND ${supClauseWater} AND YEAR(EntryDate) = YEAR(@Today)), 0)
+         + ISNULL((SELECT SUM(TransferQuantityKL) FROM dbo.WaterTransfers WHERE Status <> 'REJECTED' AND SourceType = 'RESERVOIR' AND ${supClauseTransfer} AND YEAR(TransferDateTime) = YEAR(@Today)), 0) AS YearlyKL`,
+      [{ name: 'Today', type: sql.Date, value: today }]
+    );
+
+    const panSuppliedRes = await executeQuery(
+      `SELECT s.SaltpanId, s.Location, s.PanNumber, s.PanName,
+              ISNULL(dwe.DailyKL, 0) + ISNULL(wt.DailyKL, 0) AS DailyKL,
+              ISNULL(dwe.WeeklyKL, 0) + ISNULL(wt.WeeklyKL, 0) AS WeeklyKL,
+              ISNULL(dwe.MonthlyKL, 0) + ISNULL(wt.MonthlyKL, 0) AS MonthlyKL,
+              ISNULL(dwe.YearlyKL, 0) + ISNULL(wt.YearlyKL, 0) AS YearlyKL
+       FROM dbo.Saltpans s
+       OUTER APPLY (
+         SELECT
+           SUM(CASE WHEN EntryDate = @Today THEN IntakeKL ELSE 0 END) AS DailyKL,
+           SUM(CASE WHEN EntryDate BETWEEN DATEADD(DAY, -6, @Today) AND @Today THEN IntakeKL ELSE 0 END) AS WeeklyKL,
+           SUM(CASE WHEN YEAR(EntryDate) = YEAR(@Today) AND MONTH(EntryDate) = MONTH(@Today) THEN IntakeKL ELSE 0 END) AS MonthlyKL,
+           SUM(CASE WHEN YEAR(EntryDate) = YEAR(@Today) THEN IntakeKL ELSE 0 END) AS YearlyKL
+         FROM dbo.DailyWaterEntries
+         WHERE SaltpanId = s.SaltpanId AND Status <> 'REJECTED'
+       ) dwe
+       OUTER APPLY (
+         SELECT
+           SUM(CASE WHEN CAST(TransferDateTime AS DATE) = @Today THEN TransferQuantityKL ELSE 0 END) AS DailyKL,
+           SUM(CASE WHEN CAST(TransferDateTime AS DATE) BETWEEN DATEADD(DAY, -6, @Today) AND @Today THEN TransferQuantityKL ELSE 0 END) AS WeeklyKL,
+           SUM(CASE WHEN YEAR(TransferDateTime) = YEAR(@Today) AND MONTH(TransferDateTime) = MONTH(@Today) THEN TransferQuantityKL ELSE 0 END) AS MonthlyKL,
+           SUM(CASE WHEN YEAR(TransferDateTime) = YEAR(@Today) THEN TransferQuantityKL ELSE 0 END) AS YearlyKL
+         FROM dbo.WaterTransfers
+         WHERE DestinationSaltpanId = s.SaltpanId AND SourceType = 'RESERVOIR' AND Status <> 'REJECTED'
+       ) wt
+       WHERE s.IsActive = 1
+         AND ${isSup ? (supPanIds.length > 0 ? `s.SaltpanId IN (${supPanIds.join(',')})` : '1=0') : '1=1'}
+         AND (ISNULL(dwe.YearlyKL, 0) + ISNULL(wt.YearlyKL, 0) > 0)
+       ORDER BY YearlyKL DESC, s.Location, s.PanNumber`,
+      [{ name: 'Today', type: sql.Date, value: today }]
+    );
+
+    const wSum = suppliedAggRes.recordset[0] || { DailyKL: 0, WeeklyKL: 0, MonthlyKL: 0, YearlyKL: 0 };
 
     res.json({
       success: true,
@@ -353,6 +409,13 @@ async function getWaterBalances(req, res, next) {
         endDate,
         reservoirs: resRes.recordset,
         saltpans: pans,
+        waterSuppliedSummary: {
+          dailyKL: Number(wSum.DailyKL || 0),
+          weeklyKL: Number(wSum.WeeklyKL || 0),
+          monthlyKL: Number(wSum.MonthlyKL || 0),
+          yearlyKL: Number(wSum.YearlyKL || 0),
+        },
+        panSuppliedReport: panSuppliedRes.recordset,
       },
     });
   } catch (err) {

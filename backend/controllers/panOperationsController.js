@@ -210,10 +210,12 @@ exports.submitPanEntry = async (req, res, next) => {
           .input('CompletedVerticalLines', sql.Int, e.completedVerticalLines ?? null)
           .input('CompletedHorizontalLines', sql.Int, e.completedHorizontalLines ?? null)
           .input('WaterLevelCm', sql.Decimal(10, 2), e.waterLevelCm ?? null)
+          .input('WaterInflowKL', sql.Decimal(12, 2), e.waterInflowKL ?? null)
           .input('CurrentDegree', sql.Decimal(5, 2), e.currentDegree ?? null)
           .input('BrineDensity', sql.Decimal(5, 2), e.brineDensity ?? null)
           .input('TemperatureC', sql.Decimal(5, 2), e.temperatureC ?? null)
           .input('HarvestedSaltMT', sql.Decimal(12, 3), e.harvestedSaltMT ?? null)
+          .input('GypsumCollectedMT', sql.Decimal(12, 3), e.gypsumMT ?? null)
           .input('DensityPhotoUrl', sql.NVarChar(500), e.densityPhotoUrl || null)
           .input('TemperaturePhotoUrl', sql.NVarChar(500), e.temperaturePhotoUrl || null)
           .input('DensityPhotoLat', sql.Decimal(10, 7), e.densityPhotoLat ?? null)
@@ -229,8 +231,8 @@ exports.submitPanEntry = async (req, res, next) => {
             UPDATE dbo.PanDailyEntries
             SET PanWidthM = @PanWidthM, PanHeightM = @PanHeightM,
                 CompletedVerticalLines = @CompletedVerticalLines, CompletedHorizontalLines = @CompletedHorizontalLines,
-                WaterLevelCm = @WaterLevelCm, CurrentDegree = @CurrentDegree, BrineDensity = @BrineDensity,
-                TemperatureC = @TemperatureC, HarvestedSaltMT = @HarvestedSaltMT,
+                WaterLevelCm = @WaterLevelCm, WaterInflowKL = @WaterInflowKL, CurrentDegree = @CurrentDegree, BrineDensity = @BrineDensity,
+                TemperatureC = @TemperatureC, HarvestedSaltMT = @HarvestedSaltMT, GypsumCollectedMT = @GypsumCollectedMT,
                 DensityPhotoUrl = COALESCE(@DensityPhotoUrl, DensityPhotoUrl),
                 TemperaturePhotoUrl = COALESCE(@TemperaturePhotoUrl, TemperaturePhotoUrl),
                 DensityPhotoLat = COALESCE(@DensityPhotoLat, DensityPhotoLat),
@@ -283,6 +285,7 @@ exports.submitPanEntry = async (req, res, next) => {
         .input('TotalWorkers', sql.Int, e.totalWorkers ?? null)
         .input('ProductionQtyMT', sql.Decimal(12, 3), e.productionQtyMT ?? null)
         .input('HarvestedSaltMT', sql.Decimal(12, 3), e.harvestedSaltMT ?? null)
+        .input('GypsumCollectedMT', sql.Decimal(12, 3), e.gypsumMT ?? null)
         .input('WastageMT', sql.Decimal(12, 3), e.wastageMT ?? null)
         .input('RejectedSaltMT', sql.Decimal(12, 3), e.rejectedSaltMT ?? null)
         .input('MachineDowntimeMins', sql.Int, e.machineDowntimeMins ?? null)
@@ -310,7 +313,7 @@ exports.submitPanEntry = async (req, res, next) => {
             SaltCrystalFormation, GrainSize, SaltBedHeight, SaltQuality, HarvestingStatus, RakingStatus,
             TotalVerticalLines, CompletedVerticalLines, TotalHorizontalLines, CompletedHorizontalLines,
             VerticalHarvestHeight, HorizontalHarvestHeight, CompletedPasses, WorkCompletionPct,
-            TotalWorkers, ProductionQtyMT, HarvestedSaltMT, WastageMT, RejectedSaltMT,
+            TotalWorkers, ProductionQtyMT, HarvestedSaltMT, GypsumCollectedMT, WastageMT, RejectedSaltMT,
             MachineDowntimeMins, BreakdownDetails, Remarks, PhotoUrls, PanWidthM, PanHeightM, DensityPhotoUrl, TemperaturePhotoUrl, DensityPhotoLat, DensityPhotoLng, TemperaturePhotoLat, TemperaturePhotoLng, WaterSupplyDone, WaterSuppliedDate, ExpectedHarvestDate, ValidationStatus, IsPoisonCritical
           )
           OUTPUT INSERTED.PanEntryId
@@ -321,7 +324,7 @@ exports.submitPanEntry = async (req, res, next) => {
             @SaltCrystalFormation, @GrainSize, @SaltBedHeight, @SaltQuality, @HarvestingStatus, @RakingStatus,
             @TotalVerticalLines, @CompletedVerticalLines, @TotalHorizontalLines, @CompletedHorizontalLines,
             @VerticalHarvestHeight, @HorizontalHarvestHeight, @CompletedPasses, @WorkCompletionPct,
-            @TotalWorkers, @ProductionQtyMT, @HarvestedSaltMT, @WastageMT, @RejectedSaltMT,
+            @TotalWorkers, @ProductionQtyMT, @HarvestedSaltMT, @GypsumCollectedMT, @WastageMT, @RejectedSaltMT,
             @MachineDowntimeMins, @BreakdownDetails, @Remarks, @PhotoUrls, @PanWidthM, @PanHeightM, @DensityPhotoUrl, @TemperaturePhotoUrl, @DensityPhotoLat, @DensityPhotoLng, @TemperaturePhotoLat, @TemperaturePhotoLng, @WaterSupplyDone, @WaterSuppliedDate, @ExpectedHarvestDate, @ValidationStatus, @IsPoisonCritical
           );
         `);
@@ -361,72 +364,287 @@ exports.submitPanEntry = async (req, res, next) => {
         }
       }
 
-      // Map Salt Production value directly to dbo.SaltProduction when not a draft
+      // Map Salt Production, Gypsum, Water Level/Supplied & Brine Density directly to their respective ERP modules
       const saltMT = Number(e.productionQtyMT ?? e.harvestedSaltMT ?? 0);
       const harvestedMT = Number(e.harvestedSaltMT ?? e.productionQtyMT ?? 0);
+      const gypsumMT = Number(e.gypsumMT ?? 0);
+      const waterInflowKL = Number(e.waterInflowKL ?? 0);
       const autoApprovePan = req.user.role === 'MANAGER' || req.user.role === 'MD';
+      const mappedMarker = `Mapped from Pan Data (#${panEntryId})`;
+      const mappedRemarks = e.remarks ? `${mappedMarker}: ${e.remarks}` : mappedMarker;
       if (autoApprovePan && !e.isDraft) {
         await new sql.Request(transaction)
           .input('PanEntryId', sql.Int, panEntryId)
           .input('UserId', sql.Int, req.user.userId)
           .query(`UPDATE dbo.PanDailyEntries SET ApprovalStatus = 'APPROVED', ApprovedBy = @UserId, ApprovedAt = SYSUTCDATETIME() WHERE PanEntryId = @PanEntryId`);
       }
+
       if (!e.isDraft && (saltMT > 0 || harvestedMT > 0)) {
         const saltProdRes = await new sql.Request(transaction)
           .query(`SELECT TOP 1 ProductId FROM dbo.Products WHERE Category = 'SALT' AND IsActive = 1 ORDER BY ProductId`);
         const saltProductId = saltProdRes.recordset[0]?.ProductId;
         if (saltProductId) {
           const spStatus = autoApprovePan ? 'APPROVED' : 'SUBMITTED';
-          const spIns = await new sql.Request(transaction)
-            .input('ProductionDate', sql.Date, entryDate)
-            .input('SaltpanId', sql.Int, saltpanId)
-            .input('ProductId', sql.Int, saltProductId)
-            .input('ProdQty', sql.Decimal(14, 3), saltMT > 0 ? saltMT : harvestedMT)
-            .input('HarvQty', sql.Decimal(14, 3), harvestedMT)
-            .input('RecordedBy', sql.Int, req.user.userId)
-            .input('Status', sql.NVarChar(30), spStatus)
-            .input('Remarks', sql.NVarChar(500), e.remarks ? `Mapped from Pan Data (#${panEntryId}): ${e.remarks}` : `Mapped from Pan Data (#${panEntryId})`)
+          const existingSp = await new sql.Request(transaction)
+            .input('Marker', sql.NVarChar(100), `${mappedMarker}%`)
+            .query(`SELECT TOP 1 * FROM dbo.SaltProduction WHERE Remarks LIKE @Marker`);
+          let spRow = existingSp.recordset[0] || null;
+          if (spRow) {
+            const spUpd = await new sql.Request(transaction)
+              .input('Id', sql.Int, spRow.SaltProductionId)
+              .input('ProductionDate', sql.Date, entryDate)
+              .input('ProdQty', sql.Decimal(14, 3), saltMT > 0 ? saltMT : harvestedMT)
+              .input('HarvQty', sql.Decimal(14, 3), harvestedMT)
+              .input('Remarks', sql.NVarChar(500), mappedRemarks)
+              .query(`
+                UPDATE dbo.SaltProduction
+                SET ProductionDate = @ProductionDate, ProductionQuantityMT = @ProdQty, HarvestedQuantityMT = @HarvQty, Remarks = @Remarks, UpdatedAt = SYSUTCDATETIME()
+                OUTPUT INSERTED.*
+                WHERE SaltProductionId = @Id
+              `);
+            spRow = spUpd.recordset[0];
+          } else {
+            const spIns = await new sql.Request(transaction)
+              .input('ProductionDate', sql.Date, entryDate)
+              .input('SaltpanId', sql.Int, saltpanId)
+              .input('ProductId', sql.Int, saltProductId)
+              .input('ProdQty', sql.Decimal(14, 3), saltMT > 0 ? saltMT : harvestedMT)
+              .input('HarvQty', sql.Decimal(14, 3), harvestedMT)
+              .input('RecordedBy', sql.Int, req.user.userId)
+              .input('Status', sql.NVarChar(30), spStatus)
+              .input('Remarks', sql.NVarChar(500), mappedRemarks)
+              .query(`
+                INSERT INTO dbo.SaltProduction (
+                  ProductionDate, SaltpanId, ProductId, ProductionQuantityMT, HarvestedQuantityMT,
+                  QualityGrade, RecordedBy, Remarks, Status
+                )
+                OUTPUT INSERTED.*
+                VALUES (
+                  @ProductionDate, @SaltpanId, @ProductId, @ProdQty, @HarvQty,
+                  'GRADE_A', @RecordedBy, @Remarks, @Status
+                );
+              `);
+            spRow = spIns.recordset[0];
+            if (spRow && autoApprovePan && Number(spRow.ProductionQuantityMT) > 0) {
+              await applyStockMovement({
+                transaction,
+                productId: saltProductId,
+                saltpanId,
+                transactionType: 'PRODUCTION_RECEIPT',
+                quantityMT: spRow.ProductionQuantityMT,
+                referenceType: 'SaltProduction',
+                referenceId: spRow.SaltProductionId,
+                reason: `Approved pan data salt production (#${panEntryId})`,
+                idempotencyKey: `APPROVE_SALT_${spRow.SaltProductionId}`,
+                userId: req.user.userId,
+                approvedBy: req.user.userId,
+              });
+            } else if (spRow && !autoApprovePan) {
+              const appIns = await new sql.Request(transaction)
+                .input('RecordId', sql.Int, spRow.SaltProductionId)
+                .input('SaltpanId', sql.Int, saltpanId)
+                .input('SubmittedBy', sql.Int, req.user.userId)
+                .query(`
+                  INSERT INTO dbo.Approvals (ModuleName, RecordId, SaltpanId, SubmittedBy, CurrentStatus)
+                  OUTPUT INSERTED.ApprovalId
+                  VALUES ('SaltProduction', @RecordId, @SaltpanId, @SubmittedBy, 'SUBMITTED')
+                `);
+              await new sql.Request(transaction)
+                .input('ApprovalId', sql.Int, appIns.recordset[0].ApprovalId)
+                .input('ActionBy', sql.Int, req.user.userId)
+                .query(`INSERT INTO dbo.ApprovalHistory (ApprovalId, Action, FromStatus, ToStatus, ActionBy, Comments) VALUES (@ApprovalId, 'SUBMITTED', 'DRAFT', 'SUBMITTED', @ActionBy, 'Salt production from Pan Data')`);
+            }
+          }
+        }
+      }
+
+      // 2. Map Gypsum to dbo.GypsumEntries
+      if (!e.isDraft && gypsumMT > 0) {
+        const gypStatus = autoApprovePan ? 'APPROVED' : 'SUBMITTED';
+        const existingGyp = await new sql.Request(transaction)
+          .input('Marker', sql.NVarChar(100), `${mappedMarker}%`)
+          .query(`SELECT TOP 1 * FROM dbo.GypsumEntries WHERE Remarks LIKE @Marker`);
+        if (existingGyp.recordset[0]) {
+          await new sql.Request(transaction)
+            .input('Id', sql.Int, existingGyp.recordset[0].GypsumEntryId)
+            .input('EntryDate', sql.Date, entryDate)
+            .input('Qty', sql.Decimal(14, 3), gypsumMT)
+            .input('Remarks', sql.NVarChar(500), mappedRemarks)
             .query(`
-              INSERT INTO dbo.SaltProduction (
-                ProductionDate, SaltpanId, ProductId, ProductionQuantityMT, HarvestedQuantityMT,
+              UPDATE dbo.GypsumEntries
+              SET EntryDate = @EntryDate, CollectedQuantityMT = @Qty, Remarks = @Remarks, UpdatedAt = SYSUTCDATETIME()
+              WHERE GypsumEntryId = @Id
+            `);
+        } else {
+          const gypIns = await new sql.Request(transaction)
+            .input('EntryDate', sql.Date, entryDate)
+            .input('SaltpanId', sql.Int, saltpanId)
+            .input('CollectionArea', sql.NVarChar(120), panMaster?.Location || null)
+            .input('CollectedQuantityMT', sql.Decimal(14, 3), gypsumMT)
+            .input('RecordedBy', sql.Int, req.user.userId)
+            .input('Status', sql.NVarChar(30), gypStatus)
+            .input('Remarks', sql.NVarChar(500), mappedRemarks)
+            .query(`
+              INSERT INTO dbo.GypsumEntries (
+                EntryDate, SaltpanId, CollectionArea, FormationQuantityMT, CollectedQuantityMT,
                 QualityGrade, RecordedBy, Remarks, Status
               )
               OUTPUT INSERTED.*
               VALUES (
-                @ProductionDate, @SaltpanId, @ProductId, @ProdQty, @HarvQty,
-                'GRADE_A', @RecordedBy, @Remarks, @Status
+                @EntryDate, @SaltpanId, @CollectionArea, 0, @CollectedQuantityMT,
+                'Commercial-85%', @RecordedBy, @Remarks, @Status
               );
             `);
-          const spRow = spIns.recordset[0];
-          if (spRow && autoApprovePan && Number(spRow.ProductionQuantityMT) > 0) {
-            await applyStockMovement({
-              transaction,
-              productId: saltProductId,
-              saltpanId,
-              transactionType: 'PRODUCTION_RECEIPT',
-              quantityMT: spRow.ProductionQuantityMT,
-              referenceType: 'SaltProduction',
-              referenceId: spRow.SaltProductionId,
-              reason: `Approved pan data salt production (#${panEntryId})`,
-              idempotencyKey: `APPROVE_SALT_${spRow.SaltProductionId}`,
-              userId: req.user.userId,
-              approvedBy: req.user.userId,
-            });
-          } else if (spRow && !autoApprovePan) {
-            const appIns = await new sql.Request(transaction)
-              .input('RecordId', sql.Int, spRow.SaltProductionId)
+          const gypRow = gypIns.recordset[0];
+          if (gypRow && autoApprovePan) {
+            const gypProdRes = await new sql.Request(transaction)
+              .query(`SELECT TOP 1 ProductId FROM dbo.Products WHERE Category = 'GYPSUM' AND IsActive = 1 ORDER BY ProductId`);
+            if (gypProdRes.recordset[0]) {
+              await applyStockMovement({
+                transaction,
+                productId: gypProdRes.recordset[0].ProductId,
+                saltpanId,
+                transactionType: 'GYPSUM_COLLECTION',
+                quantityMT: gypRow.CollectedQuantityMT,
+                referenceType: 'GypsumEntries',
+                referenceId: gypRow.GypsumEntryId,
+                reason: `Approved pan data gypsum collection (#${panEntryId})`,
+                idempotencyKey: `APPROVE_GYP_${gypRow.GypsumEntryId}`,
+                userId: req.user.userId,
+                approvedBy: req.user.userId,
+              });
+            }
+          } else if (gypRow && !autoApprovePan) {
+            const gAppIns = await new sql.Request(transaction)
+              .input('RecordId', sql.Int, gypRow.GypsumEntryId)
               .input('SaltpanId', sql.Int, saltpanId)
               .input('SubmittedBy', sql.Int, req.user.userId)
               .query(`
                 INSERT INTO dbo.Approvals (ModuleName, RecordId, SaltpanId, SubmittedBy, CurrentStatus)
                 OUTPUT INSERTED.ApprovalId
-                VALUES ('SaltProduction', @RecordId, @SaltpanId, @SubmittedBy, 'SUBMITTED')
+                VALUES ('GypsumEntries', @RecordId, @SaltpanId, @SubmittedBy, 'SUBMITTED')
               `);
             await new sql.Request(transaction)
-              .input('ApprovalId', sql.Int, appIns.recordset[0].ApprovalId)
+              .input('ApprovalId', sql.Int, gAppIns.recordset[0].ApprovalId)
               .input('ActionBy', sql.Int, req.user.userId)
-              .query(`INSERT INTO dbo.ApprovalHistory (ApprovalId, Action, FromStatus, ToStatus, ActionBy, Comments) VALUES (@ApprovalId, 'SUBMITTED', 'DRAFT', 'SUBMITTED', @ActionBy, 'Salt production from Pan Data')`);
+              .query(`INSERT INTO dbo.ApprovalHistory (ApprovalId, Action, FromStatus, ToStatus, ActionBy, Comments) VALUES (@ApprovalId, 'SUBMITTED', 'DRAFT', 'SUBMITTED', @ActionBy, 'Gypsum collection from Pan Data')`);
           }
+        }
+      }
+
+      // 3. Map Water Level & Water Supplied to dbo.DailyWaterEntries & dbo.Saltpans
+      if (!e.isDraft && (e.waterLevelCm != null || waterInflowKL > 0 || waterSupplyDone)) {
+        const wStatus = autoApprovePan ? 'APPROVED' : 'SUBMITTED';
+        const wlCm = Number(e.waterLevelCm ?? 0);
+        const panVolRes = await new sql.Request(transaction)
+          .input('SaltpanId', sql.Int, saltpanId)
+          .query(`SELECT ISNULL(CurrentWaterVolKL, 0) AS CurrentWaterVolKL FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`);
+        const curVol = Number(panVolRes.recordset[0]?.CurrentWaterVolKL || 0);
+        const existingWater = await new sql.Request(transaction)
+          .input('Marker', sql.NVarChar(100), `${mappedMarker}%`)
+          .query(`SELECT TOP 1 * FROM dbo.DailyWaterEntries WHERE Remarks LIKE @Marker`);
+        if (existingWater.recordset[0]) {
+          const ew = existingWater.recordset[0];
+          const newClosing = Number(ew.OpeningBalanceKL || 0) + waterInflowKL - Number(ew.OutflowKL || 0) - Number(ew.LossKL || 0);
+          await new sql.Request(transaction)
+            .input('Id', sql.Int, ew.WaterEntryId)
+            .input('EntryDate', sql.Date, entryDate)
+            .input('IntakeKL', sql.Decimal(14, 2), waterInflowKL)
+            .input('ClosingKL', sql.Decimal(14, 2), newClosing)
+            .input('WaterLevelCm', sql.Decimal(10, 2), wlCm)
+            .input('Remarks', sql.NVarChar(400), mappedRemarks)
+            .query(`
+              UPDATE dbo.DailyWaterEntries
+              SET EntryDate = @EntryDate, IntakeKL = @IntakeKL, ClosingBalanceKL = @ClosingKL,
+                  WaterLevelCm = @WaterLevelCm, Remarks = @Remarks, UpdatedAt = SYSUTCDATETIME()
+              WHERE WaterEntryId = @Id
+            `);
+          await new sql.Request(transaction)
+            .input('SaltpanId', sql.Int, saltpanId)
+            .input('Vol', sql.Decimal(14, 2), newClosing)
+            .input('Level', sql.Decimal(10, 2), wlCm)
+            .query(`UPDATE dbo.Saltpans SET CurrentWaterVolKL = @Vol, CurrentWaterLevelCm = @Level, UpdatedAt = SYSUTCDATETIME() WHERE SaltpanId = @SaltpanId`);
+        } else {
+          const closingVol = curVol + waterInflowKL;
+          await new sql.Request(transaction)
+            .input('EntryDate', sql.Date, entryDate)
+            .input('SaltpanId', sql.Int, saltpanId)
+            .input('OpeningKL', sql.Decimal(14, 2), curVol)
+            .input('IntakeKL', sql.Decimal(14, 2), waterInflowKL)
+            .input('ClosingKL', sql.Decimal(14, 2), closingVol)
+            .input('WaterLevelCm', sql.Decimal(10, 2), wlCm)
+            .input('RecordedBy', sql.Int, req.user.userId)
+            .input('Status', sql.NVarChar(30), wStatus)
+            .input('Remarks', sql.NVarChar(400), mappedRemarks)
+            .query(`
+              INSERT INTO dbo.DailyWaterEntries (
+                EntryDate, ReservoirId, SaltpanId, OpeningBalanceKL, IntakeKL, OutflowKL, LossKL,
+                ClosingBalanceKL, WaterLevelCm, RecordedBy, Remarks, Status
+              )
+              VALUES (
+                @EntryDate, NULL, @SaltpanId, @OpeningKL, @IntakeKL, 0, 0,
+                @ClosingKL, @WaterLevelCm, @RecordedBy, @Remarks, @Status
+              )
+            `);
+          await new sql.Request(transaction)
+            .input('SaltpanId', sql.Int, saltpanId)
+            .input('Vol', sql.Decimal(14, 2), closingVol)
+            .input('Level', sql.Decimal(10, 2), wlCm)
+            .query(`UPDATE dbo.Saltpans SET CurrentWaterVolKL = @Vol, CurrentWaterLevelCm = @Level, UpdatedAt = SYSUTCDATETIME() WHERE SaltpanId = @SaltpanId`);
+        }
+      }
+
+      // 4. Map Brine Density & Temperature to dbo.PanReadings
+      const densityVal = e.currentDegree ?? e.brineDensity ?? null;
+      if (!e.isDraft && (densityVal != null || e.temperatureC != null)) {
+        const dStatus = autoApprovePan ? 'APPROVED' : 'SUBMITTED';
+        const isAbn = validation.isPoisonCritical || ['CRITICAL', 'OUT OF RANGE'].includes(validation.overallStatus) ? 1 : 0;
+        const wlCm = Number(e.waterLevelCm ?? 0);
+        const existingPr = await new sql.Request(transaction)
+          .input('Marker', sql.NVarChar(100), `${mappedMarker}%`)
+          .query(`SELECT TOP 1 ReadingId FROM dbo.PanReadings WHERE Remarks LIKE @Marker`);
+        if (existingPr.recordset[0]) {
+          await new sql.Request(transaction)
+            .input('Id', sql.Int, existingPr.recordset[0].ReadingId)
+            .input('ReadingDate', sql.Date, entryDate)
+            .input('DensityBe', sql.Decimal(6, 2), Number(densityVal ?? 0))
+            .input('WaterLevelCm', sql.Decimal(10, 2), wlCm)
+            .input('TemperatureC', sql.Decimal(5, 2), e.temperatureC ?? null)
+            .input('IsAbnormal', sql.Bit, isAbn)
+            .input('Remarks', sql.NVarChar(400), mappedRemarks)
+            .query(`
+              UPDATE dbo.PanReadings
+              SET ReadingDate = @ReadingDate, DensityBe = @DensityBe, WaterLevelCm = @WaterLevelCm,
+                  TemperatureC = @TemperatureC, IsAbnormal = @IsAbnormal, Remarks = @Remarks, UpdatedAt = SYSUTCDATETIME()
+              WHERE ReadingId = @Id
+            `);
+        } else {
+          await new sql.Request(transaction)
+            .input('ReadingDate', sql.Date, entryDate)
+            .input('SaltpanId', sql.Int, saltpanId)
+            .input('DensityBe', sql.Decimal(6, 2), Number(densityVal ?? 0))
+            .input('WaterLevelCm', sql.Decimal(10, 2), wlCm)
+            .input('TemperatureC', sql.Decimal(5, 2), e.temperatureC ?? null)
+            .input('IsAbnormal', sql.Bit, isAbn)
+            .input('RecordedBy', sql.Int, req.user.userId)
+            .input('Status', sql.NVarChar(30), dStatus)
+            .input('Remarks', sql.NVarChar(400), mappedRemarks)
+            .query(`
+              INSERT INTO dbo.PanReadings (
+                ReadingDate, SaltpanId, ReadingTime, SessionType, DensityBe,
+                WaterLevelCm, TemperatureC, WeatherCondition, IsAbnormal, RecordedBy, Remarks, Status
+              )
+              VALUES (
+                @ReadingDate, @SaltpanId, CAST(SYSUTCDATETIME() AS TIME), 'MORNING', @DensityBe,
+                @WaterLevelCm, @TemperatureC, 'Sunny', @IsAbnormal, @RecordedBy, @Remarks, @Status
+              )
+            `);
+        }
+        if (densityVal != null) {
+          await new sql.Request(transaction)
+            .input('SaltpanId', sql.Int, saltpanId)
+            .input('Density', sql.Decimal(6, 2), Number(densityVal))
+            .query(`UPDATE dbo.Saltpans SET CurrentBrineDensityBe = @Density, UpdatedAt = SYSUTCDATETIME() WHERE SaltpanId = @SaltpanId`);
         }
       }
 
@@ -602,6 +820,52 @@ exports.reviewPanEntry = async (req, res, next) => {
           });
         }
       }
+      const linkedGyp = await new sql.Request(transaction)
+        .input('Marker', sql.NVarChar(100), `Mapped from Pan Data (#${panEntryId})%`)
+        .query(`SELECT * FROM dbo.GypsumEntries WHERE Remarks LIKE @Marker`);
+      for (const gyp of linkedGyp.recordset) {
+        await new sql.Request(transaction)
+          .input('GypId', sql.Int, gyp.GypsumEntryId)
+          .input('Status', sql.NVarChar(30), action)
+          .query(`UPDATE dbo.GypsumEntries SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE GypsumEntryId = @GypId`);
+        await new sql.Request(transaction)
+          .input('RecordId', sql.Int, gyp.GypsumEntryId)
+          .input('Status', sql.NVarChar(30), action)
+          .input('UserId', sql.Int, req.user.userId)
+          .query(`
+            UPDATE dbo.Approvals
+            SET CurrentStatus = @Status, ActionBy = @UserId, ActionAt = SYSUTCDATETIME(), UpdatedAt = SYSUTCDATETIME()
+            WHERE ModuleName = 'GypsumEntries' AND RecordId = @RecordId AND CurrentStatus IN ('SUBMITTED', 'UNDER_REVIEW')
+          `);
+        if (action === 'APPROVED' && Number(gyp.CollectedQuantityMT) > 0) {
+          const gypProdRes = await new sql.Request(transaction)
+            .query(`SELECT TOP 1 ProductId FROM dbo.Products WHERE Category = 'GYPSUM' AND IsActive = 1 ORDER BY ProductId`);
+          if (gypProdRes.recordset[0]) {
+            await applyStockMovement({
+              transaction,
+              productId: gypProdRes.recordset[0].ProductId,
+              saltpanId: gyp.SaltpanId,
+              transactionType: 'GYPSUM_COLLECTION',
+              quantityMT: gyp.CollectedQuantityMT,
+              referenceType: 'GypsumEntries',
+              referenceId: gyp.GypsumEntryId,
+              reason: `Manager approved pan data gypsum collection (#${panEntryId})`,
+              idempotencyKey: `APPROVE_GYP_${gyp.GypsumEntryId}`,
+              userId: req.user.userId,
+              approvedBy: req.user.userId,
+            });
+          }
+        }
+      }
+
+      await new sql.Request(transaction)
+        .input('Marker', sql.NVarChar(100), `Mapped from Pan Data (#${panEntryId})%`)
+        .input('Status', sql.NVarChar(30), action)
+        .query(`
+          UPDATE dbo.DailyWaterEntries SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE Remarks LIKE @Marker;
+          UPDATE dbo.PanReadings SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE Remarks LIKE @Marker;
+        `);
+
       if (action === 'APPROVED') {
         await createNotification({
           transaction,

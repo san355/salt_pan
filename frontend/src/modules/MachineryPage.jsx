@@ -141,6 +141,7 @@ export default function MachineryPage() {
 
   const canManage = user?.role === 'MANAGER';
   const canWrite = user?.role === 'SUPERVISOR';
+  const canEnterStatus = ['SUPERVISOR', 'MANAGER'].includes(user?.role);
 
   const openStatusModalForMachine = (machine = null) => {
     setStatusForm({
@@ -303,17 +304,19 @@ export default function MachineryPage() {
                 <Plus size={15} /> Add Machine (Fixed Count)
               </button>
             )}
+            {canEnterStatus && (
+              <button
+                type="button"
+                className="btn btn-teal"
+                onClick={() => openStatusModalForMachine(null)}
+                disabled={machines.length === 0}
+                title={machines.length === 0 ? 'Add machines first' : 'Enter machine usage, issues & repair details'}
+              >
+                <ClipboardEdit size={15} /> Enter Machine Status &amp; Issues
+              </button>
+            )}
             {canWrite && (
               <>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => openStatusModalForMachine(null)}
-                  disabled={machines.length === 0}
-                  title={machines.length === 0 ? 'Ask Manager to add machines first' : 'Enter machine usage, issues & repair details'}
-                >
-                  <ClipboardEdit size={15} /> Enter Machine Status & Issues
-                </button>
                 <button type="button" className="btn btn-outline" onClick={() => setMaintModal(true)}>
                   <Plus size={15} /> Maintenance Request
                 </button>
@@ -368,7 +371,7 @@ export default function MachineryPage() {
 
       <div className="tab-bar">
         <button type="button" className={`tab-btn ${tab === 'fleet' ? 'active' : ''}`} onClick={() => setTab('fleet')}>
-          Machine Fleet & Live Status
+          All Machinery Details Grid
         </button>
         <button type="button" className={`tab-btn ${tab === 'statusLogs' ? 'active' : ''}`} onClick={() => setTab('statusLogs')}>
           Supervisor Status & Repair Logs
@@ -384,15 +387,107 @@ export default function MachineryPage() {
         </button>
       </div>
 
-      {/* Tab 1: Machine Fleet & Live Status (Easy-to-read combined view) */}
+      {/* Tab 1: All Machinery Details (Live Grid + Table) */}
       {tab === 'fleet' && (
-        <div className="card">
-          <div className="card-header">
-            <span className="card-title">
-              Machines (Fixed Total Count by Manager + Latest Operational & Repair Details by Supervisor)
-            </span>
+        <div className="space-y-4">
+          <div className="card mb-4">
+            <div className="card-header">
+              <span className="card-title">
+                All Machinery Details Grid (Fixed Count + Latest In Use, Idle, Issues &amp; Repair Details)
+              </span>
+            </div>
+            {machines.length === 0 ? (
+              <div className="state-box-sm" style={{ padding: 24 }}>
+                {canManage
+                  ? 'No machines added yet. Click "Add Machine (Fixed Count)" above to populate the machinery grid.'
+                  : 'No machines added yet by Manager.'}
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                  gap: 14,
+                  padding: 14,
+                }}
+              >
+                {machines.map((m) => (
+                  <div
+                    key={m.MachineId}
+                    style={{
+                      border: '1px solid var(--color-border)',
+                      borderRadius: 'var(--radius-lg)',
+                      padding: 14,
+                      background: 'var(--color-surface-alt)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--color-text)' }}>{m.MachineName}</div>
+                        <div className="text-muted" style={{ fontSize: 12 }}>
+                          {m.MachineCode} · {m.MachineType}{m.Location ? ` · ${m.Location}` : ''}
+                        </div>
+                      </div>
+                      <span className="status-badge badge-info" style={{ fontWeight: 700 }}>
+                        Total: {m.TotalCount}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, fontSize: 12.5 }}>
+                      <div style={{ background: '#dcfce7', color: '#166534', padding: '6px 8px', borderRadius: 6 }}>
+                        In Use: <strong>{m.LatestInUseCount ?? 0}</strong>
+                      </div>
+                      <div style={{ background: '#f1f5f9', color: '#334155', padding: '6px 8px', borderRadius: 6 }}>
+                        Not In Use: <strong>{m.LatestNotInUseCount ?? 0}</strong>
+                      </div>
+                      <div style={{ background: (m.LatestIssueNotWorkingCount || 0) > 0 ? '#fee2e2' : '#f8fafc', color: (m.LatestIssueNotWorkingCount || 0) > 0 ? '#991b1b' : '#475569', padding: '6px 8px', borderRadius: 6 }}>
+                        Issues / Down: <strong>{m.LatestIssueNotWorkingCount ?? 0}</strong>
+                      </div>
+                      <div style={{ background: (m.LatestGivenForRepairCount || 0) > 0 ? '#fef3c7' : '#f8fafc', color: (m.LatestGivenForRepairCount || 0) > 0 ? '#92400e' : '#475569', padding: '6px 8px', borderRadius: 6 }}>
+                        Given Repair: <strong>{m.LatestGivenForRepairCount ?? 0}</strong>
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', borderTop: '1px solid var(--color-border)', paddingTop: 8 }}>
+                      <div><strong>Repair Cost:</strong> {formatCurrency(m.CumulativeRepairCost)} {Number(m.LatestRepairCost || 0) > 0 ? `(Latest: ${formatCurrency(m.LatestRepairCost)})` : ''}</div>
+                      <div><strong>Issue / Repair:</strong> {m.LatestIssueDetails || 'No active issues'}</div>
+                      {(m.LatestVendorOrTechnician || (m.LatestRepairStatus && m.LatestRepairStatus !== 'NONE')) && (
+                        <div>
+                          {m.LatestRepairStatus !== 'NONE' ? `Status: ${m.LatestRepairStatus}` : ''}
+                          {m.LatestVendorOrTechnician ? ` · Tech/Vendor: ${m.LatestVendorOrTechnician}` : ''}
+                        </div>
+                      )}
+                      <div>
+                        <strong>Last Updated:</strong>{' '}
+                        {m.LatestEntryDate ? `${formatDate(m.LatestEntryDate)} (${m.LatestEnteredByName || '-'})` : 'Pending entry'}
+                      </div>
+                    </div>
+
+                    {canEnterStatus && (
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-sm"
+                        onClick={() => openStatusModalForMachine(m)}
+                      >
+                        <ClipboardEdit size={13} /> Update Count &amp; Details
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-          <DataTable
+
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title">
+                Machinery Details Table
+              </span>
+            </div>
+            <DataTable
             keyField="MachineId"
             loading={loading}
             rows={machines}
@@ -508,7 +603,7 @@ export default function MachineryPage() {
                   )
                 ),
               },
-              ...(canWrite
+              ...(canEnterStatus
                 ? [{
                     key: 'actions',
                     label: 'Action',
@@ -525,6 +620,7 @@ export default function MachineryPage() {
                 : []),
             ]}
           />
+          </div>
         </div>
       )}
 
@@ -758,8 +854,8 @@ export default function MachineryPage() {
         </Modal>
       )}
 
-      {/* Supervisor Modal: Enter Machine Usage, Issues, Given for Repair & Repair Cost */}
-      {canWrite && (
+      {/* Supervisor / Manager Modal: Enter Machine Usage, Issues, Given for Repair & Repair Cost */}
+      {canEnterStatus && (
         <Modal isOpen={statusModal} onClose={() => setStatusModal(false)} title="Enter Machine Usage, Issues & Repair Details">
           <form onSubmit={handleStatusLogSubmit}>
             {selectedMachine && (

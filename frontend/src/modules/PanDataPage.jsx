@@ -60,7 +60,9 @@ export default function PanDataPage() {
     completedVerticalLines: '',
     completedHorizontalLines: '',
     waterLevelCm: '',
+    waterInflowKL: '',
     harvestedSaltMT: '',
+    gypsumMT: '',
     currentDegree: '',
     temperatureC: '',
     densityPhotoUrl: '',
@@ -183,7 +185,9 @@ export default function PanDataPage() {
       completedVerticalLines: pan.SupVertLines ?? '',
       completedHorizontalLines: pan.SupHorizLines ?? '',
       waterLevelCm: pan.LatestWaterLevelCm ?? '',
+      waterInflowKL: pan.LatestWaterInflowKL ?? '',
       harvestedSaltMT: pan.LatestSaltMT ?? '',
+      gypsumMT: pan.LatestGypsumMT ?? '',
       currentDegree: pan.LatestDensity ?? '',
       temperatureC: pan.LatestTemp ?? '',
       densityPhotoUrl: pan.DensityPhotoUrl || '',
@@ -249,7 +253,9 @@ export default function PanDataPage() {
           completedVerticalLines: isTheppam || supForm.completedVerticalLines === '' ? null : Number(supForm.completedVerticalLines),
           completedHorizontalLines: isTheppam || supForm.completedHorizontalLines === '' ? null : Number(supForm.completedHorizontalLines),
           waterLevelCm: supForm.waterLevelCm === '' ? null : Number(supForm.waterLevelCm),
+          waterInflowKL: supForm.waterInflowKL === '' ? null : Number(supForm.waterInflowKL),
           harvestedSaltMT: supForm.harvestedSaltMT === '' ? null : Number(supForm.harvestedSaltMT),
+          gypsumMT: supForm.gypsumMT === '' ? null : Number(supForm.gypsumMT),
           currentDegree: supForm.currentDegree === '' ? null : Number(supForm.currentDegree),
           brineDensity: supForm.currentDegree === '' ? null : Number(supForm.currentDegree),
           temperatureC: supForm.temperatureC === '' ? null : Number(supForm.temperatureC),
@@ -524,10 +530,10 @@ export default function PanDataPage() {
       <PageHeader
         title="Daily Pan Reports — Visual Area, Plot & Grid"
         subtitle={isManager
-          ? 'Manager: Add Areas/Plots and click any pan tile to configure Width, Height, Vertical & Horizontal line counts.'
+          ? 'Build Areas, Plots & interactive Patthy/Theppam grids, define individual pan Width × Height, Vertical/Horizontal lines, and Water Level targets, then review Supervisor submissions and camera GPS evidence. Any mismatch triggers alerts to Manager, MD & PA.'
           : isSupervisor
-            ? 'Supervisor: Click any pan tile to submit today’s daily readings (one entry per pan per day; new form opens every morning).'
-            : 'View-only (MD & PA): Inspect daily pan reports, targets, supervisor readings, and photo evidence.'}
+            ? 'Click any assigned pan tile to record daily Width × Height, Vertical/Horizontal progress, Salt Production (MT), Gypsum (MT), Water Level (cm), Water Supplied (KL), Brine Density (°Bé), Temperature (°C), Water Supply & 15-day Harvest Date, plus live camera/GPS photos. All readings auto-map to Salt, Gypsum, Water & Brine modules.'
+            : 'Consolidated view of all Areas, Plots, Patthy & Theppam daily grids, target vs. actual validations, GPS photo evidence, and Supervisor entries auto-mapped into Salt Production, Gypsum, Water Management & Brine Monitoring.'}
         actions={isManager && (
           <div className="flex-gap">
             <button type="button" className="btn btn-primary" onClick={() => setShowAreaBox((v) => !v)}>
@@ -880,6 +886,10 @@ export default function PanDataPage() {
                   <input type="number" step="0.01" min="0" className="form-control" value={supForm.harvestedSaltMT} onChange={(e) => setSupForm({ ...supForm, harvestedSaltMT: e.target.value })} />
                 </div>
                 <div className="form-group">
+                  <label className="form-label">Gypsum (MT)</label>
+                  <input type="number" step="0.01" min="0" className="form-control" value={supForm.gypsumMT} onChange={(e) => setSupForm({ ...supForm, gypsumMT: e.target.value })} />
+                </div>
+                <div className="form-group">
                   <label className="form-label">Width (m) *</label>
                   <input type="number" step="0.01" min="0.1" required className="form-control" value={supForm.panWidthM} onChange={(e) => setSupForm({ ...supForm, panWidthM: e.target.value })} />
                 </div>
@@ -902,6 +912,10 @@ export default function PanDataPage() {
                 <div className="form-group">
                   <label className="form-label">Water Level (cm) *</label>
                   <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 15" value={supForm.waterLevelCm} onChange={(e) => setSupForm({ ...supForm, waterLevelCm: e.target.value })} />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Water Supplied (KL)</label>
+                  <input type="number" step="0.1" min="0" className="form-control" placeholder="e.g. 120" value={supForm.waterInflowKL} onChange={(e) => setSupForm({ ...supForm, waterInflowKL: e.target.value })} />
                 </div>
                 <div className="form-group">
                   <label className="form-label">Brine Density (°Bé) *</label>
@@ -1003,8 +1017,9 @@ export default function PanDataPage() {
                       <th>Date</th>
                       <th>W × H</th>
                       {!isTheppamPan && <th>V / H Lines</th>}
-                      <th>Water (cm)</th>
+                      <th>Water (cm / KL)</th>
                       <th>Salt (MT)</th>
+                      <th>Gypsum (MT)</th>
                       <th>Density &amp; Photo</th>
                       <th>Temp &amp; Photo</th>
                       <th>Status</th>
@@ -1018,8 +1033,9 @@ export default function PanDataPage() {
                           <td>{String(rec.EntryDate).slice(0, 10)}</td>
                           <td>{rec.PanWidthM ?? '-'} × {rec.PanHeightM ?? '-'}</td>
                           {!isTheppamPan && <td>{rec.CompletedVerticalLines ?? '-'} / {rec.CompletedHorizontalLines ?? '-'}</td>}
-                          <td>{rec.WaterLevelCm ?? '-'}</td>
+                          <td>{rec.WaterLevelCm ?? '-'} cm{rec.WaterInflowKL != null ? ` / ${rec.WaterInflowKL} KL` : ''}</td>
                           <td>{rec.HarvestedSaltMT ?? '-'}</td>
+                          <td>{rec.GypsumCollectedMT ?? '-'}</td>
                           <td>
                             {rec.CurrentDegree ?? '-'}°Bé{' '}
                             {rec.DensityPhotoUrl && (
