@@ -653,8 +653,8 @@ async function listPanData(req, res, next) {
          OUTER APPLY (
            SELECT TOP 1 *
            FROM dbo.PanDailyEntries e
-           WHERE e.SaltpanId = s.SaltpanId AND e.IsDraft = 0
-           ORDER BY e.EntryDate DESC, e.CreatedAt DESC
+           WHERE e.SaltpanId = s.SaltpanId AND e.IsDraft = 0 AND e.EntryDate = CAST(GETDATE() AS DATE)
+           ORDER BY e.CreatedAt DESC
          ) le
          WHERE s.IsActive = 1 AND s.PlotId IS NOT NULL AND s.PanCategory IN ('PATTHY', 'THEPPAM')
            AND (@LocationCode IS NULL OR s.Location = @LocationCode)

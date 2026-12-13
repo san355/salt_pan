@@ -229,91 +229,12 @@ export default function PlotWiseEntriesPage() {
   return (
     <div>
       <PageHeader
-        title={isSupervisor ? 'Plot-wise Daily Counts & Entries' : 'Plot-wise Count Alerts'}
-        subtitle={isSupervisor
-          ? 'Confirm source Patthy/Theppam counts and record daily plot measurements and line-work staffing.'
-          : 'View count mismatches and invalid plot entries reported by Supervisors.'}
-        actions={isSupervisor && (
-          <div className="form-group">
-            <label className="form-label" htmlFor="plot-entry-date">Entry date</label>
-            <input id="plot-entry-date" type="date" className="form-control" value={entryDate} onChange={(event) => { setLoading(true); setEntryDate(event.target.value); }} />
-          </div>
-        )}
+        title="Alerts &amp; Reminder"
+        subtitle="View pan validation alerts, count mismatches, and 15-day Patthy salt harvest reminders."
       />
 
-      {isSupervisor && locations.length > 0 && (
-        <div className="card mb-4">
-          <div className="card-header"><span className="card-title">Plot totals for {entryDate}</span></div>
-          <div className="table-wrap">
-            <table className="erp-table">
-              <thead><tr><th>Location</th><th>Plots</th><th>Patthy</th><th>Theppam</th><th>Alerts</th></tr></thead>
-              <tbody>
-                {locations.map((location) => (
-                  <tr key={location.LocationCode}>
-                    <td>{location.LocationCode}</td>
-                    <td>{location.PlotCount}</td>
-                    <td>{formatNumber(location.TotalPatthy, 0)}</td>
-                    <td>{formatNumber(location.TotalTheppam, 0)}</td>
-                    <td>{location.InvalidCount}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {isSupervisor && (
-        <div className="card mb-4">
-          <div className="card-header">
-            <span className="card-title">All Location Plots — Separate Patthy &amp; Theppam Entry</span>
-            <div className="tab-bar" style={{ marginBottom: 0 }}>
-              <button type="button" className={`tab-btn ${entryTab === 'all' ? 'active' : ''}`} onClick={() => setEntryTab('all')}>All Plots</button>
-              <button type="button" className={`tab-btn ${entryTab === 'patthy' ? 'active' : ''}`} onClick={() => setEntryTab('patthy')}>Patthy Entry</button>
-              <button type="button" className={`tab-btn ${entryTab === 'theppam' ? 'active' : ''}`} onClick={() => setEntryTab('theppam')}>Theppam Entry</button>
-            </div>
-          </div>
-          <DataTable
-            keyField="PlotId"
-            loading={loading}
-            rows={entryTab === 'theppam' ? plots.filter((p) => p.HasTheppamData) : plots}
-            columns={
-              entryTab === 'patthy'
-                ? [
-                    { key: 'LocationCode', label: 'Location' },
-                    { key: 'PlotName', label: 'Plot' },
-                    { key: 'PatthyCount', label: 'Patthy Count', align: 'right', render: (r) => showValue(r.PatthyCount) },
-                    { key: 'PatthyTemperatureC', label: 'Patthy Temp (°C)', align: 'right', render: (r) => showValue(r.PatthyTemperatureC, 1) },
-                    { key: 'VerticalLineWorkerCount', label: 'Vert. Workers', align: 'right', render: (r) => showValue(r.VerticalLineWorkerCount) },
-                    { key: 'HorizontalLineWorkerCount', label: 'Horiz. Workers', align: 'right', render: (r) => showValue(r.HorizontalLineWorkerCount) },
-                    { key: 'SaltProductionMT', label: 'Salt (MT)', align: 'right', render: (r) => showValue(r.SaltProductionMT, 2) },
-                    entryColumns[entryColumns.length - 2],
-                    entryColumns[entryColumns.length - 1],
-                  ]
-                : entryTab === 'theppam'
-                  ? [
-                      { key: 'LocationCode', label: 'Location' },
-                      { key: 'PlotName', label: 'Plot' },
-                      { key: 'TheppamCount', label: 'Theppam Count', align: 'right', render: (r) => `${showValue(r.TheppamCount)}${r.TheppamHasStar ? '*' : ''}` },
-                      { key: 'TheppamTemperatureC', label: 'Theppam Temp (°C)', align: 'right', render: (r) => showValue(r.TheppamTemperatureC, 1) },
-                      { key: 'BrineLevelCm', label: 'Brine (cm)', align: 'right', render: (r) => showValue(r.BrineLevelCm, 1) },
-                      { key: 'BrineDensityBe', label: 'Density (°Bé)', align: 'right', render: (r) => showValue(r.BrineDensityBe, 1) },
-                      { key: 'GypsumCollectedMT', label: 'Gypsum (MT)', align: 'right', render: (r) => showValue(r.GypsumCollectedMT, 2) },
-                      entryColumns[entryColumns.length - 2],
-                      entryColumns[entryColumns.length - 1],
-                    ]
-                  : entryColumns
-            }
-            emptyMessage="No active plots found."
-          />
-          <div className="card-body text-muted" style={{ fontSize: 12 }}>
-            * An asterisk marks a Theppam value flagged in the source data. Missing source counts remain blank.
-          </div>
-        </div>
-      )}
-
       <div className="card">
-        <div className="card-header"><span className="card-title">Alerts for Supervisor, Manager &amp; MD</span></div>
+        <div className="card-header"><span className="card-title">Alerts &amp; Reminders for Supervisor, Manager &amp; MD</span></div>
         <DataTable
           keyField="PlotEntryId"
           loading={loading}

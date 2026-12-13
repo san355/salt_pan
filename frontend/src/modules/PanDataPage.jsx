@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, Grid, Layers, MapPin, Plus, Ruler, Trash2 } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
@@ -20,13 +20,14 @@ export default function PanDataPage() {
   const [plotPansMap, setPlotPansMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   // Manager: Add New Area -> Plot Count -> Plot Patthy/Theppam rows
   const [showAreaBox, setShowAreaBox] = useState(false);
   const [newAreaName, setNewAreaName] = useState('');
   const [activeAreaForSetup, setActiveAreaForSetup] = useState('');
   const [plotCount, setPlotCount] = useState(1);
-  const [plotRows, setPlotRows] = useState([{ plotName: '', patthyCount: '', theppamCount: '', theppamGroupCode: '' }]);
+  const [plotRows, setPlotRows] = useState([{ plotName: '', patthyCount: '', theppamCount: '' }]);
 
   // Visual Grid filter & selected tile popup (all roles)
   const [selectedAreaView, setSelectedAreaView] = useState('');
@@ -34,8 +35,16 @@ export default function PanDataPage() {
   const [panRecords, setPanRecords] = useState([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
 
-  // Manager dimension & lines form
-  const [dimForm, setDimForm] = useState({ panWidthM: '', panHeightM: '', verticalLines: '', horizontalLines: '', applyToPlot: false });
+  // Manager dimension, lines & water level target form
+  const [dimForm, setDimForm] = useState({
+    panWidthM: '',
+    panHeightM: '',
+    verticalLines: '',
+    horizontalLines: '',
+    waterLevelMinCm: '',
+    waterLevelMaxCm: '',
+    applyToPlot: false,
+  });
   const [gpsState, setGpsState] = useState({ latitude: '', longitude: '', accuracyM: '', status: 'Not registered', capturing: false });
 
   // Supervisor entry form inside tile popup
@@ -45,6 +54,7 @@ export default function PanDataPage() {
     panHeightM: '',
     completedVerticalLines: '',
     completedHorizontalLines: '',
+    waterLevelCm: '',
     harvestedSaltMT: '',
     currentDegree: '',
     temperatureC: '',
@@ -57,37 +67,45 @@ export default function PanDataPage() {
 
   const [deleteTarget, setDeleteTarget] = useState(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = () => {
     setLoading(true);
-    try {
-      const res = await axiosClient.get('/location-plots/pan-data?includePans=1');
-      const list = res.data.data || [];
-      setPlots(list);
-      const map = {};
-      for (const pl of list) {
-        map[pl.PlotId] = pl.pans || [];
-      }
-      setPlotPansMap(map);
-      setSelectedAreaView((prev) => {
-        if (prev) return prev;
-        const firstArea = list.find((p) => p.LocationCode)?.LocationCode;
-        return firstArea || '';
-      });
-    } catch (err) {
-      toastRef.current.error(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    setRefreshTick((t) => t + 1);
+  };
 
-  useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => {
+    let active = true;
+    axiosClient
+      .get('/location-plots/pan-data?includePans=1')
+      .then((res) => {
+        if (!active) return;
+        const list = res.data.data || [];
+        setPlots(list);
+        const map = {};
+        for (const pl of list) {
+          map[pl.PlotId] = pl.pans || [];
+        }
+        setPlotPansMap(map);
+        setSelectedAreaView((prev) => {
+          if (prev) return prev;
+          const firstArea = list.find((p) => p.LocationCode)?.LocationCode;
+          return firstArea || '';
+        });
+      })
+      .catch((err) => {
+        if (active) toastRef.current.error(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [refreshTick]);
 
   const handlePlotCountChange = (val) => {
     const n = Math.max(1, Math.min(30, Number(val) || 1));
     setPlotCount(n);
     setPlotRows((prev) => {
       const next = [...prev];
-      while (next.length < n) next.push({ plotName: '', patthyCount: '', theppamCount: '', theppamGroupCode: '' });
+      while (next.length < n) next.push({ plotName: '', patthyCount: '', theppamCount: '' });
       return next.slice(0, n);
     });
   };
@@ -100,7 +118,7 @@ export default function PanDataPage() {
     setShowAreaBox(false);
     setNewAreaName('');
     setPlotCount(1);
-    setPlotRows([{ plotName: '', patthyCount: '', theppamCount: '', theppamGroupCode: '' }]);
+    setPlotRows([{ plotName: '', patthyCount: '', theppamCount: '' }]);
   };
 
   const handleConfirmPlots = async (e) => {
@@ -115,7 +133,6 @@ export default function PanDataPage() {
           plotName: row.plotName.trim(),
           patthyCount: Number(row.patthyCount || 0),
           theppamCount: row.theppamCount === '' ? 0 : Number(row.theppamCount),
-          theppamGroupCode: row.theppamGroupCode.trim() || null,
           areaType: Number(row.theppamCount || 0) > 0 ? 'PATTHY_AND_THEPPAM' : 'PATTHY_ONLY',
           generateIndividualPans: true,
         });
@@ -138,6 +155,8 @@ export default function PanDataPage() {
       panHeightM: pan.PanHeightM ?? '',
       verticalLines: pan.VerticalLines ?? '',
       horizontalLines: pan.HorizontalLines ?? '',
+      waterLevelMinCm: pan.WaterLevelMinCm ?? '',
+      waterLevelMaxCm: pan.WaterLevelMaxCm ?? '',
       applyToPlot: false,
     });
     setGpsState({
@@ -153,6 +172,7 @@ export default function PanDataPage() {
       panHeightM: pan.SupHeightM ?? '',
       completedVerticalLines: pan.SupVertLines ?? '',
       completedHorizontalLines: pan.SupHorizLines ?? '',
+      waterLevelCm: pan.LatestWaterLevelCm ?? '',
       harvestedSaltMT: pan.LatestSaltMT ?? '',
       currentDegree: pan.LatestDensity ?? '',
       temperatureC: pan.LatestTemp ?? '',
@@ -166,7 +186,7 @@ export default function PanDataPage() {
     try {
       const r = await axiosClient.get(`/location-plots/pan-records/${pan.SaltpanId}`);
       setPanRecords(r.data?.data?.records || []);
-    } catch (_) {
+    } catch {
       setPanRecords([]);
     } finally {
       setRecordsLoading(false);
@@ -176,16 +196,19 @@ export default function PanDataPage() {
   const handleSaveDimensions = async (e) => {
     e.preventDefault();
     if (!selectedPan || !isManager) return;
+    const isTheppam = selectedPan.PanCategory === 'THEPPAM';
     setSaving(true);
     try {
       await axiosClient.put(`/location-plots/pan-dimensions/${selectedPan.SaltpanId}`, {
         panWidthM: Number(dimForm.panWidthM),
         panHeightM: Number(dimForm.panHeightM),
-        verticalLines: dimForm.verticalLines === '' ? null : Number(dimForm.verticalLines),
-        horizontalLines: dimForm.horizontalLines === '' ? null : Number(dimForm.horizontalLines),
+        verticalLines: isTheppam || dimForm.verticalLines === '' ? null : Number(dimForm.verticalLines),
+        horizontalLines: isTheppam || dimForm.horizontalLines === '' ? null : Number(dimForm.horizontalLines),
+        waterLevelMinCm: dimForm.waterLevelMinCm === '' ? null : Number(dimForm.waterLevelMinCm),
+        waterLevelMaxCm: dimForm.waterLevelMaxCm === '' ? null : Number(dimForm.waterLevelMaxCm),
         applyToPlot: dimForm.applyToPlot,
       });
-      toastRef.current.success('Manager dimensions & line counts saved');
+      toastRef.current.success('Manager targets saved');
       setSelectedPan(null);
       await loadData();
     } catch (err) {
@@ -198,6 +221,7 @@ export default function PanDataPage() {
   const handleSaveSupervisorEntry = async (e) => {
     e.preventDefault();
     if (!selectedPan || !isSupervisor) return;
+    const isTheppam = selectedPan.PanCategory === 'THEPPAM';
     setSaving(true);
     try {
       const res = await axiosClient.post('/pan-operations/entries', {
@@ -207,8 +231,9 @@ export default function PanDataPage() {
           panCategory: selectedPan.PanCategory || 'PATTHY',
           panWidthM: supForm.panWidthM === '' ? null : Number(supForm.panWidthM),
           panHeightM: supForm.panHeightM === '' ? null : Number(supForm.panHeightM),
-          completedVerticalLines: supForm.completedVerticalLines === '' ? null : Number(supForm.completedVerticalLines),
-          completedHorizontalLines: supForm.completedHorizontalLines === '' ? null : Number(supForm.completedHorizontalLines),
+          completedVerticalLines: isTheppam || supForm.completedVerticalLines === '' ? null : Number(supForm.completedVerticalLines),
+          completedHorizontalLines: isTheppam || supForm.completedHorizontalLines === '' ? null : Number(supForm.completedHorizontalLines),
+          waterLevelCm: supForm.waterLevelCm === '' ? null : Number(supForm.waterLevelCm),
           harvestedSaltMT: supForm.harvestedSaltMT === '' ? null : Number(supForm.harvestedSaltMT),
           currentDegree: supForm.currentDegree === '' ? null : Number(supForm.currentDegree),
           brineDensity: supForm.currentDegree === '' ? null : Number(supForm.currentDegree),
@@ -315,11 +340,13 @@ export default function PanDataPage() {
   const areas = [...new Set(plots.map((p) => p.LocationCode).filter(Boolean))];
   const visiblePlots = plots.filter((p) => !selectedAreaView || selectedAreaView === '__ALL__' || p.LocationCode === selectedAreaView);
 
+  const isTheppamPan = selectedPan?.PanCategory === 'THEPPAM';
+
   const renderTile = (pan, idx, isPatthy) => {
     const hasDim = pan.PanWidthM && pan.PanHeightM;
+    const hasWaterTarget = pan.WaterLevelMinCm != null || pan.WaterLevelMaxCm != null;
     const hasEntry = Boolean(pan.LatestEntryId);
     const isAlert = pan.LatestValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(pan.LatestValidationStatus);
-    const isAchieved = hasEntry && !isAlert;
     return (
       <button
         key={pan.SaltpanId}
@@ -327,43 +354,40 @@ export default function PanDataPage() {
         onClick={() => openPanPopup(pan)}
         style={{
           textAlign: 'left',
-          padding: '10px 12px',
-          borderRadius: 10,
-          border: isAlert
-            ? '2px solid #dc2626'
-            : isAchieved
-              ? '2px solid #059669'
-              : hasDim
-                ? `1.5px solid ${isPatthy ? '#d97706' : '#0d9488'}`
-                : `1.5px dashed ${isPatthy ? '#fbbf24' : '#5eead4'}`,
-          background: isAlert ? '#fef2f2' : isAchieved ? '#ecfdf5' : hasDim ? (isPatthy ? '#fffbeb' : '#f0fdfa') : '#ffffff',
+          padding: '12px 14px',
+          borderRadius: 12,
+          border: hasEntry ? '1.5px solid #0f2942' : hasDim ? '1.5px solid #cbd5e1' : '1.5px dashed #cbd5e1',
+          background: '#ffffff',
+          boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
           cursor: 'pointer',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 4,
+          transition: 'box-shadow 0.15s ease, transform 0.12s ease',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: isPatthy ? '#92400e' : '#115e59' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+          <span style={{ fontSize: 12, fontWeight: 700, color: isPatthy ? '#b45309' : '#0f766e' }}>
             {isPatthy ? `Patthy #${idx + 1}` : `Theppam #${idx + 1}`}
           </span>
-          {hasEntry && (
-            <span
-              style={{
-                fontSize: 9,
-                fontWeight: 800,
-                padding: '2px 6px',
-                borderRadius: 999,
-                background: isAlert ? '#dc2626' : '#059669',
-                color: '#ffffff',
-              }}
-            >
-              {isAlert ? 'NOT VALID' : 'MATCHED'}
-            </span>
-          )}
+          <div style={{ display: 'flex', gap: 4 }}>
+            {hasEntry && (
+              <span style={{ fontSize: 9, fontWeight: 700, padding: '2px 6px', borderRadius: 999, background: '#e2e8f0', color: '#0f172a' }}>
+                Submitted
+              </span>
+            )}
+            {isAlert && (
+              <span style={{ fontSize: 9, fontWeight: 800, padding: '2px 6px', borderRadius: 999, background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}>
+                ALERT
+              </span>
+            )}
+          </div>
         </div>
-        <div style={{ fontSize: 10, color: '#64748b', marginBottom: 4 }}>
+        <div style={{ fontSize: 10, color: '#64748b' }}>
           {pan.PanNumber}
-          {pan.Latitude != null && <span style={{ marginLeft: 4, color: '#0284c7', fontWeight: 700 }}>· GPS ✓</span>}
+          {pan.Latitude != null && <span style={{ marginLeft: 4, color: '#0284c7', fontWeight: 700 }}>· GPS</span>}
         </div>
-        <div style={{ fontSize: 10, marginBottom: 4, color: pan.WaterSupplyDone ? '#0369a1' : '#94a3b8', fontWeight: 600 }}>
+        <div style={{ fontSize: 10, color: pan.WaterSupplyDone ? '#0369a1' : '#94a3b8', fontWeight: 600 }}>
           {pan.WaterSupplyDone
             ? `Water: Done (${pan.WaterSuppliedDate ? String(pan.WaterSuppliedDate).slice(0, 10) : '-'})`
             : 'Water: Not Done'}
@@ -373,31 +397,36 @@ export default function PanDataPage() {
           const daysLeft = Math.ceil((new Date(harvStr) - new Date(new Date().toISOString().slice(0, 10))) / 86400000);
           const near = daysLeft <= 2;
           return (
-            <div style={{ fontSize: 10, fontWeight: 700, marginBottom: 4, color: near ? '#b45309' : '#0f766e' }}>
+            <div style={{ fontSize: 10, fontWeight: 700, color: near ? '#b45309' : '#475569' }}>
               Harvest (15d): {harvStr} {near ? (daysLeft <= 0 ? '· HARVEST DUE!' : `· ${daysLeft}d LEFT`) : `(${daysLeft}d)`}
             </div>
           );
         })()}
         {hasDim ? (
-          <div style={{ fontSize: 11, fontWeight: 700, color: '#0f172a' }}>
+          <div style={{ fontSize: 11, fontWeight: 600, color: '#0f172a', marginTop: 2 }}>
             Target: {pan.PanWidthM}×{pan.PanHeightM}m
-            {(pan.VerticalLines != null || pan.HorizontalLines != null) && (
-              <div style={{ fontSize: 10, color: '#475569' }}>V:{pan.VerticalLines ?? '-'} H:{pan.HorizontalLines ?? '-'}</div>
+            {isPatthy && (pan.VerticalLines != null || pan.HorizontalLines != null) && (
+              <div style={{ fontSize: 10, color: '#475569', fontWeight: 500 }}>V:{pan.VerticalLines ?? '-'} · H:{pan.HorizontalLines ?? '-'}</div>
+            )}
+            {hasWaterTarget && (
+              <div style={{ fontSize: 10, color: '#0369a1', fontWeight: 500 }}>
+                WL: {pan.WaterLevelMinCm ?? '-'}–{pan.WaterLevelMaxCm ?? '-'} cm
+              </div>
             )}
           </div>
         ) : (
           <div style={{ fontSize: 10, color: '#94a3b8' }}>Target not set</div>
         )}
         {hasEntry && (
-          <div style={{ marginTop: 4, paddingTop: 4, borderTop: '1px dashed #cbd5e1', fontSize: 10 }}>
-            <div style={{ fontWeight: 700, color: isAlert ? '#dc2626' : '#059669' }}>
-              {pan.LatestDensity ?? '-'}°Bé · {pan.LatestTemp ?? '-'}°C · {pan.LatestSaltMT ?? 0} MT
+          <div style={{ marginTop: 4, paddingTop: 4, borderTop: '1px solid #e2e8f0', fontSize: 10, color: '#334155' }}>
+            <div style={{ fontWeight: 600 }}>
+              {pan.LatestWaterLevelCm != null ? `${pan.LatestWaterLevelCm}cm · ` : ''}{pan.LatestDensity ?? '-'}°Bé · {pan.LatestTemp ?? '-'}°C · {pan.LatestSaltMT ?? 0} MT
             </div>
-            <div style={{ color: isAlert ? '#b91c1c' : '#047857', fontWeight: 700 }}>
-              {isAlert
-                ? `NOT VALID: ${pan.LatestInvalidFields || pan.LatestValidationStatus}`
-                : 'MATCHED (GREEN)'}
-            </div>
+            {isAlert && (
+              <div style={{ color: '#92400e', fontWeight: 700, marginTop: 2 }}>
+                Alert: {pan.LatestInvalidFields || pan.LatestValidationStatus}
+              </div>
+            )}
           </div>
         )}
       </button>
@@ -407,12 +436,12 @@ export default function PanDataPage() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Pan Data — Visual Area, Plot & Grid Builder"
+        title="Daily Pan Reports — Visual Area, Plot & Grid"
         subtitle={isManager
           ? 'Manager: Add Areas/Plots and click any pan tile to configure Width, Height, Vertical & Horizontal line counts.'
           : isSupervisor
-            ? 'Supervisor: Click any assigned pan tile to enter Width, Height, V/H Lines, Salt, Density & Temp (with Photo Evidence).'
-            : 'View-only (MD & PA): Click any pan tile to inspect Manager targets, Supervisor entries, and photo evidence.'}
+            ? 'Supervisor: Click any pan tile to submit today’s daily readings (one entry per pan per day; new form opens every morning).'
+            : 'View-only (MD & PA): Inspect daily pan reports, targets, supervisor readings, and photo evidence.'}
         actions={isManager && (
           <div className="flex-gap">
             <button type="button" className="btn btn-primary" onClick={() => setShowAreaBox((v) => !v)}>
@@ -509,7 +538,6 @@ export default function PanDataPage() {
                   <th>Plot Name *</th>
                   <th>No. of Patthy *</th>
                   <th>No. of Theppam</th>
-                  <th>Shared Theppam Group (Optional)</th>
                 </tr>
               </thead>
               <tbody>
@@ -519,7 +547,6 @@ export default function PanDataPage() {
                     <td><input className="form-control" required placeholder={`Plot ${idx + 1}`} value={row.plotName} onChange={(e) => { const c = [...plotRows]; c[idx].plotName = e.target.value; setPlotRows(c); }} /></td>
                     <td><input type="number" min="0" className="form-control" required placeholder="29" value={row.patthyCount} onChange={(e) => { const c = [...plotRows]; c[idx].patthyCount = e.target.value; setPlotRows(c); }} /></td>
                     <td><input type="number" min="0" className="form-control" placeholder="24" value={row.theppamCount} onChange={(e) => { const c = [...plotRows]; c[idx].theppamCount = e.target.value; setPlotRows(c); }} /></td>
-                    <td><input className="form-control" placeholder="TSM2-AB" value={row.theppamGroupCode} onChange={(e) => { const c = [...plotRows]; c[idx].theppamGroupCode = e.target.value; setPlotRows(c); }} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -632,8 +659,13 @@ export default function PanDataPage() {
           {/* Manager Target Summary */}
           <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 13 }}>
             <strong>Manager Target:</strong>{' '}
-            Width: <strong>{selectedPan?.PanWidthM ?? '—'} m</strong> · Height: <strong>{selectedPan?.PanHeightM ?? '—'} m</strong> ·
-            Vertical Lines: <strong>{selectedPan?.VerticalLines ?? '—'}</strong> · Horizontal Lines: <strong>{selectedPan?.HorizontalLines ?? '—'}</strong>
+            Width: <strong>{selectedPan?.PanWidthM ?? '—'} m</strong> · Height: <strong>{selectedPan?.PanHeightM ?? '—'} m</strong>
+            {!isTheppamPan && (
+              <>
+                {' · '}Vertical Lines: <strong>{selectedPan?.VerticalLines ?? '—'}</strong> · Horizontal Lines: <strong>{selectedPan?.HorizontalLines ?? '—'}</strong>
+              </>
+            )}
+            {' · '}Water Level Target: <strong>{selectedPan?.WaterLevelMinCm ?? '—'} – {selectedPan?.WaterLevelMaxCm ?? '—'} cm</strong>
           </div>
 
           {/* GPS Location Registration Card */}
@@ -697,7 +729,9 @@ export default function PanDataPage() {
           {/* Manager Form */}
           {isManager && (
             <form onSubmit={handleSaveDimensions} style={{ padding: 12, border: '1px solid #cbd5e1', borderRadius: 8 }}>
-              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10 }}>Manager — Set Width, Height &amp; Line Counts</div>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10 }}>
+                Manager — Set Width, Height{isTheppamPan ? '' : ', Line Counts'} &amp; Water Level Target
+              </div>
               <div className="form-grid mb-3">
                 <div className="form-group">
                   <label className="form-label"><Ruler size={12} style={{ display: 'inline' }} /> Width (m) *</label>
@@ -707,13 +741,25 @@ export default function PanDataPage() {
                   <label className="form-label"><Ruler size={12} style={{ display: 'inline' }} /> Height (m) *</label>
                   <input type="number" step="0.01" min="0.1" required className="form-control" value={dimForm.panHeightM} onChange={(e) => setDimForm({ ...dimForm, panHeightM: e.target.value })} />
                 </div>
+                {!isTheppamPan && (
+                  <>
+                    <div className="form-group">
+                      <label className="form-label">Vertical Line Count</label>
+                      <input type="number" min="0" className="form-control" value={dimForm.verticalLines} onChange={(e) => setDimForm({ ...dimForm, verticalLines: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Horizontal Line Count</label>
+                      <input type="number" min="0" className="form-control" value={dimForm.horizontalLines} onChange={(e) => setDimForm({ ...dimForm, horizontalLines: e.target.value })} />
+                    </div>
+                  </>
+                )}
                 <div className="form-group">
-                  <label className="form-label">Vertical Line Count</label>
-                  <input type="number" min="0" className="form-control" value={dimForm.verticalLines} onChange={(e) => setDimForm({ ...dimForm, verticalLines: e.target.value })} />
+                  <label className="form-label">Target Water Level Min (cm) *</label>
+                  <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 10" value={dimForm.waterLevelMinCm} onChange={(e) => setDimForm({ ...dimForm, waterLevelMinCm: e.target.value })} />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Horizontal Line Count</label>
-                  <input type="number" min="0" className="form-control" value={dimForm.horizontalLines} onChange={(e) => setDimForm({ ...dimForm, horizontalLines: e.target.value })} />
+                  <label className="form-label">Target Water Level Max (cm) *</label>
+                  <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 25" value={dimForm.waterLevelMaxCm} onChange={(e) => setDimForm({ ...dimForm, waterLevelMaxCm: e.target.value })} />
                 </div>
               </div>
               <div className="flex-gap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -726,8 +772,12 @@ export default function PanDataPage() {
             </form>
           )}
 
-          {/* Supervisor Entry Form */}
-          {isSupervisor && (
+          {/* Supervisor Entry Form (Locked once submitted for today) */}
+          {isSupervisor && (selectedPan?.LatestEntryId ? (
+            <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: 13, color: '#334155' }}>
+              <strong>Today&apos;s Daily Pan Report Submitted:</strong> This pan is locked for today and cannot be edited again. A new empty form will open tomorrow morning.
+            </div>
+          ) : (
             <form onSubmit={handleSaveSupervisorEntry} style={{ padding: 12, border: '1px solid #0d9488', borderRadius: 8 }}>
               <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10, color: '#0f766e' }}>Supervisor — Enter Daily Pan Readings &amp; Photo Evidence</div>
               <div className="form-grid mb-3">
@@ -747,13 +797,21 @@ export default function PanDataPage() {
                   <label className="form-label">Height (m) *</label>
                   <input type="number" step="0.01" min="0.1" required className="form-control" value={supForm.panHeightM} onChange={(e) => setSupForm({ ...supForm, panHeightM: e.target.value })} />
                 </div>
+                {!isTheppamPan && (
+                  <>
+                    <div className="form-group">
+                      <label className="form-label">Vertical Lines</label>
+                      <input type="number" min="0" className="form-control" value={supForm.completedVerticalLines} onChange={(e) => setSupForm({ ...supForm, completedVerticalLines: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Horizontal Lines</label>
+                      <input type="number" min="0" className="form-control" value={supForm.completedHorizontalLines} onChange={(e) => setSupForm({ ...supForm, completedHorizontalLines: e.target.value })} />
+                    </div>
+                  </>
+                )}
                 <div className="form-group">
-                  <label className="form-label">Vertical Lines</label>
-                  <input type="number" min="0" className="form-control" value={supForm.completedVerticalLines} onChange={(e) => setSupForm({ ...supForm, completedVerticalLines: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Horizontal Lines</label>
-                  <input type="number" min="0" className="form-control" value={supForm.completedHorizontalLines} onChange={(e) => setSupForm({ ...supForm, completedHorizontalLines: e.target.value })} />
+                  <label className="form-label">Water Level (cm) *</label>
+                  <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 15" value={supForm.waterLevelCm} onChange={(e) => setSupForm({ ...supForm, waterLevelCm: e.target.value })} />
                 </div>
                 <div className="form-group">
                   <label className="form-label">Brine Density (°Bé) *</label>
@@ -814,7 +872,7 @@ export default function PanDataPage() {
                 <button type="submit" className="btn btn-teal" disabled={saving}>{saving ? 'Submitting...' : 'Submit & Validate Entry'}</button>
               </div>
             </form>
-          )}
+          ))}
 
           {/* All Data Records & Photo Evidence (Visible to All Roles) */}
           <div>
@@ -830,7 +888,8 @@ export default function PanDataPage() {
                     <tr>
                       <th>Date</th>
                       <th>W × H</th>
-                      <th>V / H Lines</th>
+                      {!isTheppamPan && <th>V / H Lines</th>}
+                      <th>Water (cm)</th>
                       <th>Salt (MT)</th>
                       <th>Density &amp; Photo</th>
                       <th>Temp &amp; Photo</th>
@@ -841,10 +900,11 @@ export default function PanDataPage() {
                     {panRecords.map((rec) => {
                       const recAlert = rec.ValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(rec.ValidationStatus);
                       return (
-                        <tr key={rec.PanEntryId} style={{ background: recAlert ? '#fef2f2' : '#ecfdf5' }}>
+                        <tr key={rec.PanEntryId}>
                           <td>{String(rec.EntryDate).slice(0, 10)}</td>
                           <td>{rec.PanWidthM ?? '-'} × {rec.PanHeightM ?? '-'}</td>
-                          <td>{rec.CompletedVerticalLines ?? '-'} / {rec.CompletedHorizontalLines ?? '-'}</td>
+                          {!isTheppamPan && <td>{rec.CompletedVerticalLines ?? '-'} / {rec.CompletedHorizontalLines ?? '-'}</td>}
+                          <td>{rec.WaterLevelCm ?? '-'}</td>
                           <td>{rec.HarvestedSaltMT ?? '-'}</td>
                           <td>
                             {rec.CurrentDegree ?? '-'}°Bé{' '}
@@ -855,21 +915,17 @@ export default function PanDataPage() {
                             {rec.TemperaturePhotoUrl && <a href={rec.TemperaturePhotoUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', textDecoration: 'underline' }}>[Photo]</a>}
                           </td>
                           <td>
-                            <span
-                              style={{
-                                display: 'inline-block',
-                                padding: '2px 8px',
-                                borderRadius: 999,
-                                fontSize: 11,
-                                fontWeight: 700,
-                                background: recAlert ? '#dc2626' : '#059669',
-                                color: '#ffffff',
-                              }}
-                            >
-                              {recAlert ? 'NOT VALID' : 'MATCHED'}
-                            </span>
-                            {recAlert && rec.InvalidFields && (
-                              <div style={{ fontSize: 10, color: '#b91c1c', marginTop: 3 }}>{rec.InvalidFields}</div>
+                            {recAlert ? (
+                              <>
+                                <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}>
+                                  ALERT
+                                </span>
+                                {rec.InvalidFields && (
+                                  <div style={{ fontSize: 10, color: '#92400e', marginTop: 3 }}>{rec.InvalidFields}</div>
+                                )}
+                              </>
+                            ) : (
+                              <span style={{ fontSize: 11, color: '#64748b' }}>Submitted</span>
                             )}
                           </td>
                         </tr>

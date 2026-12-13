@@ -150,6 +150,21 @@ exports.submitPanEntry = async (req, res, next) => {
       const saltpanId = Number(e.saltpanId);
       const entryDate = e.entryDate || new Date().toISOString().slice(0, 10);
 
+      // Once a Supervisor submits today's entry for a pan, it cannot be edited/re-submitted again
+      if (req.user?.role === 'SUPERVISOR' && !e.isDraft) {
+        const dupToday = await new sql.Request(transaction)
+          .input('saltpanId', sql.Int, saltpanId)
+          .input('entryDate', sql.Date, entryDate)
+          .query(`SELECT TOP 1 PanEntryId FROM dbo.PanDailyEntries WHERE SaltpanId = @saltpanId AND EntryDate = @entryDate AND IsDraft = 0`);
+        if (dupToday.recordset[0]) {
+          await transaction.rollback();
+          return res.status(409).json({
+            success: false,
+            message: "Today's entry for this pan has already been submitted and cannot be edited again.",
+          });
+        }
+      }
+
       // Fetch Pan Master (Manager Width, Height, VerticalLines, HorizontalLines) & effective target sequentially on transaction
       const panMasterRes = await new sql.Request(transaction)
         .input('saltpanId', sql.Int, saltpanId)

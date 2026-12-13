@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Activity, AlertTriangle, ClipboardList, Droplets, Factory, Gauge, Plus, Users } from 'lucide-react';
+import { Activity, AlertTriangle, ClipboardList, Droplets, Factory, Gauge, Plus, Users, Wrench } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import KpiCard from '../components/KpiCard';
 import PageHeader from '../components/PageHeader';
@@ -29,16 +29,16 @@ export default function SupervisorDashboard() {
 
   return (
     <div>
-      {/* ── Compact inline logo banner ── */}
-      <div className="dashboard-logo-banner">
-        <div className="dashboard-logo-banner-left">
-          <img src={sbmLogo} alt="SBM Group of Companies" className="dashboard-logo" />
-          <div className="dashboard-logo-info">
+      {/* ── Centered Top SBM Logo Banner ── */}
+      <div className="dashboard-logo-banner" style={{ justifyContent: 'center', position: 'relative', textAlign: 'center', padding: '14px 20px', marginBottom: 16 }}>
+        <div className="dashboard-logo-banner-left" style={{ flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+          <img src={sbmLogo} alt="SBM Group of Companies" className="dashboard-logo" style={{ height: 54 }} />
+          <div className="dashboard-logo-info" style={{ alignItems: 'center' }}>
             <span className="dashboard-logo-title">SBM SALTPAN ERP</span>
             <span className="dashboard-logo-tagline">Operations Management System</span>
           </div>
         </div>
-        <span className="dashboard-logo-date">{data.today}</span>
+        <span className="dashboard-logo-date" style={{ position: 'absolute', right: 18, top: 14 }}>{data.today}</span>
       </div>
 
       <PageHeader
@@ -46,8 +46,11 @@ export default function SupervisorDashboard() {
         subtitle={`Operational overview for ${data.today} — Assigned Saltpans (${data.assignedSaltpans.length})`}
         actions={
           <>
-            <button type="button" className="btn btn-teal" onClick={() => navigate('/daily-entries')}>
-              <Plus size={15} /> New Daily Report
+            <button type="button" className="btn btn-teal" onClick={() => navigate('/pan-data')}>
+              <Plus size={15} /> Daily Pan Reports
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => navigate('/machinery')}>
+              <Wrench size={15} /> Machinery
             </button>
             <button type="button" className="btn btn-outline" onClick={() => navigate('/water')}>
               <Droplets size={15} /> Water Transfer

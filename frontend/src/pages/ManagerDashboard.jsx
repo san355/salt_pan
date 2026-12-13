@@ -29,16 +29,15 @@ export default function ManagerDashboard() {
 
   return (
     <div>
-      {/* ── Compact inline logo banner ── */}
-      <div className="dashboard-logo-banner">
-        <div className="dashboard-logo-banner-left">
-          <img src={sbmLogo} alt="SBM Group of Companies" className="dashboard-logo" />
-          <div className="dashboard-logo-info">
+      <div className="dashboard-logo-banner" style={{ justifyContent: 'center', position: 'relative', textAlign: 'center', padding: '14px 20px', marginBottom: 16 }}>
+        <div className="dashboard-logo-banner-left" style={{ flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+          <img src={sbmLogo} alt="SBM Group of Companies" className="dashboard-logo" style={{ height: 54 }} />
+          <div className="dashboard-logo-info" style={{ alignItems: 'center' }}>
             <span className="dashboard-logo-title">SBM SALTPAN ERP</span>
             <span className="dashboard-logo-tagline">Operations Management System</span>
           </div>
         </div>
-        <span className="dashboard-logo-date">{data.startDate} — {data.endDate}</span>
+        <span className="dashboard-logo-date" style={{ position: 'absolute', right: 18, top: 14 }}>{data.startDate} — {data.endDate}</span>
       </div>
 
       <PageHeader

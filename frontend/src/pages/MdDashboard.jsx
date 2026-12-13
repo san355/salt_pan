@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import {
+  Activity, AlertTriangle, ArrowRight, CheckCircle2, Factory,
+  FileBarChart, IndianRupee, Layers, Plus, Settings2, Users, Wrench,
+} from 'lucide-react';
 import {
   Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { Activity, Factory, IndianRupee, Layers, Plus, Users } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useToast } from '../hooks/useToast';
 import KpiCard from '../components/KpiCard';
-import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
+import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
-import { formatCurrency, formatNumber, monthStartIso, todayIso } from '../utils/formatters';
+import { formatCurrency, formatDate, formatNumber, monthStartIso, todayIso } from '../utils/formatters';
 import { formatPanLabel } from '../utils/panDisplay';
 import sbmLogo from '../assets/logo.png';
 
@@ -20,12 +23,9 @@ export default function MdDashboard() {
   const [filters] = useState({
     startDate: monthStartIso(),
     endDate: todayIso(),
-    saltpanId: '',
-    productId: '',
-    supervisorId: '',
-    status: '',
   });
-  const [masters, setMasters] = useState({ saltpans: [], products: [], supervisors: [] });
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [saltpans, setSaltpans] = useState([]);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -37,43 +37,46 @@ export default function MdDashboard() {
   const [addAcresForm, setAddAcresForm] = useState({ saltpanId: '', acres: '' });
 
   useEffect(() => {
-    Promise.all([
-      axiosClient.get('/saltpans?limit=100'),
-      axiosClient.get('/products?limit=50'),
-      axiosClient.get('/users?role=SUPERVISOR&limit=50'),
-    ]).then(([pRes, prRes, uRes]) => {
-      setMasters({
-        saltpans: pRes.data.data || [],
-        products: prRes.data.data || [],
-        supervisors: uRes.data.data || [],
-      });
-    }).catch(() => {});
+    axiosClient.get('/saltpans?limit=100')
+      .then((pRes) => {
+        setSaltpans(pRes.data.data || []);
+      })
+      .catch(() => {});
   }, []);
 
-  const loadDashboard = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const params = new URLSearchParams();
-      Object.entries(filters).forEach(([k, v]) => {
-        if (v) params.set(k, v);
-      });
-      const res = await axiosClient.get(`/dashboard/md?${params.toString()}`);
-      setData(res.data.data);
-      if (res.data.data?.kpis) {
-        setLoadInCost(String(res.data.data.kpis.LoadInCostPerMT ?? 10000));
-        setLoadOutCost(String(res.data.data.kpis.LoadOutCostPerMT ?? 10000));
-      }
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [filters]);
-
   useEffect(() => {
-    loadDashboard();
-  }, [loadDashboard]);
+    let active = true;
+    const params = new URLSearchParams();
+    Object.entries(filters).forEach(([key, val]) => {
+      if (val) params.set(key, val);
+    });
+
+    axiosClient
+      .get(`/dashboard/md?${params.toString()}`)
+      .then((res) => {
+        if (!active) return;
+        const payload = res.data.data;
+        setData(payload);
+        setError('');
+        if (payload?.kpis) {
+          setLoadInCost(String(payload.kpis.LoadInCostPerMT ?? 10000));
+          setLoadOutCost(String(payload.kpis.LoadOutCostPerMT ?? 10000));
+        }
+      })
+      .catch((err) => {
+        if (active) setError(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [filters, refreshTick]);
+
+  const reloadDashboard = () => {
+    setLoading(true);
+    setRefreshTick((n) => n + 1);
+  };
 
   const k = data?.kpis || {};
   const c = data?.charts || {};
@@ -81,53 +84,118 @@ export default function MdDashboard() {
 
   return (
     <div>
-      <div className="dashboard-logo-banner" style={{ marginBottom: 16 }}>
-        <div className="dashboard-logo-banner-left">
-          <img src={sbmLogo} alt="SBM Group of Companies" className="dashboard-logo" style={{ height: 52 }} />
-          <div className="dashboard-logo-info">
+      {/* ── Top SBM Heading & Executive Actions ── */}
+      <div className="dashboard-logo-banner" style={{ justifyContent: 'center', position: 'relative', textAlign: 'center', padding: '14px 20px', marginBottom: 16 }}>
+        <div className="dashboard-logo-banner-left" style={{ flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+          <img src={sbmLogo} alt="SBM Group" className="dashboard-logo" style={{ height: 56 }} />
+          <div className="dashboard-logo-info" style={{ alignItems: 'center' }}>
             <span className="dashboard-logo-title">SBM SALTPAN ERP</span>
-            <span className="dashboard-logo-tagline">MD Executive Dashboard</span>
+            <span className="dashboard-logo-tagline">Managing Director Dashboard</span>
           </div>
         </div>
-        <span className="dashboard-logo-date">{filters.startDate} — {filters.endDate}</span>
       </div>
 
-      <PageHeader
-        title="Managing Director — Executive Dashboard"
-        subtitle="Consolidated SBM Group Saltpan Operations, Production, Stock & Financial Overview"
-        actions={
-          <>
-            <button type="button" className="btn btn-primary" onClick={() => setAreaModal(true)}>
-              <Plus size={15} /> Add Area
-            </button>
-            <button type="button" className="btn btn-outline" onClick={() => setAcresModal(true)}>
-              <Plus size={15} /> Add Acres
-            </button>
-          </>
-        }
-      />
+        <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>
+            <Plus size={14} /> Add Area
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => setAcresModal(true)}>
+            <Plus size={14} /> Add Acres
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/exceptions')}>
+            <AlertTriangle size={14} /> Exceptions
+          </button>
+          <button type="button" className="btn btn-teal btn-sm" onClick={() => navigate('/reports')}>
+            <FileBarChart size={14} /> Reports
+          </button>
+        </div>
+      </div>
 
       {error && <div className="alert-banner danger">{error}</div>}
       {loading && !data ? (
-        <div className="state-box">Querying SQL Server 2022 metrics...</div>
+        <div className="state-box">Loading SBM Executive Dashboard metrics...</div>
       ) : (
         <>
+          {/* ── 1. Operations & Saltpan Production Summary ── */}
+          <div className="md-section-header">
+            <div>
+              <div className="md-section-title"><Layers size={16} /> Operations &amp; Saltpan Production</div>
+              <div className="md-section-sub">Areas, Patthy/Theppam status, total salt produced, workforce &amp; approvals</div>
+            </div>
+          </div>
+
           <div className="kpi-grid">
-            <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas · ${formatNumber(k.TotalAcres, 2)} Ac`} icon={Layers} variant="navy" />
+            <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas · ${formatNumber(k.TotalAcres, 2)} Ac`} icon={Layers} variant="navy" onClick={() => navigate('/all-pans')} />
             <KpiCard label="Patthy (Total / Active / Inactive)" value={`${k.TotalPatthy ?? 0} (${k.ActivePatthy ?? 0} / ${k.InactivePatthy ?? 0})`} icon={Layers} />
             <KpiCard label="Theppam (Total / Active / Inactive)" value={`${k.TotalTheppam ?? 0} (${k.ActiveTheppam ?? 0} / ${k.InactiveTheppam ?? 0})`} icon={Layers} />
-            <KpiCard label="Total Salt Production (MT)" value={`${formatNumber(k.TotalSaltProductionMT, 2)} MT`} meta={`Avg ${formatNumber(k.AvgProductionPerAcre, 2)} MT/Acre`} icon={Factory} variant="teal" />
-            <KpiCard label="Active vs Inactive Production" value={`${formatNumber(k.ActivePanProductionMT, 2)} / ${formatNumber(k.InactivePanProductionMT, 2)} MT`} icon={Factory} />
+            <KpiCard label="Total Salt Production" value={`${formatNumber(k.TotalSaltProductionMT, 2)} MT`} meta={`Avg ${formatNumber(k.AvgProductionPerAcre, 2)} MT/Acre`} icon={Factory} variant="teal" onClick={() => navigate('/salt-production')} />
+            <KpiCard label="Active vs Inactive Pan Prod." value={`${formatNumber(k.ActivePanProductionMT, 2)} / ${formatNumber(k.InactivePanProductionMT, 2)} MT`} icon={Factory} />
+            <KpiCard label="Workers Present / Pending Approvals" value={`${k.WorkersPresentToday ?? 0} / ${k.PendingApprovals ?? 0}`} icon={Users} variant={(k.PendingApprovals ?? 0) > 0 ? 'warning' : 'teal'} onClick={() => navigate('/reports')} />
+          </div>
+
+          {/* ── 2. Machinery Status & Repairs Overview ── */}
+          <div className="md-section-header">
+            <div>
+              <div className="md-section-title"><Wrench size={16} /> Machinery Status</div>
+            </div>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/machinery')}>
+              Open Machinery Page <ArrowRight size={13} />
+            </button>
+          </div>
+
+          <div className="kpi-grid">
+            <KpiCard
+              label="Total Number of Machines"
+              value={formatNumber(k.TotalMachines, 0)}
+              meta={`${k.TotalMachineTypes ?? 0} machine type(s)`}
+              icon={Settings2}
+              variant="navy"
+              onClick={() => navigate('/machinery')}
+            />
+            <KpiCard
+              label="Machines Working"
+              value={formatNumber(k.WorkingMachines, 0)}
+              meta={`Not in use: ${formatNumber(k.NotInUseMachines, 0)}`}
+              icon={CheckCircle2}
+              variant="teal"
+              onClick={() => navigate('/machinery')}
+            />
+            <KpiCard
+              label="Given to be Repaired"
+              value={formatNumber(k.RepairMachines, 0)}
+              meta={`Repair Cost: ${formatCurrency(k.TotalMachineRepairCost)}`}
+              icon={Wrench}
+              variant={(k.RepairMachines ?? 0) > 0 ? 'warning' : 'navy'}
+              onClick={() => navigate('/machinery')}
+            />
+            <KpiCard
+              label="Not Working / With Issue"
+              value={formatNumber(k.IssueNotWorkingMachines, 0)}
+              meta={(k.IssueNotWorkingMachines ?? 0) > 0 ? 'Requires attention' : 'All clear'}
+              icon={AlertTriangle}
+              variant={(k.IssueNotWorkingMachines ?? 0) > 0 ? 'danger' : 'teal'}
+              onClick={() => navigate('/machinery')}
+            />
+          </div>
+
+          {/* ── 3. Financials, Loads & MD Cost ── */}
+          <div className="md-section-header">
+            <div>
+              <div className="md-section-title"><IndianRupee size={16} /> Financials, Loads &amp; Stock</div>
+              <div className="md-section-sub">Load In / Load Out costs, production value, stock, sales revenue, expenses &amp; profit/loss</div>
+            </div>
+          </div>
+
+          <div className="kpi-grid">
             <KpiCard label="Incoming Loads (Load In)" value={`${k.IncomingLoads ?? 0} · ${formatNumber(k.IncomingQtyMT, 2)} MT`} meta={`MD Cost: ${formatCurrency(k.IncomingCost)}`} icon={Activity} />
             <KpiCard label="Outgoing Loads (Load Out)" value={`${k.OutgoingLoads ?? 0} · ${formatNumber(k.OutgoingQtyMT, 2)} MT`} meta={`MD Cost: ${formatCurrency(k.OutgoingCost)}`} icon={Activity} />
             <KpiCard label="Total MD Cost" value={formatCurrency(k.TotalMDCost)} meta="Load In + Load Out MD Cost" icon={IndianRupee} variant="navy" />
-            <KpiCard label="Production Value" value={formatCurrency(k.ProductionValue)} meta={`Stock: ${formatNumber(k.TotalSaltStockMT, 2)} MT`} icon={IndianRupee} />
-            <KpiCard label="Sales / Overall Revenue" value={formatCurrency(k.OverallRevenue)} meta={`Expenses: ${formatCurrency(k.OperatingExpenses)}`} icon={IndianRupee} />
+            <KpiCard label="Production Value & Stock" value={formatCurrency(k.ProductionValue)} meta={`Closing Salt Stock: ${formatNumber(k.TotalSaltStockMT, 2)} MT`} icon={IndianRupee} onClick={() => navigate('/inventory')} />
+            <KpiCard label="Sales / Overall Revenue" value={formatCurrency(k.OverallRevenue)} meta={`Operating Expenses: ${formatCurrency(k.OperatingExpenses)}`} icon={IndianRupee} onClick={() => navigate('/expenses')} />
             <KpiCard label="Net Profit / Loss" value={formatCurrency(k.NetProfitLoss)} variant={(k.NetProfitLoss ?? 0) >= 0 ? 'teal' : 'danger'} icon={IndianRupee} />
-            <KpiCard label="Workers Present / Pending Approvals" value={`${k.WorkersPresentToday ?? 0} / ${k.PendingApprovals ?? 0}`} icon={Users} onClick={() => navigate('/reports')} />
           </div>
 
-          {/* MD Cost Configuration (Default ₹10,000 / MT, Separate Load In & Load Out) */}
+          {/* MD Cost Configuration */}
           <div className="card mb-4" style={{ padding: 16 }}>
             <div className="flex-gap" style={{ justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'flex-end' }}>
               <div>
@@ -150,7 +218,7 @@ export default function MdDashboard() {
                     try {
                       await axiosClient.post('/dashboard/md/config', { loadInCostPerMT: Number(loadInCost), loadOutCostPerMT: Number(loadOutCost) });
                       toast.success('MD Load In / Load Out cost updated');
-                      loadDashboard();
+                      reloadDashboard();
                     } catch (err) {
                       toast.error(getErrorMessage(err));
                     }
@@ -162,7 +230,14 @@ export default function MdDashboard() {
             </div>
           </div>
 
-          {/* Monthly & Yearly Production Analytics */}
+          {/* ── 4. Production Analytics & Area Breakdowns ── */}
+          <div className="md-section-header">
+            <div>
+              <div className="md-section-title"><Factory size={16} /> Production Analytics &amp; Area Breakdowns</div>
+              <div className="md-section-sub">Monthly/yearly production trends, area/section output, and recent field reports</div>
+            </div>
+          </div>
+
           <div className="grid-2 mb-4">
             <div className="card">
               <div className="card-header"><span className="card-title">Monthly Salt Production Analytics (MT)</span></div>
@@ -199,7 +274,6 @@ export default function MdDashboard() {
             <div className="card">
               <div className="card-header"><span className="card-title">Area-wise &amp; Acre-wise Salt Production</span></div>
               <DataTable
-                keyField="AreaLocation"
                 rows={t.areaWiseProduction || []}
                 emptyMessage="No area production recorded."
                 columns={[
@@ -214,7 +288,6 @@ export default function MdDashboard() {
             <div className="card">
               <div className="card-header"><span className="card-title">Section-wise (Plot-wise) Production</span></div>
               <DataTable
-                keyField="SectionName"
                 rows={t.sectionWiseProduction || []}
                 emptyMessage="No section production recorded."
                 columns={[
@@ -227,6 +300,38 @@ export default function MdDashboard() {
             </div>
           </div>
 
+          <div className="grid-2 mb-4">
+            <div className="card">
+              <div className="card-header"><span className="card-title">Recent Daily Reports</span></div>
+              <DataTable
+                keyField="DailyEntryId"
+                rows={t.recentDailyReports || []}
+                emptyMessage="No daily reports in selected date range."
+                columns={[
+                  { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
+                  { key: 'PanNumber', label: 'Saltpan' },
+                  { key: 'SupervisorName', label: 'Supervisor' },
+                  { key: 'SaltProductionMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltProductionMT, 2) },
+                  { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
+                ]}
+              />
+            </div>
+
+            <div className="card">
+              <div className="card-header"><span className="card-title">Pending Approvals &amp; Exceptions</span></div>
+              <DataTable
+                keyField="ApprovalId"
+                rows={t.pendingApprovals || []}
+                emptyMessage="No pending approvals."
+                columns={[
+                  { key: 'ModuleName', label: 'Module' },
+                  { key: 'PanNumber', label: 'Saltpan', render: (r) => r.PanNumber || '-' },
+                  { key: 'SubmittedByName', label: 'Submitted By' },
+                  { key: 'CurrentStatus', label: 'Status', render: (r) => <StatusBadge status={r.CurrentStatus} /> },
+                ]}
+              />
+            </div>
+          </div>
         </>
       )}
 
@@ -239,7 +344,7 @@ export default function MdDashboard() {
               toast.success('Area added');
               setAreaModal(false);
               setNewArea({ areaName: '', acres: '10' });
-              loadDashboard();
+              reloadDashboard();
             } catch (err) {
               toast.error(getErrorMessage(err));
             }
@@ -269,7 +374,7 @@ export default function MdDashboard() {
               toast.success('Acres added');
               setAcresModal(false);
               setAddAcresForm({ saltpanId: '', acres: '' });
-              loadDashboard();
+              reloadDashboard();
             } catch (err) {
               toast.error(getErrorMessage(err));
             }
@@ -279,7 +384,7 @@ export default function MdDashboard() {
             <label className="form-label">Select Area / Saltpan *</label>
             <select className="form-control" required value={addAcresForm.saltpanId} onChange={(e) => setAddAcresForm({ ...addAcresForm, saltpanId: e.target.value })}>
               <option value="">Select Area / Pan</option>
-              {masters.saltpans.map((p) => <option key={p.SaltpanId} value={p.SaltpanId}>{formatPanLabel(p)}</option>)}
+              {saltpans.map((p) => <option key={p.SaltpanId} value={p.SaltpanId}>{formatPanLabel(p)}</option>)}
             </select>
           </div>
           <div className="form-group mb-4">
