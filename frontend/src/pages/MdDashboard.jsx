@@ -95,7 +95,7 @@ export default function MdDashboard() {
         </div>
       </div>
 
-        <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+        <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'flex-end', marginBottom: 14 }}>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>
             <Plus size={14} /> Add Area
           </button>
@@ -109,7 +109,6 @@ export default function MdDashboard() {
             <FileBarChart size={14} /> Reports
           </button>
         </div>
-      </div>
 
       {error && <div className="alert-banner danger">{error}</div>}
       {loading && !data ? (
