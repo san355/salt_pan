@@ -640,12 +640,6 @@ exports.submitPanEntry = async (req, res, next) => {
               )
             `);
         }
-        if (densityVal != null) {
-          await new sql.Request(transaction)
-            .input('SaltpanId', sql.Int, saltpanId)
-            .input('Density', sql.Decimal(6, 2), Number(densityVal))
-            .query(`UPDATE dbo.Saltpans SET CurrentBrineDensityBe = @Density, UpdatedAt = SYSUTCDATETIME() WHERE SaltpanId = @SaltpanId`);
-        }
       }
 
       // Save validation results & generate alerts for abnormal readings
