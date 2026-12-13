@@ -50,7 +50,7 @@ export default function ExpensesPage() {
     setLoading(true);
     try {
       const reqs = [axiosClient.get('/expenses?limit=50')];
-      if (['MANAGER', 'MD'].includes(user?.role)) {
+      if (['SUPERVISOR', 'MANAGER', 'MD', 'PA'].includes(user?.role)) {
         reqs.push(axiosClient.get(`/expenses/cost-per-mt?startDate=${monthStartIso()}&endDate=${todayIso()}`));
       }
       const [eRes, sRes] = await Promise.all(reqs);

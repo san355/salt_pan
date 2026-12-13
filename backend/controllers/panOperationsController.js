@@ -1,4 +1,6 @@
 const { getPool, sql } = require('../config/db');
+const { applyStockMovement } = require('../services/stockService');
+const { createNotification } = require('../utils/notificationHelper');
 
 function haversineMeters(lat1, lon1, lat2, lon2) {
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -362,29 +364,69 @@ exports.submitPanEntry = async (req, res, next) => {
       // Map Salt Production value directly to dbo.SaltProduction when not a draft
       const saltMT = Number(e.productionQtyMT ?? e.harvestedSaltMT ?? 0);
       const harvestedMT = Number(e.harvestedSaltMT ?? e.productionQtyMT ?? 0);
+      const autoApprovePan = req.user.role === 'MANAGER' || req.user.role === 'MD';
+      if (autoApprovePan && !e.isDraft) {
+        await new sql.Request(transaction)
+          .input('PanEntryId', sql.Int, panEntryId)
+          .input('UserId', sql.Int, req.user.userId)
+          .query(`UPDATE dbo.PanDailyEntries SET ApprovalStatus = 'APPROVED', ApprovedBy = @UserId, ApprovedAt = SYSUTCDATETIME() WHERE PanEntryId = @PanEntryId`);
+      }
       if (!e.isDraft && (saltMT > 0 || harvestedMT > 0)) {
         const saltProdRes = await new sql.Request(transaction)
           .query(`SELECT TOP 1 ProductId FROM dbo.Products WHERE Category = 'SALT' AND IsActive = 1 ORDER BY ProductId`);
         const saltProductId = saltProdRes.recordset[0]?.ProductId;
         if (saltProductId) {
-          await new sql.Request(transaction)
+          const spStatus = autoApprovePan ? 'APPROVED' : 'SUBMITTED';
+          const spIns = await new sql.Request(transaction)
             .input('ProductionDate', sql.Date, entryDate)
             .input('SaltpanId', sql.Int, saltpanId)
             .input('ProductId', sql.Int, saltProductId)
             .input('ProdQty', sql.Decimal(14, 3), saltMT > 0 ? saltMT : harvestedMT)
             .input('HarvQty', sql.Decimal(14, 3), harvestedMT)
             .input('RecordedBy', sql.Int, req.user.userId)
+            .input('Status', sql.NVarChar(30), spStatus)
             .input('Remarks', sql.NVarChar(500), e.remarks ? `Mapped from Pan Data (#${panEntryId}): ${e.remarks}` : `Mapped from Pan Data (#${panEntryId})`)
             .query(`
               INSERT INTO dbo.SaltProduction (
                 ProductionDate, SaltpanId, ProductId, ProductionQuantityMT, HarvestedQuantityMT,
                 QualityGrade, RecordedBy, Remarks, Status
               )
+              OUTPUT INSERTED.*
               VALUES (
                 @ProductionDate, @SaltpanId, @ProductId, @ProdQty, @HarvQty,
-                'GRADE_A', @RecordedBy, @Remarks, 'SUBMITTED'
+                'GRADE_A', @RecordedBy, @Remarks, @Status
               );
             `);
+          const spRow = spIns.recordset[0];
+          if (spRow && autoApprovePan && Number(spRow.ProductionQuantityMT) > 0) {
+            await applyStockMovement({
+              transaction,
+              productId: saltProductId,
+              saltpanId,
+              transactionType: 'PRODUCTION_RECEIPT',
+              quantityMT: spRow.ProductionQuantityMT,
+              referenceType: 'SaltProduction',
+              referenceId: spRow.SaltProductionId,
+              reason: `Approved pan data salt production (#${panEntryId})`,
+              idempotencyKey: `APPROVE_SALT_${spRow.SaltProductionId}`,
+              userId: req.user.userId,
+              approvedBy: req.user.userId,
+            });
+          } else if (spRow && !autoApprovePan) {
+            const appIns = await new sql.Request(transaction)
+              .input('RecordId', sql.Int, spRow.SaltProductionId)
+              .input('SaltpanId', sql.Int, saltpanId)
+              .input('SubmittedBy', sql.Int, req.user.userId)
+              .query(`
+                INSERT INTO dbo.Approvals (ModuleName, RecordId, SaltpanId, SubmittedBy, CurrentStatus)
+                OUTPUT INSERTED.ApprovalId
+                VALUES ('SaltProduction', @RecordId, @SaltpanId, @SubmittedBy, 'SUBMITTED')
+              `);
+            await new sql.Request(transaction)
+              .input('ApprovalId', sql.Int, appIns.recordset[0].ApprovalId)
+              .input('ActionBy', sql.Int, req.user.userId)
+              .query(`INSERT INTO dbo.ApprovalHistory (ApprovalId, Action, FromStatus, ToStatus, ActionBy, Comments) VALUES (@ApprovalId, 'SUBMITTED', 'DRAFT', 'SUBMITTED', @ActionBy, 'Salt production from Pan Data')`);
+          }
         }
       }
 
@@ -525,6 +567,53 @@ exports.reviewPanEntry = async (req, res, next) => {
             UpdatedAt = SYSUTCDATETIME()
         WHERE PanEntryId = @PanEntryId;
       `);
+
+    if (action === 'APPROVED' || action === 'REJECTED') {
+      const linkedSp = await new sql.Request(transaction)
+        .input('Marker', sql.NVarChar(100), `Mapped from Pan Data (#${panEntryId})%`)
+        .query(`SELECT * FROM dbo.SaltProduction WHERE Remarks LIKE @Marker`);
+      for (const sp of linkedSp.recordset) {
+        await new sql.Request(transaction)
+          .input('SpId', sql.Int, sp.SaltProductionId)
+          .input('Status', sql.NVarChar(30), action)
+          .query(`UPDATE dbo.SaltProduction SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE SaltProductionId = @SpId`);
+        await new sql.Request(transaction)
+          .input('RecordId', sql.Int, sp.SaltProductionId)
+          .input('Status', sql.NVarChar(30), action)
+          .input('UserId', sql.Int, req.user.userId)
+          .query(`
+            UPDATE dbo.Approvals
+            SET CurrentStatus = @Status, ActionBy = @UserId, ActionAt = SYSUTCDATETIME(), UpdatedAt = SYSUTCDATETIME()
+            WHERE ModuleName = 'SaltProduction' AND RecordId = @RecordId AND CurrentStatus IN ('SUBMITTED', 'UNDER_REVIEW')
+          `);
+        if (action === 'APPROVED' && Number(sp.ProductionQuantityMT) > 0) {
+          await applyStockMovement({
+            transaction,
+            productId: sp.ProductId,
+            saltpanId: sp.SaltpanId,
+            transactionType: 'PRODUCTION_RECEIPT',
+            quantityMT: sp.ProductionQuantityMT,
+            referenceType: 'SaltProduction',
+            referenceId: sp.SaltProductionId,
+            reason: `Manager approved pan data salt production (#${panEntryId})`,
+            idempotencyKey: `APPROVE_SALT_${sp.SaltProductionId}`,
+            userId: req.user.userId,
+            approvedBy: req.user.userId,
+          });
+        }
+      }
+      if (action === 'APPROVED') {
+        await createNotification({
+          transaction,
+          roleTarget: 'MD',
+          title: `Pan Entry #${panEntryId} Approved`,
+          message: `Manager ${req.user.fullName} approved Pan Data entry #${panEntryId}. Mapped to MD Dashboard.`,
+          notificationType: 'APPROVAL',
+          relatedModule: 'PanDailyEntries',
+          relatedRecordId: panEntryId,
+        });
+      }
+    }
 
     await transaction.commit();
     res.json({ success: true, message: `Entry ${action.toLowerCase()} successfully` });

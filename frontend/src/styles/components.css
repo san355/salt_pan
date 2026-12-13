@@ -811,8 +811,10 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 12px 20px;
-  margin-bottom: 16px;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 18px;
+  margin-bottom: 14px;
   background: linear-gradient(135deg, #fff8f8 0%, #fffdf4 100%);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -837,8 +839,9 @@
 }
 
 .dashboard-logo {
-  width: 140px;
-  height: auto;
+  width: auto;
+  height: 48px;
+  object-fit: contain;
   display: block;
   flex-shrink: 0;
 }
@@ -1197,4 +1200,97 @@
   min-width: 112px;
   padding: 4px 6px;
   font-size: 11px;
+}
+
+.md-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 18px 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.md-section-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.md-section-sub {
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+/* ── Global Mobile Responsiveness ────────────────────────── */
+@media (max-width: 768px) {
+  .page-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .page-header .flex-gap,
+  .card-header,
+  .toolbar-row,
+  .filter-bar {
+    flex-wrap: wrap;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 10px;
+  }
+  .kpi-value {
+    font-size: 17px;
+    word-break: break-word;
+  }
+  .table-wrap {
+    -webkit-overflow-scrolling: touch;
+  }
+  .erp-table th,
+  .erp-table td {
+    padding: 7px 8px;
+    font-size: 12px;
+  }
+  .tab-bar {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+  .tab-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .modal-backdrop {
+    padding: 8px;
+  }
+  .modal-box,
+  .modal-box.narrow,
+  .modal-box.wide {
+    max-width: 100%;
+    max-height: 94vh;
+    border-radius: var(--radius-lg);
+  }
+  .modal-header,
+  .modal-footer {
+    padding: 12px 14px;
+  }
+  .modal-body {
+    padding: 14px;
+  }
+  .pan-grid-board {
+    -webkit-overflow-scrolling: touch;
+    padding: 10px;
+  }
+  .md-ai-corner-box {
+    right: 8px;
+    left: 8px;
+    bottom: 8px;
+    width: auto !important;
+  }
 }

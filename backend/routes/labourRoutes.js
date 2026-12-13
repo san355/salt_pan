@@ -6,13 +6,13 @@ const validate = require('../middleware/validate');
 const ctrl = require('../controllers/labourController');
 const { attendanceSchema, workAllocationSchema } = require('../validations/operationsValidation');
 
-router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD'));
+router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'));
 
 router.get('/attendance', ctrl.listAttendance);
 router.get('/attendance/absence-summary', ctrl.getAbsenceSummary);
 router.post('/attendance', requireRoles('SUPERVISOR'), validate(attendanceSchema), ctrl.markAttendance);
 router.post('/attendance/absence', requireRoles('SUPERVISOR', 'MANAGER'), ctrl.recordOrUpdateAbsence);
-router.get('/labour/area-supervisors', requireRoles('MANAGER', 'MD', 'ADMIN'), ctrl.getAreaSupervisors);
+router.get('/labour/area-supervisors', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getAreaSupervisors);
 
 router.get('/work-allocations', ctrl.listWorkAllocations);
 router.post('/work-allocations', requireRoles('SUPERVISOR'), validate(workAllocationSchema), ctrl.createWorkAllocation);

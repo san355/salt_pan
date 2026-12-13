@@ -18,8 +18,8 @@ const NAV_GROUPS = [
     label: 'Main',
     items: [
       { to: '/dashboard',     label: 'Dashboard',           icon: LayoutDashboard, roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/daily-entries', label: 'Daily Reports',       icon: ClipboardList,   roles: ['MANAGER','MD','PA'] },
-      { to: '/approvals',     label: 'Approvals',           icon: CheckSquare,     roles: ['MANAGER'] },
+      { to: '/daily-entries', label: 'Daily Reports',       icon: ClipboardList,   roles: ['MANAGER','PA'] },
+      { to: '/approvals',     label: 'Approvals',           icon: CheckSquare,     roles: ['MANAGER','MD','PA'] },
       { to: '/reports',       label: 'Reports',             icon: FileBarChart,    roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/plot-entries',  label: 'Alerts & Reminder',   icon: Bell,            roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/pan-data',      label: 'Daily Pan Reports',   icon: MapPin,          roles: ['SUPERVISOR','MANAGER','MD','PA'] },
@@ -31,20 +31,20 @@ const NAV_GROUPS = [
   {
     label: 'Operations',
     items: [
-      { to: '/water',           label: 'Water Management',  icon: Droplets,        roles: ['SUPERVISOR','MANAGER','MD'] },
-      { to: '/density',         label: 'Brine & Weather',   icon: Gauge,           roles: ['SUPERVISOR','MANAGER','MD'] },
-      { to: '/gypsum',          label: 'Gypsum',            icon: Activity,        roles: ['SUPERVISOR','MANAGER','MD'] },
-      { to: '/salt-production', label: 'Salt Production',   icon: Factory,         roles: ['SUPERVISOR','MANAGER','MD'] },
-      { to: '/labour',          label: 'Labour & Wages',    icon: Users,           roles: ['SUPERVISOR','MANAGER','MD'] },
-      { to: '/machinery',       label: 'Machinery',         icon: Wrench,          roles: ['SUPERVISOR','MANAGER','MD'] },
+      { to: '/water',           label: 'Water Management',  icon: Droplets,        roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/density',         label: 'Brine & Weather',   icon: Gauge,           roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/gypsum',          label: 'Gypsum',            icon: Activity,        roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/salt-production', label: 'Salt Production',   icon: Factory,         roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/labour',          label: 'Labour & Wages',    icon: Users,           roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/machinery',       label: 'Machinery',         icon: Wrench,          roles: ['SUPERVISOR','MANAGER','MD','PA'] },
     ],
   },
   {
     label: 'Finance & Stock',
     items: [
-      { to: '/inventory', label: 'Inventory',            icon: Boxes,       roles: ['MANAGER','MD'] },
-      { to: '/dispatch',  label: 'Dispatch & Customers', icon: Truck,       roles: ['MANAGER','MD'] },
-      { to: '/expenses',  label: 'Expenses & Accounts',  icon: IndianRupee, roles: ['MANAGER','MD'] },
+      { to: '/inventory', label: 'Inventory',            icon: Boxes,       roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/dispatch',  label: 'Dispatch & Customers', icon: Truck,       roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/expenses',  label: 'Expenses & Accounts',  icon: IndianRupee, roles: ['SUPERVISOR','MANAGER','MD','PA'] },
     ],
   },
 ];
@@ -247,20 +247,9 @@ export default function ErpLayout() {
             </nav>
           </div>
 
-          <div
-            style={{
-              position: 'absolute',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              pointerEvents: 'none',
-            }}
-          >
-            <img src={sbmLogo} alt="SBM Group" style={{ height: 28, objectFit: 'contain' }} />
-            <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: '#0f2942', whiteSpace: 'nowrap', lineHeight: 1.1 }}>
+          <div className="topbar-center-brand">
+            <img src={sbmLogo} alt="SBM Group" className="topbar-center-logo-img" />
+            <span className="topbar-center-brand-text">
               SBM SALTPAN ERP
             </span>
           </div>

@@ -77,6 +77,7 @@ async function listUsers(req, res, next) {
 async function createUser(req, res, next) {
   try {
     const { employeeId, username, email, fullName, password, roleName, assignedSaltpanIds } = req.body;
+    const effectiveEmail = (email && email.trim()) ? email.trim() : `${username.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')}@sbmgroup.in`;
     const passwordHash = await bcrypt.hash(password, 10);
 
     const createdUser = await withTransaction(async (tx, s) => {
@@ -88,7 +89,7 @@ async function createUser(req, res, next) {
       const insertRes = await new s.Request(tx)
         .input('EmployeeId', s.Int, employeeId || null)
         .input('Username', s.NVarChar(60), username)
-        .input('Email', s.NVarChar(150), email)
+        .input('Email', s.NVarChar(150), effectiveEmail)
         .input('FullName', s.NVarChar(120), fullName)
         .input('PasswordHash', s.NVarChar(255), passwordHash)
         .input('RoleId', s.Int, roleRes.recordset[0].RoleId)
@@ -119,7 +120,7 @@ async function createUser(req, res, next) {
         action: 'CREATE',
         module: 'Users',
         recordId: newUser.UserId,
-        newValue: { username, email, fullName, roleName, assignedSaltpanIds },
+        newValue: { username, email: effectiveEmail, fullName, roleName, assignedSaltpanIds },
         ipAddress: req.clientIp,
       });
 
@@ -156,7 +157,7 @@ async function updateUser(req, res, next) {
       await new s.Request(tx)
         .input('UserId', s.Int, targetUserId)
         .input('FullName', s.NVarChar(120), fullName ?? existing.FullName)
-        .input('Email', s.NVarChar(150), email ?? existing.Email)
+        .input('Email', s.NVarChar(150), (email && email.trim()) ? email.trim() : existing.Email)
         .input('RoleId', s.Int, nextRoleId)
         .input('EmployeeId', s.Int, employeeId !== undefined ? employeeId : existing.EmployeeId)
         .input('IsActive', s.Bit, isActive !== undefined ? (isActive ? 1 : 0) : existing.IsActive)

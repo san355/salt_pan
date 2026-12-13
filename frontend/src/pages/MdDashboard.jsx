@@ -114,12 +114,12 @@ export default function MdDashboard() {
           </div>
 
           <div className="kpi-grid">
-            <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas · ${formatNumber(k.TotalAcres, 2)} Ac`} icon={Layers} variant="navy" onClick={() => navigate('/all-pans')} />
-            <KpiCard label="Patthy (Total / Active / Inactive)" value={`${k.TotalPatthy ?? 0} (${k.ActivePatthy ?? 0} / ${k.InactivePatthy ?? 0})`} icon={Layers} />
-            <KpiCard label="Theppam (Total / Active / Inactive)" value={`${k.TotalTheppam ?? 0} (${k.ActiveTheppam ?? 0} / ${k.InactiveTheppam ?? 0})`} icon={Layers} />
+            <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas · ${formatNumber(k.TotalAcres, 2)} Ac`} icon={Layers} variant="navy" onClick={() => navigate('/pan-data')} />
+            <KpiCard label="Patthy (Total / Active / Inactive)" value={`${k.TotalPatthy ?? 0} (${k.ActivePatthy ?? 0} / ${k.InactivePatthy ?? 0})`} icon={Layers} onClick={() => navigate('/pan-data')} />
+            <KpiCard label="Theppam (Total / Active / Inactive)" value={`${k.TotalTheppam ?? 0} (${k.ActiveTheppam ?? 0} / ${k.InactiveTheppam ?? 0})`} icon={Layers} onClick={() => navigate('/pan-data')} />
             <KpiCard label="Total Salt Production" value={`${formatNumber(k.TotalSaltProductionMT, 2)} MT`} meta={`Avg ${formatNumber(k.AvgProductionPerAcre, 2)} MT/Acre`} icon={Factory} variant="teal" onClick={() => navigate('/salt-production')} />
-            <KpiCard label="Active vs Inactive Pan Prod." value={`${formatNumber(k.ActivePanProductionMT, 2)} / ${formatNumber(k.InactivePanProductionMT, 2)} MT`} icon={Factory} />
-            <KpiCard label="Workers Present / Pending Approvals" value={`${k.WorkersPresentToday ?? 0} / ${k.PendingApprovals ?? 0}`} icon={Users} variant={(k.PendingApprovals ?? 0) > 0 ? 'warning' : 'teal'} onClick={() => navigate('/reports')} />
+            <KpiCard label="Active vs Inactive Pan Prod." value={`${formatNumber(k.ActivePanProductionMT, 2)} / ${formatNumber(k.InactivePanProductionMT, 2)} MT`} icon={Factory} onClick={() => navigate('/salt-production')} />
+            <KpiCard label="Workers Present / Pending Approvals" value={`${k.WorkersPresentToday ?? 0} / ${k.PendingApprovals ?? 0}`} icon={Users} variant={(k.PendingApprovals ?? 0) > 0 ? 'warning' : 'teal'} onClick={() => navigate((k.PendingApprovals ?? 0) > 0 ? '/approvals' : '/labour')} />
           </div>
 
           {/* ── 2. Machinery Status & Repairs Overview ── */}
@@ -176,12 +176,12 @@ export default function MdDashboard() {
           </div>
 
           <div className="kpi-grid">
-            <KpiCard label="Incoming Loads (Load In)" value={`${k.IncomingLoads ?? 0} · ${formatNumber(k.IncomingQtyMT, 2)} MT`} meta={`MD Cost: ${formatCurrency(k.IncomingCost)}`} icon={Activity} />
-            <KpiCard label="Outgoing Loads (Load Out)" value={`${k.OutgoingLoads ?? 0} · ${formatNumber(k.OutgoingQtyMT, 2)} MT`} meta={`MD Cost: ${formatCurrency(k.OutgoingCost)}`} icon={Activity} />
-            <KpiCard label="Total MD Cost" value={formatCurrency(k.TotalMDCost)} meta="Load In + Load Out MD Cost" icon={IndianRupee} variant="navy" />
+            <KpiCard label="Incoming Loads (Load In)" value={`${k.IncomingLoads ?? 0} · ${formatNumber(k.IncomingQtyMT, 2)} MT`} meta={`MD Cost: ${formatCurrency(k.IncomingCost)}`} icon={Activity} onClick={() => navigate('/inventory')} />
+            <KpiCard label="Outgoing Loads (Load Out)" value={`${k.OutgoingLoads ?? 0} · ${formatNumber(k.OutgoingQtyMT, 2)} MT`} meta={`MD Cost: ${formatCurrency(k.OutgoingCost)}`} icon={Activity} onClick={() => navigate('/dispatch')} />
+            <KpiCard label="Total MD Cost" value={formatCurrency(k.TotalMDCost)} meta="Load In + Load Out MD Cost" icon={IndianRupee} variant="navy" onClick={() => navigate('/expenses')} />
             <KpiCard label="Production Value & Stock" value={formatCurrency(k.ProductionValue)} meta={`Closing Salt Stock: ${formatNumber(k.TotalSaltStockMT, 2)} MT`} icon={IndianRupee} onClick={() => navigate('/inventory')} />
             <KpiCard label="Sales / Overall Revenue" value={formatCurrency(k.OverallRevenue)} meta={`Operating Expenses: ${formatCurrency(k.OperatingExpenses)}`} icon={IndianRupee} onClick={() => navigate('/expenses')} />
-            <KpiCard label="Net Profit / Loss" value={formatCurrency(k.NetProfitLoss)} variant={(k.NetProfitLoss ?? 0) >= 0 ? 'teal' : 'danger'} icon={IndianRupee} />
+            <KpiCard label="Net Profit / Loss" value={formatCurrency(k.NetProfitLoss)} variant={(k.NetProfitLoss ?? 0) >= 0 ? 'teal' : 'danger'} icon={IndianRupee} onClick={() => navigate('/expenses')} />
           </div>
 
           {/* MD Cost Configuration */}
@@ -228,7 +228,7 @@ export default function MdDashboard() {
           </div>
 
           <div className="grid-2 mb-4">
-            <div className="card">
+            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/salt-production')}>
               <div className="card-header"><span className="card-title">Monthly Salt Production Analytics (MT)</span></div>
               <div className="card-body chart-box">
                 <ResponsiveContainer>
@@ -243,7 +243,7 @@ export default function MdDashboard() {
               </div>
             </div>
 
-            <div className="card">
+            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/salt-production')}>
               <div className="card-header"><span className="card-title">Yearly Salt Production Analytics (MT)</span></div>
               <div className="card-body chart-box">
                 <ResponsiveContainer>
@@ -260,7 +260,7 @@ export default function MdDashboard() {
           </div>
 
           <div className="grid-2 mb-4">
-            <div className="card">
+            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/pan-data')}>
               <div className="card-header"><span className="card-title">Area-wise &amp; Acre-wise Salt Production</span></div>
               <DataTable
                 rows={t.areaWiseProduction || []}
@@ -274,7 +274,7 @@ export default function MdDashboard() {
               />
             </div>
 
-            <div className="card">
+            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/pan-data')}>
               <div className="card-header"><span className="card-title">Section-wise (Plot-wise) Production</span></div>
               <DataTable
                 rows={t.sectionWiseProduction || []}
@@ -290,7 +290,7 @@ export default function MdDashboard() {
           </div>
 
           <div className="grid-2 mb-4">
-            <div className="card">
+            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/reports')}>
               <div className="card-header"><span className="card-title">Recent Daily Reports</span></div>
               <DataTable
                 keyField="DailyEntryId"
@@ -306,7 +306,7 @@ export default function MdDashboard() {
               />
             </div>
 
-            <div className="card">
+            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/approvals')}>
               <div className="card-header"><span className="card-title">Pending Approvals &amp; Exceptions</span></div>
               <DataTable
                 keyField="ApprovalId"

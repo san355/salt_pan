@@ -20,7 +20,6 @@ export default function AdminUsersSettingsPage() {
   const [editingUser, setEditingUser] = useState(null);
   const [uForm, setUForm] = useState({
     username: '',
-    email: '',
     fullName: '',
     password: '',
     roleName: 'SUPERVISOR',
@@ -53,7 +52,7 @@ export default function AdminUsersSettingsPage() {
 
   const openCreateUser = () => {
     setEditingUser(null);
-    setUForm({ username: '', email: '', fullName: '', password: '', roleName: 'SUPERVISOR', isActive: true, assignedSaltpanIds: [] });
+    setUForm({ username: '', fullName: '', password: '', roleName: 'SUPERVISOR', isActive: true, assignedSaltpanIds: [] });
     setUserModal(true);
   };
 
@@ -61,7 +60,6 @@ export default function AdminUsersSettingsPage() {
     setEditingUser(u);
     setUForm({
       username: u.Username,
-      email: u.Email,
       fullName: u.FullName,
       password: '',
       roleName: u.RoleName,
@@ -86,7 +84,6 @@ export default function AdminUsersSettingsPage() {
       if (editingUser) {
         await axiosClient.put(`/users/${editingUser.UserId}`, {
           fullName: uForm.fullName,
-          email: uForm.email,
           roleName: uForm.roleName,
           isActive: uForm.isActive,
           assignedSaltpanIds: uForm.assignedSaltpanIds,
@@ -157,7 +154,6 @@ export default function AdminUsersSettingsPage() {
             columns={[
               { key: 'Username', label: 'Username' },
               { key: 'FullName', label: 'Full Name' },
-              { key: 'Email', label: 'Email' },
               { key: 'RoleName', label: 'Role', render: (r) => <StatusBadge status={r.RoleName} /> },
               { key: 'assignedSaltpans', label: 'Assigned Saltpans', render: (r) => r.assignedSaltpans?.map((p) => p.PanNumber).join(', ') || 'All / None' },
               { key: 'IsActive', label: 'Status', render: (r) => <StatusBadge status={r.IsActive ? 'ACTIVE' : 'INACTIVE'} /> },
@@ -215,12 +211,12 @@ export default function AdminUsersSettingsPage() {
               </>
             )}
             <div className="form-group"><label className="form-label">Full Name *</label><input className="form-control" required value={uForm.fullName} onChange={(e) => setUForm({ ...uForm, fullName: e.target.value })} /></div>
-            <div className="form-group"><label className="form-label">Email *</label><input type="email" className="form-control" required value={uForm.email} onChange={(e) => setUForm({ ...uForm, email: e.target.value })} /></div>
             <div className="form-group">
               <label className="form-label">Role *</label>
               <select className="form-control" value={uForm.roleName} onChange={(e) => setUForm({ ...uForm, roleName: e.target.value })}>
                 <option value="SUPERVISOR">SUPERVISOR</option>
                 <option value="MANAGER">MANAGER</option>
+                <option value="PA">PA</option>
                 <option value="MD">MD</option>
               </select>
             </div>

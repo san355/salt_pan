@@ -27,16 +27,16 @@ const adminResetPasswordSchema = z.object({
 const createUserSchema = z.object({
   employeeId: z.number().int().positive().nullable().optional(),
   username: z.string().trim().min(3).max(60),
-  email: z.string().trim().email().max(150),
+  email: z.string().trim().email().max(150).nullable().optional().or(z.literal('')),
   fullName: z.string().trim().min(2).max(120),
   password: z.string().min(8, 'Password must be at least 8 characters'),
-  roleName: z.enum(['SUPERVISOR', 'MANAGER', 'MD']),
+  roleName: z.enum(['SUPERVISOR', 'MANAGER', 'MD', 'PA']),
   assignedSaltpanIds: z.array(z.number().int().positive()).optional().default([]),
 });
 
 const updateUserSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
-  email: z.string().trim().email().max(150).optional(),
+  email: z.string().trim().email().max(150).nullable().optional().or(z.literal('')),
   roleName: z.enum(['SUPERVISOR', 'MANAGER', 'MD', 'PA']).optional(),
   employeeId: z.number().int().positive().nullable().optional(),
   isActive: z.boolean().optional(),

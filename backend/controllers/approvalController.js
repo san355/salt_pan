@@ -165,6 +165,15 @@ async function approveRecord(req, res, next) {
       }
 
       // Post stock movements on approval for SaltProduction & GypsumEntries
+      if (app.ModuleName === 'SaltProduction' && src.Remarks) {
+        const m = String(src.Remarks).match(/Mapped from Pan Data \(#(\d+)\)/);
+        if (m) {
+          await new s.Request(tx)
+            .input('PanEntryId', s.Int, parseInt(m[1], 10))
+            .input('UserId', s.Int, req.user.userId)
+            .query(`UPDATE dbo.PanDailyEntries SET ApprovalStatus = 'APPROVED', ValidationStatus = 'APPROVED', ApprovedBy = @UserId, ApprovedAt = SYSUTCDATETIME(), UpdatedAt = SYSUTCDATETIME() WHERE PanEntryId = @PanEntryId`);
+        }
+      }
       if (app.ModuleName === 'SaltProduction' && Number(src.ProductionQuantityMT) > 0) {
         await applyStockMovement({
           transaction: tx,
@@ -198,6 +207,17 @@ async function approveRecord(req, res, next) {
         }
       }
 
+      if (app.ModuleName === 'SaltProduction') {
+        const spRes = await new s.Request(tx).input('RecordId', s.Int, app.RecordId).query(`SELECT Remarks FROM dbo.SaltProduction WHERE SaltProductionId = @RecordId`);
+        const m = String(spRes.recordset[0]?.Remarks || '').match(/Mapped from Pan Data \(#(\d+)\)/);
+        if (m) {
+          await new s.Request(tx)
+            .input('PanEntryId', s.Int, parseInt(m[1], 10))
+            .input('UserId', s.Int, req.user.userId)
+            .input('Reason', s.NVarChar(500), reason)
+            .query(`UPDATE dbo.PanDailyEntries SET ApprovalStatus = 'REJECTED', ValidationStatus = 'REJECTED', ApprovedBy = @UserId, ApprovedAt = SYSUTCDATETIME(), ManagerRemarks = @Reason, UpdatedAt = SYSUTCDATETIME() WHERE PanEntryId = @PanEntryId`);
+        }
+      }
       await new s.Request(tx)
         .input('Id', s.Int, id)
         .input('UserId', s.Int, req.user.userId)
@@ -222,6 +242,16 @@ async function approveRecord(req, res, next) {
         userId: app.SubmittedBy,
         title: `${app.ModuleName} Approved`,
         message: `Your submission #${app.RecordId} was approved by ${req.user.fullName}.`,
+        notificationType: 'APPROVAL',
+        relatedModule: app.ModuleName,
+        relatedRecordId: app.RecordId,
+      });
+
+      await createNotification({
+        transaction: tx,
+        roleTarget: 'MD',
+        title: `${app.ModuleName} Approved`,
+        message: `${app.ModuleName} #${app.RecordId} approved by ${req.user.fullName} and mapped to MD Dashboard.`,
         notificationType: 'APPROVAL',
         relatedModule: app.ModuleName,
         relatedRecordId: app.RecordId,
@@ -279,6 +309,17 @@ async function rejectRecord(req, res, next) {
           .query(`UPDATE dbo.${meta.table} SET Status = 'REJECTED', UpdatedAt = SYSUTCDATETIME() WHERE ${meta.pk} = @RecordId`);
       }
 
+      if (app.ModuleName === 'SaltProduction') {
+        const spRes = await new s.Request(tx).input('RecordId', s.Int, app.RecordId).query(`SELECT Remarks FROM dbo.SaltProduction WHERE SaltProductionId = @RecordId`);
+        const m = String(spRes.recordset[0]?.Remarks || '').match(/Mapped from Pan Data \(#(\d+)\)/);
+        if (m) {
+          await new s.Request(tx)
+            .input('PanEntryId', s.Int, parseInt(m[1], 10))
+            .input('UserId', s.Int, req.user.userId)
+            .input('Reason', s.NVarChar(500), reason)
+            .query(`UPDATE dbo.PanDailyEntries SET ApprovalStatus = 'REJECTED', ValidationStatus = 'REJECTED', ApprovedBy = @UserId, ApprovedAt = SYSUTCDATETIME(), ManagerRemarks = @Reason, UpdatedAt = SYSUTCDATETIME() WHERE PanEntryId = @PanEntryId`);
+        }
+      }
       await new s.Request(tx)
         .input('Id', s.Int, id)
         .input('UserId', s.Int, req.user.userId)
@@ -305,6 +346,16 @@ async function rejectRecord(req, res, next) {
         title: `${app.ModuleName} Rejected`,
         message: `Submission #${app.RecordId} was rejected by ${req.user.fullName}. Reason: ${reason}`,
         notificationType: 'REJECTION',
+        relatedModule: app.ModuleName,
+        relatedRecordId: app.RecordId,
+      });
+
+      await createNotification({
+        transaction: tx,
+        roleTarget: 'MD',
+        title: `${app.ModuleName} Approved`,
+        message: `${app.ModuleName} #${app.RecordId} approved by ${req.user.fullName} and mapped to MD Dashboard.`,
+        notificationType: 'APPROVAL',
         relatedModule: app.ModuleName,
         relatedRecordId: app.RecordId,
       });
@@ -402,6 +453,16 @@ async function requestCorrection(req, res, next) {
         notificationType: 'CORRECTION',
         relatedModule: moduleName,
         relatedRecordId: recordId,
+      });
+
+      await createNotification({
+        transaction: tx,
+        roleTarget: 'MD',
+        title: `${app.ModuleName} Approved`,
+        message: `${app.ModuleName} #${app.RecordId} approved by ${req.user.fullName} and mapped to MD Dashboard.`,
+        notificationType: 'APPROVAL',
+        relatedModule: app.ModuleName,
+        relatedRecordId: app.RecordId,
       });
 
       await logAudit({
@@ -520,7 +581,17 @@ async function authorizeCorrection(req, res, next) {
           }
         }
 
-        await logAudit({
+        await createNotification({
+        transaction: tx,
+        roleTarget: 'MD',
+        title: `${app.ModuleName} Approved`,
+        message: `${app.ModuleName} #${app.RecordId} approved by ${req.user.fullName} and mapped to MD Dashboard.`,
+        notificationType: 'APPROVAL',
+        relatedModule: app.ModuleName,
+        relatedRecordId: app.RecordId,
+      });
+
+      await logAudit({
           transaction: tx,
           userId: req.user.userId,
           username: req.user.username,
@@ -538,7 +609,17 @@ async function authorizeCorrection(req, res, next) {
           .input('RecordId', s.Int, app.RecordId)
           .query(`UPDATE dbo.${meta.table} SET Status = 'APPROVED', UpdatedAt = SYSUTCDATETIME() WHERE ${meta.pk} = @RecordId`);
 
-        await logAudit({
+        await createNotification({
+        transaction: tx,
+        roleTarget: 'MD',
+        title: `${app.ModuleName} Approved`,
+        message: `${app.ModuleName} #${app.RecordId} approved by ${req.user.fullName} and mapped to MD Dashboard.`,
+        notificationType: 'APPROVAL',
+        relatedModule: app.ModuleName,
+        relatedRecordId: app.RecordId,
+      });
+
+      await logAudit({
           transaction: tx,
           userId: req.user.userId,
           username: req.user.username,
@@ -550,6 +631,17 @@ async function authorizeCorrection(req, res, next) {
         });
       }
 
+      if (app.ModuleName === 'SaltProduction') {
+        const spRes = await new s.Request(tx).input('RecordId', s.Int, app.RecordId).query(`SELECT Remarks FROM dbo.SaltProduction WHERE SaltProductionId = @RecordId`);
+        const m = String(spRes.recordset[0]?.Remarks || '').match(/Mapped from Pan Data \(#(\d+)\)/);
+        if (m) {
+          await new s.Request(tx)
+            .input('PanEntryId', s.Int, parseInt(m[1], 10))
+            .input('UserId', s.Int, req.user.userId)
+            .input('Reason', s.NVarChar(500), reason)
+            .query(`UPDATE dbo.PanDailyEntries SET ApprovalStatus = 'REJECTED', ValidationStatus = 'REJECTED', ApprovedBy = @UserId, ApprovedAt = SYSUTCDATETIME(), ManagerRemarks = @Reason, UpdatedAt = SYSUTCDATETIME() WHERE PanEntryId = @PanEntryId`);
+        }
+      }
       await new s.Request(tx)
         .input('Id', s.Int, id)
         .input('UserId', s.Int, req.user.userId)

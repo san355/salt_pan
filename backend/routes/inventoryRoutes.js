@@ -6,9 +6,9 @@ const validate = require('../middleware/validate');
 const ctrl = require('../controllers/inventoryController');
 const { stockAdjustSchema, dispatchSchema } = require('../validations/operationsValidation');
 
-router.use('/stock', authenticate, requireRoles('MANAGER', 'MD'));
-router.use('/stock-transactions', authenticate, requireRoles('MANAGER', 'MD'));
-router.use('/dispatch', authenticate, requireRoles('MANAGER', 'MD'));
+router.use('/stock', authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'));
+router.use('/stock-transactions', authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'));
+router.use('/dispatch', authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'));
 
 router.get('/stock', ctrl.getStock);
 router.get('/stock/verifications', ctrl.listStockVerifications);

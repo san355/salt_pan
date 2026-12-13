@@ -5,6 +5,134 @@ const { createNotification } = require('../utils/notificationHelper');
 const { parsePagination, paginatedResponse } = require('../utils/queryPagination');
 const { getSaltpanScopeFilter, hasSaltpanAccess } = require('../middleware/rbac');
 
+async function syncRepairCostToExpenseRegister({
+  tx,
+  s,
+  repairCost,
+  expenseDate,
+  saltpanId,
+  vendorName,
+  referenceNumber,
+  description,
+  remarks,
+  userId,
+  autoApprove,
+}) {
+  const amount = Number(repairCost || 0);
+  if (!(amount > 0)) return null;
+
+  const existingRes = await new s.Request(tx)
+    .input('ReferenceNumber', s.NVarChar(80), referenceNumber)
+    .query(`SELECT TOP 1 ExpenseId FROM dbo.ExpenseRegister WHERE ReferenceNumber = @ReferenceNumber`);
+
+  const expDate = expenseDate ? new Date(expenseDate) : new Date();
+
+  if (existingRes.recordset[0]) {
+    const expenseId = existingRes.recordset[0].ExpenseId;
+    const upd = await new s.Request(tx)
+      .input('ExpenseId', s.Int, expenseId)
+      .input('ExpenseDate', s.Date, expDate)
+      .input('SaltpanId', s.Int, saltpanId || null)
+      .input('Description', s.NVarChar(400), description)
+      .input('Amount', s.Decimal(16, 2), amount)
+      .input('VendorName', s.NVarChar(120), vendorName || null)
+      .input('Remarks', s.NVarChar(400), remarks || null)
+      .input('Status', s.NVarChar(30), autoApprove ? 'APPROVED' : 'SUBMITTED')
+      .input('ApprovedBy', s.Int, autoApprove ? userId : null)
+      .input('ApprovedAt', s.DateTime2(3), autoApprove ? new Date() : null)
+      .query(`
+        UPDATE dbo.ExpenseRegister
+        SET ExpenseDate = @ExpenseDate,
+            SaltpanId = @SaltpanId,
+            Description = @Description,
+            Amount = @Amount,
+            VendorName = @VendorName,
+            Remarks = @Remarks,
+            Status = CASE WHEN Status = 'APPROVED' THEN 'APPROVED' ELSE @Status END,
+            ApprovedBy = COALESCE(ApprovedBy, @ApprovedBy),
+            ApprovedAt = COALESCE(ApprovedAt, @ApprovedAt),
+            UpdatedAt = SYSUTCDATETIME()
+        OUTPUT INSERTED.*
+        WHERE ExpenseId = @ExpenseId
+      `);
+    return upd.recordset[0];
+  }
+
+  const catRes = await new s.Request(tx).query(`
+    SELECT TOP 1 CategoryId
+    FROM dbo.ExpenseCategories
+    WHERE IsActive = 1
+    ORDER BY
+      CASE
+        WHEN CategoryCode LIKE '%MAINT%' OR CategoryName LIKE '%Maint%' OR CategoryName LIKE '%Machin%' OR CategoryName LIKE '%Repair%' THEN 0
+        WHEN IsProductionExpense = 1 THEN 1
+        ELSE 2
+      END,
+      CategoryId ASC
+  `);
+  const categoryId = catRes.recordset[0]?.CategoryId;
+  if (!categoryId) return null;
+
+  const seqRes = await new s.Request(tx).query(`SELECT ISNULL(MAX(ExpenseId), 0) + 1 AS NextId FROM dbo.ExpenseRegister`);
+  const nextNum = String(seqRes.recordset[0].NextId).padStart(4, '0');
+  const year = expDate.getFullYear();
+  const expenseNumber = `EXP-${year}-${nextNum}`;
+  const status = autoApprove ? 'APPROVED' : 'SUBMITTED';
+
+  const ins = await new s.Request(tx)
+    .input('ExpenseNumber', s.NVarChar(40), expenseNumber)
+    .input('ExpenseDate', s.Date, expDate)
+    .input('CategoryId', s.Int, categoryId)
+    .input('SaltpanId', s.Int, saltpanId || null)
+    .input('Description', s.NVarChar(400), description)
+    .input('Amount', s.Decimal(16, 2), amount)
+    .input('PaymentMethod', s.NVarChar(30), 'BANK_TRANSFER')
+    .input('ReferenceNumber', s.NVarChar(80), referenceNumber)
+    .input('VendorName', s.NVarChar(120), vendorName || null)
+    .input('EnteredBy', s.Int, userId)
+    .input('ApprovedBy', s.Int, autoApprove ? userId : null)
+    .input('ApprovedAt', s.DateTime2(3), autoApprove ? new Date() : null)
+    .input('Status', s.NVarChar(30), status)
+    .input('Remarks', s.NVarChar(400), remarks || null)
+    .query(`
+      INSERT INTO dbo.ExpenseRegister
+        (ExpenseNumber, ExpenseDate, CategoryId, SaltpanId, Description, Amount, PaymentMethod, ReferenceNumber, VendorName, EnteredBy, ApprovedBy, ApprovedAt, Status, Remarks)
+      OUTPUT INSERTED.*
+      VALUES
+        (@ExpenseNumber, @ExpenseDate, @CategoryId, @SaltpanId, @Description, @Amount, @PaymentMethod, @ReferenceNumber, @VendorName, @EnteredBy, @ApprovedBy, @ApprovedAt, @Status, @Remarks)
+    `);
+  const exp = ins.recordset[0];
+
+  if (!autoApprove && exp) {
+    const appIns = await new s.Request(tx)
+      .input('RecordId', s.Int, exp.ExpenseId)
+      .input('SaltpanId', s.Int, saltpanId || null)
+      .input('SubmittedBy', s.Int, userId)
+      .query(`
+        INSERT INTO dbo.Approvals (ModuleName, RecordId, SaltpanId, SubmittedBy, CurrentStatus)
+        OUTPUT INSERTED.ApprovalId
+        VALUES ('ExpenseRegister', @RecordId, @SaltpanId, @SubmittedBy, 'SUBMITTED')
+      `);
+    await new s.Request(tx)
+      .input('ApprovalId', s.Int, appIns.recordset[0].ApprovalId)
+      .input('ActionBy', s.Int, userId)
+      .query(`INSERT INTO dbo.ApprovalHistory (ApprovalId, Action, FromStatus, ToStatus, ActionBy, Comments) VALUES (@ApprovalId, 'SUBMITTED', 'DRAFT', 'SUBMITTED', @ActionBy, 'Machinery repair expense submitted')`);
+
+    for (const roleTarget of ['MANAGER', 'MD', 'PA']) {
+      await createNotification({
+        transaction: tx,
+        roleTarget,
+        title: `Machinery Repair Expense (${expenseNumber})`,
+        message: `${description} — ₹${amount.toLocaleString('en-IN')} added to Expenses & Accounts for verification.`,
+        notificationType: 'PENDING_VERIFICATION',
+        relatedModule: 'ExpenseRegister',
+        relatedRecordId: exp.ExpenseId,
+      });
+    }
+  }
+  return exp;
+}
+
 async function listMaintenanceLogs(req, res, next) {
   try {
     const { page, limit, offset } = parsePagination(req.query);
@@ -89,6 +217,24 @@ async function createMaintenanceLog(req, res, next) {
         .input('Status', s.NVarChar(30), nextEqStatus)
         .query(`UPDATE dbo.Equipment SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE EquipmentId = @EquipmentId`);
 
+      if (Number(b.repairCost || 0) > 0) {
+        const eqInfo = await new s.Request(tx).input('EqId', s.Int, b.equipmentId).query(`SELECT EquipmentName, EquipmentCode FROM dbo.Equipment WHERE EquipmentId = @EqId`);
+        const eqLabel = eqInfo.recordset[0] ? `${eqInfo.recordset[0].EquipmentName} (${eqInfo.recordset[0].EquipmentCode})` : `Equipment #${b.equipmentId}`;
+        await syncRepairCostToExpenseRegister({
+          tx,
+          s,
+          repairCost: b.repairCost,
+          expenseDate: b.completionDate || b.requestDate,
+          saltpanId: b.saltpanId || null,
+          vendorName: b.assignedTechnician || null,
+          referenceNumber: `MAINT-${ins.recordset[0].MaintenanceId}`,
+          description: `Machinery Maintenance Repair: ${eqLabel} — ${b.issueDescription}`,
+          remarks: b.remarks || null,
+          userId: req.user.userId,
+          autoApprove: req.user.role !== 'SUPERVISOR',
+        });
+      }
+
       await logAudit({ transaction: tx, userId: req.user.userId, username: req.user.username, action: 'CREATE', module: 'MaintenanceLogs', recordId: ins.recordset[0].MaintenanceId, newValue: ins.recordset[0], ipAddress: req.clientIp });
       return ins.recordset[0];
     });
@@ -130,8 +276,27 @@ async function updateMaintenanceLog(req, res, next) {
         .input('Status', s.NVarChar(30), nextEqStatus)
         .query(`UPDATE dbo.Equipment SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE EquipmentId = @EquipmentId`);
 
-      await logAudit({ transaction: tx, userId: req.user.userId, username: req.user.username, action: 'UPDATE', module: 'MaintenanceLogs', recordId: id, previousValue: prev, newValue: upd.recordset[0], ipAddress: req.clientIp });
-      return upd.recordset[0];
+      const updatedMaint = upd.recordset[0];
+      if (Number(updatedMaint.RepairCost || 0) > 0) {
+        const eqInfo = await new s.Request(tx).input('EqId', s.Int, prev.EquipmentId).query(`SELECT EquipmentName, EquipmentCode FROM dbo.Equipment WHERE EquipmentId = @EqId`);
+        const eqLabel = eqInfo.recordset[0] ? `${eqInfo.recordset[0].EquipmentName} (${eqInfo.recordset[0].EquipmentCode})` : `Equipment #${prev.EquipmentId}`;
+        await syncRepairCostToExpenseRegister({
+          tx,
+          s,
+          repairCost: updatedMaint.RepairCost,
+          expenseDate: updatedMaint.CompletionDate || updatedMaint.RequestDate,
+          saltpanId: updatedMaint.SaltpanId || null,
+          vendorName: updatedMaint.AssignedTechnician || null,
+          referenceNumber: `MAINT-${id}`,
+          description: `Machinery Maintenance Repair: ${eqLabel} — ${prev.IssueDescription}`,
+          remarks: updatedMaint.Remarks || null,
+          userId: req.user.userId,
+          autoApprove: req.user.role !== 'SUPERVISOR',
+        });
+      }
+
+      await logAudit({ transaction: tx, userId: req.user.userId, username: req.user.username, action: 'UPDATE', module: 'MaintenanceLogs', recordId: id, previousValue: prev, newValue: updatedMaint, ipAddress: req.clientIp });
+      return updatedMaint;
     });
     res.json({ success: true, data: updated });
   } catch (err) {
@@ -218,6 +383,23 @@ async function createBreakdown(req, res, next) {
         .input('Status', s.NVarChar(30), nextEqStatus)
         .query(`UPDATE dbo.Equipment SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE EquipmentId = @EquipmentId`);
 
+      if (Number(b.repairCost || 0) > 0) {
+        const eqLabel = `${eqRes.recordset[0].EquipmentName} (${eqRes.recordset[0].EquipmentCode})`;
+        await syncRepairCostToExpenseRegister({
+          tx,
+          s,
+          repairCost: b.repairCost,
+          expenseDate: b.breakdownDate,
+          saltpanId: b.saltpanId || eqRes.recordset[0].SaltpanId || null,
+          vendorName: b.assignedTechnician || null,
+          referenceNumber: `BD-${ins.recordset[0].BreakdownId}`,
+          description: `Machinery Breakdown Repair: ${eqLabel} — ${b.problemDescription}`,
+          remarks: null,
+          userId: req.user.userId,
+          autoApprove: req.user.role !== 'SUPERVISOR',
+        });
+      }
+
       if (b.status !== 'RESOLVED') {
         const alertSaltpanId = ins.recordset[0].SaltpanId || eqRes.recordset[0].SaltpanId;
         const assignedSupervisors = alertSaltpanId
@@ -232,24 +414,17 @@ async function createBreakdown(req, res, next) {
                 AND u.IsActive = 1 AND r.RoleName = 'SUPERVISOR'
             `)
           : { recordset: [] };
-        await createNotification({
-          transaction: tx,
-          roleTarget: 'MANAGER',
-          title: `Machinery Breakdown (${eqRes.recordset[0].EquipmentCode})`,
-          message: `${eqRes.recordset[0].EquipmentName}: ${b.problemDescription} [${b.severity}]`,
-          notificationType: 'BREAKDOWN',
-          relatedModule: 'BreakdownRecords',
-          relatedRecordId: ins.recordset[0].BreakdownId,
-        });
-        await createNotification({
-          transaction: tx,
-          roleTarget: 'MD',
-          title: `Machinery Breakdown (${eqRes.recordset[0].EquipmentCode})`,
-          message: `${eqRes.recordset[0].EquipmentName}: ${b.problemDescription} [${b.severity}]`,
-          notificationType: 'BREAKDOWN',
-          relatedModule: 'BreakdownRecords',
-          relatedRecordId: ins.recordset[0].BreakdownId,
-        });
+        for (const roleTarget of ['MANAGER', 'MD', 'PA']) {
+          await createNotification({
+            transaction: tx,
+            roleTarget,
+            title: `Machinery Breakdown (${eqRes.recordset[0].EquipmentCode})`,
+            message: `${eqRes.recordset[0].EquipmentName}: ${b.problemDescription} [${b.severity}]`,
+            notificationType: 'BREAKDOWN',
+            relatedModule: 'BreakdownRecords',
+            relatedRecordId: ins.recordset[0].BreakdownId,
+          });
+        }
         for (const supervisor of assignedSupervisors.recordset) {
           await createNotification({
             transaction: tx,
@@ -304,8 +479,27 @@ async function updateBreakdown(req, res, next) {
         .input('Status', s.NVarChar(30), nextEqStatus)
         .query(`UPDATE dbo.Equipment SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE EquipmentId = @EquipmentId`);
 
-      await logAudit({ transaction: tx, userId: req.user.userId, username: req.user.username, action: 'UPDATE', module: 'BreakdownRecords', recordId: id, previousValue: prev, newValue: upd.recordset[0], ipAddress: req.clientIp });
-      return upd.recordset[0];
+      const updatedBd = upd.recordset[0];
+      if (Number(updatedBd.RepairCost || 0) > 0) {
+        const eqInfo = await new s.Request(tx).input('EqId', s.Int, prev.EquipmentId).query(`SELECT EquipmentName, EquipmentCode FROM dbo.Equipment WHERE EquipmentId = @EqId`);
+        const eqLabel = eqInfo.recordset[0] ? `${eqInfo.recordset[0].EquipmentName} (${eqInfo.recordset[0].EquipmentCode})` : `Equipment #${prev.EquipmentId}`;
+        await syncRepairCostToExpenseRegister({
+          tx,
+          s,
+          repairCost: updatedBd.RepairCost,
+          expenseDate: updatedBd.CompletionDate || updatedBd.BreakdownDate,
+          saltpanId: updatedBd.SaltpanId || null,
+          vendorName: updatedBd.AssignedTechnician || null,
+          referenceNumber: `BD-${id}`,
+          description: `Machinery Breakdown Repair: ${eqLabel} — ${prev.ProblemDescription}`,
+          remarks: updatedBd.ResolutionNotes || null,
+          userId: req.user.userId,
+          autoApprove: req.user.role !== 'SUPERVISOR',
+        });
+      }
+
+      await logAudit({ transaction: tx, userId: req.user.userId, username: req.user.username, action: 'UPDATE', module: 'BreakdownRecords', recordId: id, previousValue: prev, newValue: updatedBd, ipAddress: req.clientIp });
+      return updatedBd;
     });
     res.json({ success: true, data: updated });
   } catch (err) {
@@ -564,26 +758,35 @@ async function createMachineStatusLog(req, res, next) {
              @GivenForRepairCount, @RepairCost, @VendorOrTechnician, @RepairStatus, @ExpectedReturnDate, @Remarks, @EnteredBy)
         `);
 
-      if (issueNotWorking > 0 || givenForRepair > 0) {
+      if (Number(b.repairCost || 0) > 0) {
+        await syncRepairCostToExpenseRegister({
+          tx,
+          s,
+          repairCost: b.repairCost,
+          expenseDate,
+          saltpanId: b.saltpanId || null,
+          vendorName: b.vendorOrTechnician || null,
+          referenceNumber: `MCH-LOG-${ins.recordset[0].StatusLogId}`,
+          description: `Machinery Repair (${machine.MachineName})${b.issueDetails ? `: ${b.issueDetails}` : ''}`,
+          remarks: b.remarks || null,
+          userId: req.user.userId,
+          autoApprove: req.user.role !== 'SUPERVISOR',
+        });
+      }
+
+      if (issueNotWorking > 0 || givenForRepair > 0 || Number(b.repairCost || 0) > 0) {
         const msg = `${machine.MachineName}: ${inUse} in use, ${notInUse} not in use, ${issueNotWorking} not working${b.issueDetails ? ` (${b.issueDetails})` : ''}, ${givenForRepair} sent for repair (Cost: ₹${Number(b.repairCost || 0).toLocaleString('en-IN')}).`;
-        await createNotification({
-          transaction: tx,
-          roleTarget: 'MANAGER',
-          title: `Machine Status Alert (${machine.MachineName})`,
-          message: msg,
-          notificationType: 'MACHINERY_STATUS',
-          relatedModule: 'MachineDailyStatusLogs',
-          relatedRecordId: ins.recordset[0].StatusLogId,
-        });
-        await createNotification({
-          transaction: tx,
-          roleTarget: 'MD',
-          title: `Machine Status Alert (${machine.MachineName})`,
-          message: msg,
-          notificationType: 'MACHINERY_STATUS',
-          relatedModule: 'MachineDailyStatusLogs',
-          relatedRecordId: ins.recordset[0].StatusLogId,
-        });
+        for (const roleTarget of ['MANAGER', 'MD', 'PA']) {
+          await createNotification({
+            transaction: tx,
+            roleTarget,
+            title: `Machine Status Alert (${machine.MachineName})`,
+            message: msg,
+            notificationType: 'MACHINERY_STATUS',
+            relatedModule: 'MachineDailyStatusLogs',
+            relatedRecordId: ins.recordset[0].StatusLogId,
+          });
+        }
       }
 
       await logAudit({

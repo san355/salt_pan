@@ -34,26 +34,30 @@ export default function DailyPanEntryPage() {
   const handleSubmitBulk = async (isDraft = false) => {
     setStatusMsg('');
     const entries = Object.entries(rows)
-      .filter(([, v]) => v.currentDegree !== undefined || v.panWidthM !== undefined || v.panHeightM !== undefined || v.completedVerticalLines !== undefined || v.harvestedSaltMT !== undefined)
-      .map(([saltpanId, v]) => ({
-        saltpanId: Number(saltpanId),
-        entryDate,
-        isDraft,
-        panCategory: v.panCategory || 'PATTHY',
-        panWidthM: v.panWidthM !== '' && v.panWidthM !== undefined ? Number(v.panWidthM) : null,
-        panHeightM: v.panHeightM !== '' && v.panHeightM !== undefined ? Number(v.panHeightM) : null,
-        currentDegree: v.currentDegree !== '' && v.currentDegree !== undefined ? Number(v.currentDegree) : null,
-        brineDensity: v.currentDegree !== '' && v.currentDegree !== undefined ? Number(v.currentDegree) : null,
-        temperatureC: v.temperatureC !== '' && v.temperatureC !== undefined ? Number(v.temperatureC) : null,
-        waterLevelCm: v.waterLevelCm !== '' && v.waterLevelCm !== undefined ? Number(v.waterLevelCm) : null,
-        completedVerticalLines: v.completedVerticalLines !== '' && v.completedVerticalLines !== undefined ? Number(v.completedVerticalLines) : null,
-        completedHorizontalLines: v.completedHorizontalLines !== '' && v.completedHorizontalLines !== undefined ? Number(v.completedHorizontalLines) : null,
-        harvestedSaltMT: v.harvestedSaltMT !== '' && v.harvestedSaltMT !== undefined ? Number(v.harvestedSaltMT) : null,
-        remarks: v.remarks || '',
-        densityPhotoUrl: v.densityPhotoUrl || null,
-        temperaturePhotoUrl: v.temperaturePhotoUrl || null,
-        photoUrls: [v.densityPhotoUrl, v.temperaturePhotoUrl].filter(Boolean),
-      }));
+      .filter(([, v]) => v.currentDegree !== undefined || v.waterLevelCm !== undefined || v.panWidthM !== undefined || v.panHeightM !== undefined || v.completedVerticalLines !== undefined || v.harvestedSaltMT !== undefined)
+      .map(([saltpanId, v]) => {
+        const cat = v.panCategory || 'PATTHY';
+        const isTheppam = cat === 'THEPPAM';
+        return {
+          saltpanId: Number(saltpanId),
+          entryDate,
+          isDraft,
+          panCategory: cat,
+          panWidthM: v.panWidthM !== '' && v.panWidthM !== undefined ? Number(v.panWidthM) : null,
+          panHeightM: v.panHeightM !== '' && v.panHeightM !== undefined ? Number(v.panHeightM) : null,
+          currentDegree: v.currentDegree !== '' && v.currentDegree !== undefined ? Number(v.currentDegree) : null,
+          brineDensity: v.currentDegree !== '' && v.currentDegree !== undefined ? Number(v.currentDegree) : null,
+          temperatureC: v.temperatureC !== '' && v.temperatureC !== undefined ? Number(v.temperatureC) : null,
+          waterLevelCm: v.waterLevelCm !== '' && v.waterLevelCm !== undefined ? Number(v.waterLevelCm) : null,
+          completedVerticalLines: isTheppam ? null : (v.completedVerticalLines !== '' && v.completedVerticalLines !== undefined ? Number(v.completedVerticalLines) : null),
+          completedHorizontalLines: isTheppam ? null : (v.completedHorizontalLines !== '' && v.completedHorizontalLines !== undefined ? Number(v.completedHorizontalLines) : null),
+          harvestedSaltMT: v.harvestedSaltMT !== '' && v.harvestedSaltMT !== undefined ? Number(v.harvestedSaltMT) : null,
+          remarks: v.remarks || '',
+          densityPhotoUrl: v.densityPhotoUrl || null,
+          temperaturePhotoUrl: v.temperaturePhotoUrl || null,
+          photoUrls: [v.densityPhotoUrl, v.temperaturePhotoUrl].filter(Boolean),
+        };
+      });
 
     if (entries.length === 0) {
       setStatusMsg('Please enter readings for at least one pan.');
@@ -118,6 +122,7 @@ export default function DailyPanEntryPage() {
               <th className="p-3">Height (m)</th>
               <th className="p-3">Vert. Lines</th>
               <th className="p-3">Horiz. Lines</th>
+              <th className="p-3">Water Level (cm)</th>
               <th className="p-3">Salt (MT)</th>
               <th className="p-3">Density (°Bé) + Photo</th>
               <th className="p-3">Temp (°C) + Photo</th>
@@ -126,12 +131,14 @@ export default function DailyPanEntryPage() {
           <tbody className="divide-y">
             {filteredPans.slice(0, 50).map((p) => {
               const r = rows[p.SaltpanId] || {};
+              const rowCategory = r.panCategory || p.PanCategory || 'PATTHY';
+              const isTheppamRow = rowCategory === 'THEPPAM';
               return (
                 <tr key={p.SaltpanId} className="hover:bg-slate-50">
                   <td className="p-3 font-medium">{p.PanNumber}</td>
                   <td className="p-3">{p.Location}</td>
                   <td className="p-3">
-                    <select value={r.panCategory || 'PATTHY'} onChange={(e) => updateRow(p.SaltpanId, 'panCategory', e.target.value)} className="border rounded px-2 py-1 text-xs">
+                    <select value={rowCategory} onChange={(e) => updateRow(p.SaltpanId, 'panCategory', e.target.value)} className="border rounded px-2 py-1 text-xs">
                       <option value="PUMP">PUMP</option>
                       <option value="PATTHY">PATTHY</option>
                       <option value="THEPPAM">THEPPAM</option>
@@ -140,8 +147,21 @@ export default function DailyPanEntryPage() {
                   </td>
                   <td className="p-3"><input type="number" step="0.01" className="w-20 border rounded px-2 py-1" placeholder={p.PanWidthM ?? ''} value={r.panWidthM ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'panWidthM', e.target.value)} /></td>
                   <td className="p-3"><input type="number" step="0.01" className="w-20 border rounded px-2 py-1" placeholder={p.PanHeightM ?? ''} value={r.panHeightM ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'panHeightM', e.target.value)} /></td>
-                  <td className="p-3"><input type="number" className="w-16 border rounded px-2 py-1" value={r.completedVerticalLines ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'completedVerticalLines', e.target.value)} /></td>
-                  <td className="p-3"><input type="number" className="w-16 border rounded px-2 py-1" value={r.completedHorizontalLines ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'completedHorizontalLines', e.target.value)} /></td>
+                  <td className="p-3">
+                    {isTheppamRow ? (
+                      <span className="text-xs text-slate-400">N/A</span>
+                    ) : (
+                      <input type="number" className="w-16 border rounded px-2 py-1" value={r.completedVerticalLines ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'completedVerticalLines', e.target.value)} />
+                    )}
+                  </td>
+                  <td className="p-3">
+                    {isTheppamRow ? (
+                      <span className="text-xs text-slate-400">N/A</span>
+                    ) : (
+                      <input type="number" className="w-16 border rounded px-2 py-1" value={r.completedHorizontalLines ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'completedHorizontalLines', e.target.value)} />
+                    )}
+                  </td>
+                  <td className="p-3"><input type="number" step="0.1" min="0" className="w-20 border rounded px-2 py-1" placeholder={p.WaterLevelMinCm != null ? `${p.WaterLevelMinCm}-${p.WaterLevelMaxCm ?? ''}` : 'cm'} value={r.waterLevelCm ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'waterLevelCm', e.target.value)} /></td>
                   <td className="p-3"><input type="number" step="0.01" className="w-20 border rounded px-2 py-1" value={r.harvestedSaltMT ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'harvestedSaltMT', e.target.value)} /></td>
                   <td className="p-3">
                     <input type="number" step="0.1" className="w-20 border rounded px-2 py-1 mb-1 block" placeholder="°Bé" value={r.currentDegree ?? ''} onChange={(e) => updateRow(p.SaltpanId, 'currentDegree', e.target.value)} />
@@ -157,7 +177,9 @@ export default function DailyPanEntryPage() {
                         try {
                           const up = await api.post('/pan-operations/upload-photo', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
                           updateRow(p.SaltpanId, 'densityPhotoUrl', up.data?.data?.url || '');
-                        } catch (_) {}
+                        } catch {
+                          setStatusMsg('Density photo upload failed');
+                        }
                       }}
                     />
                     {r.densityPhotoUrl && <span className="text-xs text-emerald-700 block">Density Photo OK</span>}
@@ -176,7 +198,9 @@ export default function DailyPanEntryPage() {
                         try {
                           const up = await api.post('/pan-operations/upload-photo', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
                           updateRow(p.SaltpanId, 'temperaturePhotoUrl', up.data?.data?.url || '');
-                        } catch (_) {}
+                        } catch {
+                          setStatusMsg('Temperature photo upload failed');
+                        }
                       }}
                     />
                     {r.temperaturePhotoUrl && <span className="text-xs text-emerald-700 block">Temp Photo OK</span>}

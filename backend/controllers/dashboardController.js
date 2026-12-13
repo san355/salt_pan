@@ -221,11 +221,11 @@ async function getMdDashboard(req, res, next) {
       `SELECT
         (SELECT COUNT(*) FROM dbo.Saltpans WHERE IsActive = 1) AS TotalSaltpans,
         (SELECT COUNT(*) FROM dbo.Saltpans WHERE IsActive = 1 AND Status = 'ACTIVE') AS ActiveSaltpans,
-        (SELECT ISNULL(SUM(ProductionQuantityMT),0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status <> 'REJECTED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId) AND (@ProductId IS NULL OR ProductId = @ProductId)) AS TodaySaltProductionMT,
-        (SELECT ISNULL(SUM(ProductionQuantityMT),0) FROM dbo.SaltProduction WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId) AND (@ProductId IS NULL OR ProductId = @ProductId)) AS MonthlySaltProductionMT,
-        (SELECT ISNULL(SUM(CollectedQuantityMT),0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status <> 'REJECTED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS TodayGypsumMT,
-        (SELECT ISNULL(SUM(CollectedQuantityMT),0) FROM dbo.GypsumEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS MonthlyGypsumMT,
-        (SELECT ISNULL(SUM(Amount),0) FROM dbo.ExpenseRegister WHERE ExpenseDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS OperatingExpenses,
+        (SELECT ISNULL(SUM(ProductionQuantityMT),0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId) AND (@ProductId IS NULL OR ProductId = @ProductId)) AS TodaySaltProductionMT,
+        (SELECT ISNULL(SUM(ProductionQuantityMT),0) FROM dbo.SaltProduction WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId) AND (@ProductId IS NULL OR ProductId = @ProductId)) AS MonthlySaltProductionMT,
+        (SELECT ISNULL(SUM(CollectedQuantityMT),0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS TodayGypsumMT,
+        (SELECT ISNULL(SUM(CollectedQuantityMT),0) FROM dbo.GypsumEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS MonthlyGypsumMT,
+        (SELECT ISNULL(SUM(Amount),0) FROM dbo.ExpenseRegister WHERE ExpenseDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS OperatingExpenses,
         (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS WorkersPresentToday,
         (SELECT COUNT(*) FROM dbo.Approvals WHERE CurrentStatus IN ('SUBMITTED','UNDER_REVIEW','CORRECTION_REQUESTED')) AS PendingApprovals`,
       params
@@ -238,7 +238,7 @@ async function getMdDashboard(req, res, next) {
     const dailySaltTrend = await executeQuery(
       `SELECT CONVERT(VARCHAR(10), ProductionDate, 120) AS Date, SUM(ProductionQuantityMT) AS SaltMT, SUM(HarvestedQuantityMT) AS HarvestedMT
        FROM dbo.SaltProduction
-       WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED'
+       WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED'
          AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
        GROUP BY ProductionDate
        ORDER BY ProductionDate`,
@@ -248,7 +248,7 @@ async function getMdDashboard(req, res, next) {
     const gypsumTrend = await executeQuery(
       `SELECT CONVERT(VARCHAR(10), EntryDate, 120) AS Date, SUM(FormationQuantityMT) AS FormationMT, SUM(CollectedQuantityMT) AS CollectedMT
        FROM dbo.GypsumEntries
-       WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED'
+       WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED'
          AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
        GROUP BY EntryDate
        ORDER BY EntryDate`,
@@ -260,7 +260,7 @@ async function getMdDashboard(req, res, next) {
           FORMAT(ProductionDate, 'yyyy-MM') AS MonthKey,
           SUM(ProductionQuantityMT) AS SaltMT
        FROM dbo.SaltProduction
-       WHERE Status <> 'REJECTED'
+       WHERE Status = 'APPROVED'
        GROUP BY FORMAT(ProductionDate, 'yyyy-MM')
        ORDER BY MonthKey`
     );
@@ -306,7 +306,7 @@ async function getMdDashboard(req, res, next) {
        LEFT JOIN dbo.ExpenseRegister er
          ON er.CategoryId = ec.CategoryId
          AND er.ExpenseDate BETWEEN @StartDate AND @EndDate
-         AND er.Status <> 'REJECTED'
+         AND er.Status = 'APPROVED'
          AND (@SaltpanId IS NULL OR er.SaltpanId = @SaltpanId)
        WHERE ec.IsActive = 1
        GROUP BY ec.CategoryName
@@ -389,8 +389,8 @@ async function getMdDashboard(req, res, next) {
           (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'THEPPAM') AS TotalTheppam,
           (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'THEPPAM' AND IsActive = 1 AND Status = 'ACTIVE') AS ActiveTheppam,
           (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'THEPPAM' AND (IsActive = 0 OR Status <> 'ACTIVE')) AS InactiveTheppam,
-          (SELECT ISNULL(SUM(ISNULL(pe.HarvestedSaltMT, 0)), 0) FROM dbo.PanDailyEntries pe INNER JOIN dbo.Saltpans s ON s.SaltpanId = pe.SaltpanId WHERE pe.EntryDate BETWEEN @StartDate AND @EndDate AND s.IsActive = 1 AND s.Status = 'ACTIVE') AS ActivePanProductionMT,
-          (SELECT ISNULL(SUM(ISNULL(pe.HarvestedSaltMT, 0)), 0) FROM dbo.PanDailyEntries pe INNER JOIN dbo.Saltpans s ON s.SaltpanId = pe.SaltpanId WHERE pe.EntryDate BETWEEN @StartDate AND @EndDate AND (s.IsActive = 0 OR s.Status <> 'ACTIVE')) AS InactivePanProductionMT
+          (SELECT ISNULL(SUM(ISNULL(sp.ProductionQuantityMT, 0)), 0) FROM dbo.SaltProduction sp INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId WHERE sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status = 'APPROVED' AND s.IsActive = 1 AND s.Status = 'ACTIVE') AS ActivePanProductionMT,
+          (SELECT ISNULL(SUM(ISNULL(sp.ProductionQuantityMT, 0)), 0) FROM dbo.SaltProduction sp INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId WHERE sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status = 'APPROVED' AND (s.IsActive = 0 OR s.Status <> 'ACTIVE')) AS InactivePanProductionMT
       `, params),
       executeQuery(`
         SELECT SettingKey, SettingValue FROM dbo.ReportSettings
@@ -411,29 +411,36 @@ async function getMdDashboard(req, res, next) {
       executeQuery(`
         SELECT s.Location AS AreaLocation,
                ISNULL(SUM(s.AreaAcres), 0) AS AreaAcres,
-               ISNULL(SUM(sp.ProductionQuantityMT), 0) + ISNULL(SUM(pe.HarvestedSaltMT), 0) AS SaltMT
+               ISNULL(SUM(ISNULL(spAgg.SaltMT, 0)), 0) AS SaltMT
         FROM dbo.Saltpans s
-        LEFT JOIN dbo.SaltProduction sp ON sp.SaltpanId = s.SaltpanId AND sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status <> 'REJECTED'
-        LEFT JOIN dbo.PanDailyEntries pe ON pe.SaltpanId = s.SaltpanId AND pe.EntryDate BETWEEN @StartDate AND @EndDate
+        OUTER APPLY (
+          SELECT SUM(sp.ProductionQuantityMT) AS SaltMT
+          FROM dbo.SaltProduction sp
+          WHERE sp.SaltpanId = s.SaltpanId AND sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status = 'APPROVED'
+        ) spAgg
         WHERE s.IsActive = 1
         GROUP BY s.Location
         ORDER BY SaltMT DESC
       `, params),
       executeQuery(`
         SELECT lp.LocationCode AS AreaLocation, lp.PlotName AS SectionName,
-               ISNULL(s.AreaAcres, 0) AS AreaAcres,
-               ISNULL(SUM(pe.HarvestedSaltMT), 0) AS SaltMT
+               ISNULL(SUM(ISNULL(s.AreaAcres, 0)), 0) AS AreaAcres,
+               ISNULL(SUM(ISNULL(spAgg.SaltMT, 0)), 0) AS SaltMT
         FROM dbo.LocationPlots lp
         LEFT JOIN dbo.Saltpans s ON s.PlotId = lp.PlotId
-        LEFT JOIN dbo.PanDailyEntries pe ON pe.SaltpanId = s.SaltpanId AND pe.EntryDate BETWEEN @StartDate AND @EndDate
+        OUTER APPLY (
+          SELECT SUM(sp.ProductionQuantityMT) AS SaltMT
+          FROM dbo.SaltProduction sp
+          WHERE sp.SaltpanId = s.SaltpanId AND sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status = 'APPROVED'
+        ) spAgg
         WHERE lp.IsActive = 1
-        GROUP BY lp.LocationCode, lp.PlotName, s.AreaAcres
+        GROUP BY lp.LocationCode, lp.PlotName
         ORDER BY lp.LocationCode, lp.PlotName
       `, params),
       executeQuery(`
         SELECT YEAR(ProductionDate) AS YearNum, SUM(ProductionQuantityMT) AS SaltMT
         FROM dbo.SaltProduction
-        WHERE Status <> 'REJECTED'
+        WHERE Status = 'APPROVED'
         GROUP BY YEAR(ProductionDate)
         ORDER BY YearNum
       `),
@@ -519,7 +526,7 @@ async function getMdDashboard(req, res, next) {
     const totalMdCost = round(incomingCost + outgoingCost, 2);
 
     const totalAcres = Number(ps.TotalAcres || 0);
-    const totalSaltMT = Number(k.MonthlySaltProductionMT || 0) + Number(ps.ActivePanProductionMT || 0) + Number(ps.InactivePanProductionMT || 0);
+    const totalSaltMT = Number(k.MonthlySaltProductionMT || 0);
     const avgProductionPerAcre = totalAcres > 0 ? round(totalSaltMT / totalAcres, 3) : 0;
     const productionValue = round(totalSaltMT * loadInCostPerMT, 2);
     const salesRevenue = Number(outStats.SalesRevenue || 0);

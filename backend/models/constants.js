@@ -3,6 +3,7 @@ const ROLES = {
   SUPERVISOR: 'SUPERVISOR',
   MANAGER: 'MANAGER',
   MD: 'MD',
+  PA: 'PA',
 };
 
 const AREA_TYPES = [

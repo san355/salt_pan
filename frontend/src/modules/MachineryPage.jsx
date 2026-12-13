@@ -45,16 +45,6 @@ export default function MachineryPage() {
   const [statusModal, setStatusModal] = useState(false);
   const [maintModal, setMaintModal] = useState(false);
   const [bdModal, setBdModal] = useState(false);
-  const [eqModal, setEqModal] = useState(false);
-  const [eqForm, setEqForm] = useState({
-    equipmentCode: '',
-    equipmentType: 'PUMP',
-    equipmentName: '',
-    saltpanId: '',
-    location: '',
-    installationDate: todayIso(),
-    status: 'WORKING',
-  });
   const [resolveTarget, setResolveTarget] = useState(null);
   const [resolveForm, setResolveForm] = useState({ actualDowntimeHours: '0', repairCost: '0', resolutionNotes: '' });
 
@@ -289,30 +279,6 @@ export default function MachineryPage() {
     }
   };
 
-  const handleEqSubmit = async (e) => {
-    e.preventDefault();
-    try {
-      await axiosClient.post('/equipment', {
-        ...eqForm,
-        saltpanId: eqForm.saltpanId ? Number(eqForm.saltpanId) : null,
-      });
-      toast.success('Machinery / equipment added');
-      setEqModal(false);
-      setEqForm({
-        equipmentCode: '',
-        equipmentType: 'PUMP',
-        equipmentName: '',
-        saltpanId: '',
-        location: '',
-        installationDate: todayIso(),
-        status: 'WORKING',
-      });
-      refreshData();
-    } catch (err) {
-      toast.error(getErrorMessage(err));
-    }
-  };
-
   const selectedMachine = machines.find((m) => String(m.MachineId) === String(statusForm.machineId));
   const enteredCountSum =
     Number(statusForm.inUseCount || 0) +
@@ -337,9 +303,6 @@ export default function MachineryPage() {
                 <Plus size={15} /> Add Machine (Fixed Count)
               </button>
             )}
-            <button type="button" className="btn btn-outline" onClick={() => setEqModal(true)}>
-              <Plus size={15} /> Add Equipment Tool
-            </button>
             {canWrite && (
               <>
                 <button
@@ -1083,48 +1046,6 @@ export default function MachineryPage() {
           </div>
         </form>
       </Modal>}
-
-      <Modal isOpen={eqModal} onClose={() => setEqModal(false)} title="Add Machinery / Equipment Tool" narrow>
-        <form onSubmit={handleEqSubmit}>
-          <div className="form-group mb-3">
-            <label className="form-label">Equipment Code *</label>
-            <input className="form-control" required placeholder="e.g. PMP-101" value={eqForm.equipmentCode} onChange={(e) => setEqForm({ ...eqForm, equipmentCode: e.target.value })} />
-          </div>
-          <div className="form-group mb-3">
-            <label className="form-label">Equipment Type *</label>
-            <select className="form-control" value={eqForm.equipmentType} onChange={(e) => setEqForm({ ...eqForm, equipmentType: e.target.value })}>
-              <option value="PUMP">Pump</option>
-              <option value="MOTOR">Motor</option>
-              <option value="PIPELINE">Pipeline</option>
-              <option value="VALVE">Valve</option>
-              <option value="OTHER">Other</option>
-            </select>
-          </div>
-          <div className="form-group mb-3">
-            <label className="form-label">Equipment Name *</label>
-            <input className="form-control" required placeholder="e.g. 10HP Brine Pump" value={eqForm.equipmentName} onChange={(e) => setEqForm({ ...eqForm, equipmentName: e.target.value })} />
-          </div>
-          <div className="form-group mb-3">
-            <label className="form-label">Location / Area *</label>
-            <input className="form-control" required placeholder="e.g. TSM-1" value={eqForm.location} onChange={(e) => setEqForm({ ...eqForm, location: e.target.value })} />
-          </div>
-          <div className="form-group mb-3">
-            <label className="form-label">Assigned Saltpan (Optional)</label>
-            <select className="form-control" value={eqForm.saltpanId} onChange={(e) => setEqForm({ ...eqForm, saltpanId: e.target.value })}>
-              <option value="">General / Area-wide</option>
-              {saltpans.map((p) => <option key={p.SaltpanId} value={p.SaltpanId}>{formatPanLabel(p)}</option>)}
-            </select>
-          </div>
-          <div className="form-group mb-4">
-            <label className="form-label">Installation Date *</label>
-            <input type="date" className="form-control" required value={eqForm.installationDate} onChange={(e) => setEqForm({ ...eqForm, installationDate: e.target.value })} />
-          </div>
-          <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
-            <button type="button" className="btn btn-outline" onClick={() => setEqModal(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Machinery</button>
-          </div>
-        </form>
-      </Modal>
     </div>
   );
 }

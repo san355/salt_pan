@@ -55,18 +55,18 @@ export default function AppRoutes() {
       >
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><DashboardPage /></ProtectedRoute>} />
-        <Route path="daily-entries" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><DailyEntriesPage /></ProtectedRoute>} />
-        <Route path="approvals" element={<ProtectedRoute roles={['MANAGER']}><ApprovalsPage /></ProtectedRoute>} />
-        <Route path="water" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><WaterManagementPage /></ProtectedRoute>} />
-        <Route path="density" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><DensityWeatherPage /></ProtectedRoute>} />
-        <Route path="gypsum" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><GypsumPage /></ProtectedRoute>} />
-        <Route path="salt-production" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><SaltProductionPage /></ProtectedRoute>} />
-        <Route path="labour" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><LabourPage /></ProtectedRoute>} />
-        <Route path="machinery" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><MachineryPage /></ProtectedRoute>} />
+        <Route path="daily-entries" element={<ProtectedRoute roles={['MANAGER', 'PA']}><DailyEntriesPage /></ProtectedRoute>} />
+        <Route path="approvals" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><ApprovalsPage /></ProtectedRoute>} />
+        <Route path="water" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><WaterManagementPage /></ProtectedRoute>} />
+        <Route path="density" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><DensityWeatherPage /></ProtectedRoute>} />
+        <Route path="gypsum" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><GypsumPage /></ProtectedRoute>} />
+        <Route path="salt-production" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><SaltProductionPage /></ProtectedRoute>} />
+        <Route path="labour" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><LabourPage /></ProtectedRoute>} />
+        <Route path="machinery" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><MachineryPage /></ProtectedRoute>} />
         <Route
           path="inventory"
           element={
-            <ProtectedRoute roles={['MANAGER', 'MD']}>
+            <ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}>
               <InventoryPage />
             </ProtectedRoute>
           }
@@ -74,14 +74,14 @@ export default function AppRoutes() {
         <Route
           path="dispatch"
           element={
-            <ProtectedRoute roles={['MANAGER', 'MD']}>
+            <ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}>
               <DispatchPage />
             </ProtectedRoute>
           }
         />
-        <Route path="expenses" element={<ProtectedRoute roles={['MANAGER', 'MD']}><ExpensesPage /></ProtectedRoute>} />
-        <Route path="reports" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><ReportsPage /></ProtectedRoute>} />
-        <Route path="plot-entries" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD']}><PlotWiseEntriesPage /></ProtectedRoute>} />
+        <Route path="expenses" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><ExpensesPage /></ProtectedRoute>} />
+        <Route path="reports" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><ReportsPage /></ProtectedRoute>} />
+        <Route path="plot-entries" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><PlotWiseEntriesPage /></ProtectedRoute>} />
         <Route path="all-pans" element={<ProtectedRoute roles={['PA', 'ADMIN']}><AllPansPage /></ProtectedRoute>} />
         <Route path="pan-data" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><PanDataPage /></ProtectedRoute>} />
         <Route path="user-pan-assignments" element={<ProtectedRoute roles={['MANAGER', 'MD']}><UserPanAssignmentsPage /></ProtectedRoute>} />

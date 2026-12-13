@@ -6,7 +6,7 @@ const validate = require('../middleware/validate');
 const ctrl = require('../controllers/densityController');
 const { densityReadingSchema, weatherLogSchema } = require('../validations/operationsValidation');
 
-router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD'));
+router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'));
 
 router.get('/density-readings', ctrl.listDensityReadings);
 router.post('/density-readings', requireRoles('SUPERVISOR'), validate(densityReadingSchema), ctrl.createDensityReading);

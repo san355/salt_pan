@@ -23,7 +23,7 @@ function requireRoles(...allowedRoles) {
  */
 function hasSaltpanAccess(user, saltpanId) {
   if (!user) return false;
-  if (user.role === ROLES.MD || user.role === ROLES.ADMIN) return true;
+  if (user.role === ROLES.MD || user.role === ROLES.ADMIN || user.role === ROLES.PA) return true;
   if (!saltpanId) return user.role !== ROLES.SUPERVISOR;
   if (user.role === ROLES.MANAGER) return true;
   return user.assignedSaltpanIds.includes(Number(saltpanId));
@@ -43,7 +43,7 @@ function enforceSaltpanAccess(getSaltpanIdFn) {
  * Build SQL filter clause for saltpan scope based on user role & assignments.
  */
 function getSaltpanScopeFilter(user, columnAlias = 'SaltpanId') {
-  if (!user || user.role === ROLES.MD || user.role === ROLES.MANAGER || user.role === ROLES.ADMIN) {
+  if (!user || user.role === ROLES.MD || user.role === ROLES.MANAGER || user.role === ROLES.ADMIN || user.role === ROLES.PA) {
     return { clause: '1=1', ids: [] };
   }
   if (user.assignedSaltpanIds.length === 0) {

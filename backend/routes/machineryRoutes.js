@@ -11,7 +11,7 @@ const {
   machineStatusLogSchema,
 } = require('../validations/operationsValidation');
 
-router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD'));
+router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'));
 
 // Fixed Machine Master (Manager creates, MD/Supervisor/Manager view)
 router.get('/machines', ctrl.listMachines);
