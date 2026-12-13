@@ -33,7 +33,7 @@ async function listDensityReadings(req, res, next) {
     const whereSql = conds.join(' AND ');
     const countRes = await executeQuery(`SELECT COUNT(*) AS Total FROM dbo.PanReadings pr WHERE ${whereSql}`, params);
     const rowsRes = await executeQuery(
-      `SELECT pr.*, s.PanNumber, s.PanName, u.FullName AS RecordedByName
+      `SELECT pr.*, s.Location, s.PanNumber, s.PanName, u.FullName AS RecordedByName
        FROM dbo.PanReadings pr
        INNER JOIN dbo.Saltpans s ON s.SaltpanId = pr.SaltpanId
        INNER JOIN dbo.Users u ON u.UserId = pr.RecordedBy

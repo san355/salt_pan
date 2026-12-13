@@ -34,7 +34,9 @@ async function listWaterEntries(req, res, next) {
     const whereSql = conds.join(' AND ');
     const countRes = await executeQuery(`SELECT COUNT(*) AS Total FROM dbo.DailyWaterEntries we WHERE ${whereSql}`, params);
     const rowsRes = await executeQuery(
-      `SELECT we.*, r.ReservoirCode, r.ReservoirName, s.PanNumber, s.PanName, u.FullName AS RecordedByName
+      `SELECT we.*, r.ReservoirCode, r.ReservoirName,
+              s.Location, s.PanNumber, s.PanName, s.WaterSupplyDone, s.WaterSuppliedDate, s.ExpectedHarvestDate,
+              u.FullName AS RecordedByName
        FROM dbo.DailyWaterEntries we
        LEFT JOIN dbo.Reservoirs r ON r.ReservoirId = we.ReservoirId
        LEFT JOIN dbo.Saltpans s ON s.SaltpanId = we.SaltpanId

@@ -32,7 +32,7 @@ const NAV_GROUPS = [
     label: 'Operations',
     items: [
       { to: '/water',           label: 'Water Management',  icon: Droplets,        roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/density',         label: 'Brine & Weather',   icon: Gauge,           roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/density',         label: 'Brine Monitoring',  icon: Gauge,           roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/gypsum',          label: 'Gypsum',            icon: Activity,        roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/salt-production', label: 'Salt Production',   icon: Factory,         roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/labour',          label: 'Labour & Wages',    icon: Users,           roles: ['SUPERVISOR','MANAGER','MD','PA'] },
@@ -54,7 +54,7 @@ const ROUTE_LABELS = {
   '/daily-entries':  'Daily Saltpan Report',
   '/approvals':      'Approvals & Corrections',
   '/water':          'Water Management',
-  '/density':        'Brine Density & Weather',
+  '/density':        'Brine Monitoring',
   '/gypsum':         'Gypsum Management',
   '/salt-production':'Salt Production',
   '/labour':         'Labour & Wages',

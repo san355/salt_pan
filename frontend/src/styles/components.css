@@ -661,15 +661,16 @@
 
 .login-card-header h1 {
   font-size: 17px;
-  font-weight: 700;
-  color: var(--color-text);
-  letter-spacing: 0.3px;
+  font-weight: 800;
+  color: var(--brand-red);
+  letter-spacing: 0.4px;
   margin-bottom: 5px;
 }
 
 .login-card-header p {
   font-size: 13px;
-  color: var(--color-text-muted);
+  color: var(--brand-gold-dark);
+  font-weight: 600;
 }
 
 /* Sign in button */
