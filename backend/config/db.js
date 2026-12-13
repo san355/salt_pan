@@ -29,14 +29,14 @@ function buildPoolConfig() {
     database: config.db.database,
     user: config.db.user,
     password: config.db.password,
-    connectionTimeout: 30000,
-    requestTimeout: 30000,
+    connectionTimeout: 60000,
+    requestTimeout: 60000,
     options: {
       encrypt: config.db.encrypt,
       trustServerCertificate: config.db.trustServerCertificate,
       enableArithAbort: true,
     },
-    pool: { max: 10, min: 0, idleTimeoutMillis: 60000, acquireTimeoutMillis: 30000 },
+    pool: { max: 10, min: 0, idleTimeoutMillis: 60000, acquireTimeoutMillis: 60000 },
   };
 
   if (instanceName) {
