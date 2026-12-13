@@ -7,7 +7,6 @@ import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import { formatDate, formatNumber } from '../utils/formatters';
-import sbmLogo from '../assets/logo.png';
 
 export default function SupervisorDashboard() {
   const navigate = useNavigate();
@@ -29,18 +28,6 @@ export default function SupervisorDashboard() {
 
   return (
     <div>
-      {/* ── Centered Top SBM Logo Banner ── */}
-      <div className="dashboard-logo-banner" style={{ justifyContent: 'center', position: 'relative', textAlign: 'center', padding: '14px 20px', marginBottom: 16 }}>
-        <div className="dashboard-logo-banner-left" style={{ flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-          <img src={sbmLogo} alt="SBM Group of Companies" className="dashboard-logo" style={{ height: 54 }} />
-          <div className="dashboard-logo-info" style={{ alignItems: 'center' }}>
-            <span className="dashboard-logo-title">SBM SALTPAN ERP</span>
-            <span className="dashboard-logo-tagline">Operations Management System</span>
-          </div>
-        </div>
-        <span className="dashboard-logo-date" style={{ position: 'absolute', right: 18, top: 14 }}>{data.today}</span>
-      </div>
-
       <PageHeader
         title="Supervisor Operations Panel"
         subtitle={`Operational overview for ${data.today} — Assigned Saltpans (${data.assignedSaltpans.length})`}

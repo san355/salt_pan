@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Grid, Layers, MapPin, Plus, Ruler, Trash2 } from 'lucide-react';
+import { Camera, Check, Edit3, Grid, Layers, MapPin, Plus, Ruler, Trash2 } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -47,7 +47,12 @@ export default function PanDataPage() {
   });
   const [gpsState, setGpsState] = useState({ latitude: '', longitude: '', accuracyM: '', status: 'Not registered', capturing: false });
 
-  // Supervisor entry form inside tile popup
+  // Supervisor entry form inside tile popup + Camera + Photo GPS Viewer
+  const [editingEntryId, setEditingEntryId] = useState(null);
+  const [cameraField, setCameraField] = useState(null);
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+  const [photoViewer, setPhotoViewer] = useState(null);
   const [supForm, setSupForm] = useState({
     entryDate: new Date().toISOString().slice(0, 10),
     panWidthM: '',
@@ -60,6 +65,10 @@ export default function PanDataPage() {
     temperatureC: '',
     densityPhotoUrl: '',
     temperaturePhotoUrl: '',
+    densityPhotoLat: null,
+    densityPhotoLng: null,
+    temperaturePhotoLat: null,
+    temperaturePhotoLng: null,
     waterSupplyDone: false,
     waterSuppliedDate: '',
     remarks: '',
@@ -150,6 +159,7 @@ export default function PanDataPage() {
 
   const openPanPopup = async (pan) => {
     setSelectedPan(pan);
+    setEditingEntryId(null);
     setDimForm({
       panWidthM: pan.PanWidthM ?? '',
       panHeightM: pan.PanHeightM ?? '',
@@ -176,8 +186,12 @@ export default function PanDataPage() {
       harvestedSaltMT: pan.LatestSaltMT ?? '',
       currentDegree: pan.LatestDensity ?? '',
       temperatureC: pan.LatestTemp ?? '',
-      densityPhotoUrl: '',
-      temperaturePhotoUrl: '',
+      densityPhotoUrl: pan.DensityPhotoUrl || '',
+      temperaturePhotoUrl: pan.TemperaturePhotoUrl || '',
+      densityPhotoLat: pan.DensityPhotoLat ?? null,
+      densityPhotoLng: pan.DensityPhotoLng ?? null,
+      temperaturePhotoLat: pan.TemperaturePhotoLat ?? null,
+      temperaturePhotoLng: pan.TemperaturePhotoLng ?? null,
       waterSupplyDone: Boolean(pan.WaterSupplyDone),
       waterSuppliedDate: pan.WaterSuppliedDate ? String(pan.WaterSuppliedDate).slice(0, 10) : '',
       remarks: '',
@@ -226,6 +240,7 @@ export default function PanDataPage() {
     try {
       const res = await axiosClient.post('/pan-operations/entries', {
         entries: [{
+          panEntryId: editingEntryId || undefined,
           saltpanId: selectedPan.SaltpanId,
           entryDate: supForm.entryDate,
           panCategory: selectedPan.PanCategory || 'PATTHY',
@@ -240,6 +255,10 @@ export default function PanDataPage() {
           temperatureC: supForm.temperatureC === '' ? null : Number(supForm.temperatureC),
           densityPhotoUrl: supForm.densityPhotoUrl || null,
           temperaturePhotoUrl: supForm.temperaturePhotoUrl || null,
+          densityPhotoLat: supForm.densityPhotoLat ?? null,
+          densityPhotoLng: supForm.densityPhotoLng ?? null,
+          temperaturePhotoLat: supForm.temperaturePhotoLat ?? null,
+          temperaturePhotoLng: supForm.temperaturePhotoLng ?? null,
           photoUrls: [supForm.densityPhotoUrl, supForm.temperaturePhotoUrl].filter(Boolean),
           waterSupplyDone: Boolean(supForm.waterSupplyDone),
           waterSuppliedDate: supForm.waterSupplyDone && supForm.waterSuppliedDate ? supForm.waterSuppliedDate : null,
@@ -263,17 +282,77 @@ export default function PanDataPage() {
 
   const handlePhotoUpload = async (file, field) => {
     if (!file) return;
+    const latField = field === 'densityPhotoUrl' ? 'densityPhotoLat' : 'temperaturePhotoLat';
+    const lngField = field === 'densityPhotoUrl' ? 'densityPhotoLng' : 'temperaturePhotoLng';
+
+    const getPos = () => new Promise((resolve) => {
+      if (!navigator.geolocation) return resolve(null);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => resolve({ lat: Number(pos.coords.latitude.toFixed(6)), lng: Number(pos.coords.longitude.toFixed(6)) }),
+        () => resolve(null),
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    });
+
     const fd = new FormData();
     fd.append('photo', file);
     try {
-      const up = await axiosClient.post('/pan-operations/upload-photo', fd, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      setSupForm((f) => ({ ...f, [field]: up.data?.data?.url || '' }));
-      toastRef.current.success('Photo uploaded');
+      const [up, coords] = await Promise.all([
+        axiosClient.post('/pan-operations/upload-photo', fd, { headers: { 'Content-Type': 'multipart/form-data' } }),
+        getPos(),
+      ]);
+      setSupForm((f) => ({
+        ...f,
+        [field]: up.data?.data?.url || '',
+        [latField]: coords?.lat ?? f[latField],
+        [lngField]: coords?.lng ?? f[lngField],
+      }));
+      toastRef.current.success(coords ? `Photo uploaded with GPS (${coords.lat}, ${coords.lng})` : 'Photo uploaded');
     } catch (err) {
       toastRef.current.error(getErrorMessage(err));
     }
+  };
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraField(null);
+  };
+
+  const openCamera = async (field) => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      toastRef.current.error('Camera API unavailable; use Upload Photo button.');
+      return;
+    }
+    setCameraField(field);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      streamRef.current = stream;
+      setTimeout(() => {
+        if (videoRef.current) videoRef.current.srcObject = stream;
+      }, 100);
+    } catch (err) {
+      stopCamera();
+      toastRef.current.error(err.message || 'Camera permission denied');
+    }
+  };
+
+  const captureFromCamera = () => {
+    if (!videoRef.current || !cameraField) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = videoRef.current.videoWidth || 640;
+    canvas.height = videoRef.current.videoHeight || 480;
+    canvas.getContext('2d').drawImage(videoRef.current, 0, 0);
+    canvas.toBlob(async (blob) => {
+      if (blob) {
+        const file = new File([blob], `capture-${Date.now()}.jpg`, { type: 'image/jpeg' });
+        const targetField = cameraField;
+        stopCamera();
+        await handlePhotoUpload(file, targetField);
+      }
+    }, 'image/jpeg', 0.85);
   };
 
   const handleCaptureGps = () => {
@@ -347,12 +426,18 @@ export default function PanDataPage() {
     const hasWaterTarget = pan.WaterLevelMinCm != null || pan.WaterLevelMaxCm != null;
     const hasEntry = Boolean(pan.LatestEntryId);
     const isAlert = pan.LatestValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(pan.LatestValidationStatus);
+    const wNum = Number(pan.SupWidthM ?? pan.PanWidthM ?? 0);
+    const hNum = Number(pan.SupHeightM ?? pan.PanHeightM ?? 0);
+    const dynamicWidth = wNum > 0 ? Math.max(155, Math.min(340, Math.round(130 + wNum * 1.8))) : 175;
+    const dynamicHeight = hNum > 0 ? Math.max(118, Math.min(240, Math.round(95 + hNum * 1.1))) : 124;
     return (
       <button
         key={pan.SaltpanId}
         type="button"
         onClick={() => openPanPopup(pan)}
         style={{
+          width: dynamicWidth,
+          minHeight: dynamicHeight,
           textAlign: 'left',
           padding: '12px 14px',
           borderRadius: 12,
@@ -362,8 +447,9 @@ export default function PanDataPage() {
           cursor: 'pointer',
           display: 'flex',
           flexDirection: 'column',
+          justifyContent: 'space-between',
           gap: 4,
-          transition: 'box-shadow 0.15s ease, transform 0.12s ease',
+          transition: 'all 0.15s ease',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
@@ -394,11 +480,11 @@ export default function PanDataPage() {
         </div>
         {isPatthy && pan.ExpectedHarvestDate && (() => {
           const harvStr = String(pan.ExpectedHarvestDate).slice(0, 10);
-          const daysLeft = Math.ceil((new Date(harvStr) - new Date(new Date().toISOString().slice(0, 10))) / 86400000);
-          const near = daysLeft <= 2;
+          const todayStr = new Date().toISOString().slice(0, 10);
+          const isHarvestDay = harvStr === todayStr;
           return (
-            <div style={{ fontSize: 10, fontWeight: 700, color: near ? '#b45309' : '#475569' }}>
-              Harvest (15d): {harvStr} {near ? (daysLeft <= 0 ? '· HARVEST DUE!' : `· ${daysLeft}d LEFT`) : `(${daysLeft}d)`}
+            <div style={{ fontSize: 10, fontWeight: 700, color: isHarvestDay ? '#b45309' : '#475569' }}>
+              Harvest (15d): {harvStr} {isHarvestDay ? '· HARVEST TODAY!' : ''}
             </div>
           );
         })()}
@@ -469,20 +555,19 @@ export default function PanDataPage() {
         )}
       />
 
-      {(() => {
+      {isSupervisor && (() => {
         const todayStr = new Date().toISOString().slice(0, 10);
         const dueHarvestPans = Object.values(plotPansMap)
           .flat()
           .filter((p) => {
             if (p.PanCategory !== 'PATTHY' || !p.WaterSupplyDone || !p.ExpectedHarvestDate) return false;
-            const daysLeft = Math.ceil((new Date(String(p.ExpectedHarvestDate).slice(0, 10)) - new Date(todayStr)) / 86400000);
-            return daysLeft <= 2;
+            return String(p.ExpectedHarvestDate).slice(0, 10) === todayStr;
           });
         if (dueHarvestPans.length === 0) return null;
         return (
           <div className="card" style={{ padding: 14, background: '#fffbeb', border: '1.5px solid #f59e0b' }}>
             <div style={{ fontWeight: 700, fontSize: 13, color: '#92400e', marginBottom: 6 }}>
-              15-Day Salt Harvest Reminder ({dueHarvestPans.length} Patthy Pan{dueHarvestPans.length > 1 ? 's' : ''} Near / Ready for Harvest)
+              15-Day Salt Harvest Reminder Today ({dueHarvestPans.length} Patthy Pan{dueHarvestPans.length > 1 ? 's' : ''} Ready for Harvest Today)
             </div>
             <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
               {dueHarvestPans.map((p) => (
@@ -628,7 +713,7 @@ export default function PanDataPage() {
                   <div style={{ fontSize: 12, fontWeight: 700, color: '#b45309', marginBottom: 8 }}>
                     PATTHY GRID ({patthyPans.length}) — Click any tile to {isSupervisor ? 'enter readings & photos' : isManager ? 'set target / view records' : 'view all records'}
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(145px, 1fr))', gap: 10 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
                     {patthyPans.map((pan, i) => renderTile(pan, i, true))}
                   </div>
                 </div>
@@ -639,7 +724,7 @@ export default function PanDataPage() {
                   <div style={{ fontSize: 12, fontWeight: 700, color: '#0f766e', marginBottom: 8 }}>
                     THEPPAM GRID ({theppamPans.length}) — Click any tile to {isSupervisor ? 'enter readings & photos' : isManager ? 'set target / view records' : 'view all records'}
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(145px, 1fr))', gap: 10 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
                     {theppamPans.map((pan, i) => renderTile(pan, i, false))}
                   </div>
                 </div>
@@ -772,10 +857,15 @@ export default function PanDataPage() {
             </form>
           )}
 
-          {/* Supervisor Entry Form (Locked once submitted for today) */}
-          {isSupervisor && (selectedPan?.LatestEntryId ? (
-            <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: 13, color: '#334155' }}>
-              <strong>Today&apos;s Daily Pan Report Submitted:</strong> This pan is locked for today and cannot be edited again. A new empty form will open tomorrow morning.
+          {/* Supervisor Entry Form (Supports Edit for today's submitted entry) */}
+          {isSupervisor && (selectedPan?.LatestEntryId && !editingEntryId ? (
+            <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: 13, color: '#334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div>
+                <strong>Today&apos;s Daily Pan Report Submitted</strong> — Click Edit to update today&apos;s readings.
+              </div>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingEntryId(selectedPan.LatestEntryId)}>
+                <Edit3 size={13} /> Edit Entry
+              </button>
             </div>
           ) : (
             <form onSubmit={handleSaveSupervisorEntry} style={{ padding: 12, border: '1px solid #0d9488', borderRadius: 8 }}>
@@ -818,18 +908,42 @@ export default function PanDataPage() {
                   <input type="number" step="0.1" required className="form-control" value={supForm.currentDegree} onChange={(e) => setSupForm({ ...supForm, currentDegree: e.target.value })} />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Density Photo Evidence *</label>
-                  <input type="file" accept="image/*" required={!supForm.densityPhotoUrl} className="form-control" onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'densityPhotoUrl')} />
-                  {supForm.densityPhotoUrl && <span style={{ fontSize: 11, color: '#059669' }}>Uploaded</span>}
+                  <label className="form-label">Density Camera Photo *</label>
+                  <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => openCamera('densityPhotoUrl')}>
+                      <Camera size={13} /> Open Camera
+                    </button>
+                    <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
+                      Upload Photo
+                      <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'densityPhotoUrl')} />
+                    </label>
+                  </div>
+                  {supForm.densityPhotoUrl && (
+                    <span style={{ fontSize: 11, color: '#0369a1' }}>
+                      Uploaded {supForm.densityPhotoLat != null ? `(${supForm.densityPhotoLat}, ${supForm.densityPhotoLng})` : ''}
+                    </span>
+                  )}
                 </div>
                 <div className="form-group">
                   <label className="form-label">Temperature (°C) *</label>
                   <input type="number" step="0.1" required className="form-control" value={supForm.temperatureC} onChange={(e) => setSupForm({ ...supForm, temperatureC: e.target.value })} />
                 </div>
                 <div className="form-group">
-                  <label className="form-label">Temperature Photo Evidence *</label>
-                  <input type="file" accept="image/*" required={!supForm.temperaturePhotoUrl} className="form-control" onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'temperaturePhotoUrl')} />
-                  {supForm.temperaturePhotoUrl && <span style={{ fontSize: 11, color: '#059669' }}>Uploaded</span>}
+                  <label className="form-label">Temperature Camera Photo *</label>
+                  <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => openCamera('temperaturePhotoUrl')}>
+                      <Camera size={13} /> Open Camera
+                    </button>
+                    <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
+                      Upload Photo
+                      <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'temperaturePhotoUrl')} />
+                    </label>
+                  </div>
+                  {supForm.temperaturePhotoUrl && (
+                    <span style={{ fontSize: 11, color: '#0369a1' }}>
+                      Uploaded {supForm.temperaturePhotoLat != null ? `(${supForm.temperaturePhotoLat}, ${supForm.temperaturePhotoLng})` : ''}
+                    </span>
+                  )}
                 </div>
                 <div className="form-group">
                   <label className="form-label">Water Supply Done? *</label>
@@ -908,11 +1022,27 @@ export default function PanDataPage() {
                           <td>{rec.HarvestedSaltMT ?? '-'}</td>
                           <td>
                             {rec.CurrentDegree ?? '-'}°Bé{' '}
-                            {rec.DensityPhotoUrl && <a href={rec.DensityPhotoUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', textDecoration: 'underline' }}>[Photo]</a>}
+                            {rec.DensityPhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setPhotoViewer({ title: 'Density Photo Evidence', url: rec.DensityPhotoUrl, lat: rec.DensityPhotoLat ?? selectedPan?.Latitude, lng: rec.DensityPhotoLng ?? selectedPan?.Longitude })}
+                                style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', textDecoration: 'underline', cursor: 'pointer', fontSize: 11 }}
+                              >
+                                [View Photo &amp; GPS]
+                              </button>
+                            )}
                           </td>
                           <td>
                             {rec.TemperatureC ?? '-'}°C{' '}
-                            {rec.TemperaturePhotoUrl && <a href={rec.TemperaturePhotoUrl} target="_blank" rel="noreferrer" style={{ color: '#2563eb', textDecoration: 'underline' }}>[Photo]</a>}
+                            {rec.TemperaturePhotoUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setPhotoViewer({ title: 'Temperature Photo Evidence', url: rec.TemperaturePhotoUrl, lat: rec.TemperaturePhotoLat ?? selectedPan?.Latitude, lng: rec.TemperaturePhotoLng ?? selectedPan?.Longitude })}
+                                style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', textDecoration: 'underline', cursor: 'pointer', fontSize: 11 }}
+                              >
+                                [View Photo &amp; GPS]
+                              </button>
+                            )}
                           </td>
                           <td>
                             {recAlert ? (
@@ -937,6 +1067,39 @@ export default function PanDataPage() {
             )}
           </div>
         </div>
+      </Modal>
+
+      {/* Live Camera Capture Modal */}
+      <Modal isOpen={Boolean(cameraField)} onClose={stopCamera} title="Capture Photo Evidence" narrow>
+        <div className="space-y-3" style={{ textAlign: 'center' }}>
+          <video ref={videoRef} autoPlay playsInline style={{ width: '100%', borderRadius: 8, background: '#000' }} />
+          <div className="flex-gap" style={{ justifyContent: 'center' }}>
+            <button type="button" className="btn btn-teal" onClick={captureFromCamera}>
+              <Camera size={14} /> Capture &amp; Upload
+            </button>
+            <button type="button" className="btn btn-outline" onClick={stopCamera}>Cancel</button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Photo + GPS Latitude/Longitude Viewer Modal (MD & Manager) */}
+      <Modal isOpen={Boolean(photoViewer)} onClose={() => setPhotoViewer(null)} title={photoViewer?.title || 'Photo Evidence'}>
+        {photoViewer && (
+          <div className="space-y-3">
+            <img src={photoViewer.url} alt={photoViewer.title} style={{ width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 8, border: '1px solid #e2e8f0' }} />
+            <div style={{ padding: 10, borderRadius: 8, background: '#f0f9ff', border: '1px solid #bae6fd', fontSize: 13 }}>
+              <strong>Photo GPS Location:</strong>{' '}
+              Latitude: <strong>{photoViewer.lat ?? '—'}</strong> · Longitude: <strong>{photoViewer.lng ?? '—'}</strong>
+              {photoViewer.lat != null && photoViewer.lng != null && (
+                <div style={{ marginTop: 6 }}>
+                  <a href={`https://www.google.com/maps?q=${photoViewer.lat},${photoViewer.lng}`} target="_blank" rel="noreferrer" style={{ color: '#0284c7', textDecoration: 'underline', fontSize: 12 }}>
+                    Open Photo Location on Map
+                  </a>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </Modal>
 
       <ConfirmDialog

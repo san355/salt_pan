@@ -150,20 +150,8 @@ exports.submitPanEntry = async (req, res, next) => {
       const saltpanId = Number(e.saltpanId);
       const entryDate = e.entryDate || new Date().toISOString().slice(0, 10);
 
-      // Once a Supervisor submits today's entry for a pan, it cannot be edited/re-submitted again
-      if (req.user?.role === 'SUPERVISOR' && !e.isDraft) {
-        const dupToday = await new sql.Request(transaction)
-          .input('saltpanId', sql.Int, saltpanId)
-          .input('entryDate', sql.Date, entryDate)
-          .query(`SELECT TOP 1 PanEntryId FROM dbo.PanDailyEntries WHERE SaltpanId = @saltpanId AND EntryDate = @entryDate AND IsDraft = 0`);
-        if (dupToday.recordset[0]) {
-          await transaction.rollback();
-          return res.status(409).json({
-            success: false,
-            message: "Today's entry for this pan has already been submitted and cannot be edited again.",
-          });
-        }
-      }
+      // Allow Supervisors to update/edit today's entry by passing entryId or replacing same-day entry
+      const existingEntryId = e.panEntryId ? Number(e.panEntryId) : null;
 
       // Fetch Pan Master (Manager Width, Height, VerticalLines, HorizontalLines) & effective target sequentially on transaction
       const panMasterRes = await new sql.Request(transaction)
@@ -212,7 +200,51 @@ exports.submitPanEntry = async (req, res, next) => {
         expectedHarvestDate = d.toISOString().slice(0, 10);
       }
 
-      const insertRes = await new sql.Request(transaction)
+      if (existingEntryId) {
+        await new sql.Request(transaction)
+          .input('PanEntryId', sql.Int, existingEntryId)
+          .input('PanWidthM', sql.Decimal(10, 2), e.panWidthM ?? null)
+          .input('PanHeightM', sql.Decimal(10, 2), e.panHeightM ?? null)
+          .input('CompletedVerticalLines', sql.Int, e.completedVerticalLines ?? null)
+          .input('CompletedHorizontalLines', sql.Int, e.completedHorizontalLines ?? null)
+          .input('WaterLevelCm', sql.Decimal(10, 2), e.waterLevelCm ?? null)
+          .input('CurrentDegree', sql.Decimal(5, 2), e.currentDegree ?? null)
+          .input('BrineDensity', sql.Decimal(5, 2), e.brineDensity ?? null)
+          .input('TemperatureC', sql.Decimal(5, 2), e.temperatureC ?? null)
+          .input('HarvestedSaltMT', sql.Decimal(12, 3), e.harvestedSaltMT ?? null)
+          .input('DensityPhotoUrl', sql.NVarChar(500), e.densityPhotoUrl || null)
+          .input('TemperaturePhotoUrl', sql.NVarChar(500), e.temperaturePhotoUrl || null)
+          .input('DensityPhotoLat', sql.Decimal(10, 7), e.densityPhotoLat ?? null)
+          .input('DensityPhotoLng', sql.Decimal(10, 7), e.densityPhotoLng ?? null)
+          .input('TemperaturePhotoLat', sql.Decimal(10, 7), e.temperaturePhotoLat ?? null)
+          .input('TemperaturePhotoLng', sql.Decimal(10, 7), e.temperaturePhotoLng ?? null)
+          .input('WaterSupplyDone', sql.Bit, waterSupplyDone ? 1 : 0)
+          .input('WaterSuppliedDate', sql.Date, waterSuppliedDate)
+          .input('ExpectedHarvestDate', sql.Date, expectedHarvestDate)
+          .input('Remarks', sql.NVarChar(1000), e.remarks || null)
+          .input('ValidationStatus', sql.NVarChar(30), validation.overallStatus)
+          .query(`
+            UPDATE dbo.PanDailyEntries
+            SET PanWidthM = @PanWidthM, PanHeightM = @PanHeightM,
+                CompletedVerticalLines = @CompletedVerticalLines, CompletedHorizontalLines = @CompletedHorizontalLines,
+                WaterLevelCm = @WaterLevelCm, CurrentDegree = @CurrentDegree, BrineDensity = @BrineDensity,
+                TemperatureC = @TemperatureC, HarvestedSaltMT = @HarvestedSaltMT,
+                DensityPhotoUrl = COALESCE(@DensityPhotoUrl, DensityPhotoUrl),
+                TemperaturePhotoUrl = COALESCE(@TemperaturePhotoUrl, TemperaturePhotoUrl),
+                DensityPhotoLat = COALESCE(@DensityPhotoLat, DensityPhotoLat),
+                DensityPhotoLng = COALESCE(@DensityPhotoLng, DensityPhotoLng),
+                TemperaturePhotoLat = COALESCE(@TemperaturePhotoLat, TemperaturePhotoLat),
+                TemperaturePhotoLng = COALESCE(@TemperaturePhotoLng, TemperaturePhotoLng),
+                WaterSupplyDone = @WaterSupplyDone, WaterSuppliedDate = @WaterSuppliedDate,
+                ExpectedHarvestDate = @ExpectedHarvestDate, Remarks = @Remarks,
+                ValidationStatus = @ValidationStatus, UpdatedAt = SYSUTCDATETIME()
+            WHERE PanEntryId = @PanEntryId;
+          `);
+      }
+
+      const insertRes = existingEntryId
+        ? { recordset: [{ PanEntryId: existingEntryId }] }
+        : await new sql.Request(transaction)
         .input('SaltpanId', sql.Int, saltpanId)
         .input('TargetId', sql.Int, target?.TargetId || null)
         .input('EntryDate', sql.Date, entryDate)
@@ -259,6 +291,10 @@ exports.submitPanEntry = async (req, res, next) => {
         .input('PanHeightM', sql.Decimal(10, 2), e.panHeightM ?? null)
         .input('DensityPhotoUrl', sql.NVarChar(500), e.densityPhotoUrl || null)
         .input('TemperaturePhotoUrl', sql.NVarChar(500), e.temperaturePhotoUrl || null)
+        .input('DensityPhotoLat', sql.Decimal(10, 7), e.densityPhotoLat ?? null)
+        .input('DensityPhotoLng', sql.Decimal(10, 7), e.densityPhotoLng ?? null)
+        .input('TemperaturePhotoLat', sql.Decimal(10, 7), e.temperaturePhotoLat ?? null)
+        .input('TemperaturePhotoLng', sql.Decimal(10, 7), e.temperaturePhotoLng ?? null)
         .input('WaterSupplyDone', sql.Bit, waterSupplyDone ? 1 : 0)
         .input('WaterSuppliedDate', sql.Date, waterSuppliedDate)
         .input('ExpectedHarvestDate', sql.Date, expectedHarvestDate)
@@ -273,7 +309,7 @@ exports.submitPanEntry = async (req, res, next) => {
             TotalVerticalLines, CompletedVerticalLines, TotalHorizontalLines, CompletedHorizontalLines,
             VerticalHarvestHeight, HorizontalHarvestHeight, CompletedPasses, WorkCompletionPct,
             TotalWorkers, ProductionQtyMT, HarvestedSaltMT, WastageMT, RejectedSaltMT,
-            MachineDowntimeMins, BreakdownDetails, Remarks, PhotoUrls, PanWidthM, PanHeightM, DensityPhotoUrl, TemperaturePhotoUrl, WaterSupplyDone, WaterSuppliedDate, ExpectedHarvestDate, ValidationStatus, IsPoisonCritical
+            MachineDowntimeMins, BreakdownDetails, Remarks, PhotoUrls, PanWidthM, PanHeightM, DensityPhotoUrl, TemperaturePhotoUrl, DensityPhotoLat, DensityPhotoLng, TemperaturePhotoLat, TemperaturePhotoLng, WaterSupplyDone, WaterSuppliedDate, ExpectedHarvestDate, ValidationStatus, IsPoisonCritical
           )
           OUTPUT INSERTED.PanEntryId
           VALUES (
@@ -284,7 +320,7 @@ exports.submitPanEntry = async (req, res, next) => {
             @TotalVerticalLines, @CompletedVerticalLines, @TotalHorizontalLines, @CompletedHorizontalLines,
             @VerticalHarvestHeight, @HorizontalHarvestHeight, @CompletedPasses, @WorkCompletionPct,
             @TotalWorkers, @ProductionQtyMT, @HarvestedSaltMT, @WastageMT, @RejectedSaltMT,
-            @MachineDowntimeMins, @BreakdownDetails, @Remarks, @PhotoUrls, @PanWidthM, @PanHeightM, @DensityPhotoUrl, @TemperaturePhotoUrl, @WaterSupplyDone, @WaterSuppliedDate, @ExpectedHarvestDate, @ValidationStatus, @IsPoisonCritical
+            @MachineDowntimeMins, @BreakdownDetails, @Remarks, @PhotoUrls, @PanWidthM, @PanHeightM, @DensityPhotoUrl, @TemperaturePhotoUrl, @DensityPhotoLat, @DensityPhotoLng, @TemperaturePhotoLat, @TemperaturePhotoLng, @WaterSupplyDone, @WaterSuppliedDate, @ExpectedHarvestDate, @ValidationStatus, @IsPoisonCritical
           );
         `);
 
@@ -306,11 +342,11 @@ exports.submitPanEntry = async (req, res, next) => {
             WHERE SaltpanId = @SaltpanId;
           `);
 
-        // If 15-day Patthy harvest date is near (within 2 days) or due, remind Supervisor immediately
+        // Remind Supervisor ONLY on the exact 15th day (ExpectedHarvestDate === today)
         if (expectedHarvestDate) {
-          const daysToHarvest = Math.ceil((new Date(expectedHarvestDate) - new Date(new Date().toISOString().slice(0, 10))) / 86400000);
-          if (daysToHarvest <= 2) {
-            const msg = `PATTHY SALT HARVEST REMINDER: ${panMaster?.Location || ''} / ${panMaster?.PanNumber || saltpanId} reached 15 days from water supply (${waterSuppliedDate}). Harvest Date: ${expectedHarvestDate}.`;
+          const todayStr = new Date().toISOString().slice(0, 10);
+          if (expectedHarvestDate === todayStr) {
+            const msg = `PATTHY SALT HARVEST REMINDER: ${panMaster?.Location || ''} / ${panMaster?.PanNumber || saltpanId} reached 15 days from water supply (${waterSuppliedDate}). Harvest Date is TODAY (${expectedHarvestDate}).`;
             await new sql.Request(transaction)
               .input('Title', sql.NVarChar(200), 'Patthy Salt Harvest Reminder (15 Days)')
               .input('Message', sql.NVarChar(1000), msg)

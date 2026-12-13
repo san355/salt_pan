@@ -645,6 +645,7 @@ async function listPanData(req, res, next) {
                 le.HarvestedSaltMT AS LatestSaltMT, le.CurrentDegree AS LatestDensity,
                 le.WaterLevelCm AS LatestWaterLevelCm,
                 le.TemperatureC AS LatestTemp, le.DensityPhotoUrl, le.TemperaturePhotoUrl,
+                le.DensityPhotoLat, le.DensityPhotoLng, le.TemperaturePhotoLat, le.TemperaturePhotoLng,
                 le.ValidationStatus AS LatestValidationStatus,
                 (SELECT STRING_AGG(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')', '; ')
                  FROM dbo.ProductionValidationResults pvr

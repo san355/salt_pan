@@ -59,13 +59,12 @@ async function runCrystallizerReminderCheck() {
           `);
       }
     }
-    // 3. Check Patthy pans within 2 days of (or past) their 15-day Water Supply Harvest Date and remind Supervisor
+    // 3. Check Patthy pans whose 15-day Water Supply Harvest Date is TODAY and remind Supervisor
     const patthyDue = await pool.request().query(`
       SELECT SaltpanId, PanNumber, Location, WaterSuppliedDate, ExpectedHarvestDate
       FROM dbo.Saltpans
       WHERE IsActive = 1 AND PanCategory = 'PATTHY' AND WaterSupplyDone = 1
-        AND ExpectedHarvestDate IS NOT NULL
-        AND DATEDIFF(DAY, CAST(GETDATE() AS DATE), ExpectedHarvestDate) <= 2;
+        AND ExpectedHarvestDate = CAST(GETDATE() AS DATE);
     `);
     for (const p of patthyDue.recordset) {
       const supStr = new Date(p.WaterSuppliedDate).toISOString().slice(0, 10);

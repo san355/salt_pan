@@ -15,7 +15,6 @@ import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
 import { formatCurrency, formatDate, formatNumber, monthStartIso, todayIso } from '../utils/formatters';
 import { formatPanLabel } from '../utils/panDisplay';
-import sbmLogo from '../assets/logo.png';
 
 export default function MdDashboard() {
   const navigate = useNavigate();
@@ -84,16 +83,7 @@ export default function MdDashboard() {
 
   return (
     <div>
-      {/* ── Top SBM Heading & Executive Actions ── */}
-      <div className="dashboard-logo-banner" style={{ justifyContent: 'center', position: 'relative', textAlign: 'center', padding: '14px 20px', marginBottom: 16 }}>
-        <div className="dashboard-logo-banner-left" style={{ flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-          <img src={sbmLogo} alt="SBM Group" className="dashboard-logo" style={{ height: 56 }} />
-          <div className="dashboard-logo-info" style={{ alignItems: 'center' }}>
-            <span className="dashboard-logo-title">SBM SALTPAN ERP</span>
-            <span className="dashboard-logo-tagline">Managing Director Dashboard</span>
-          </div>
-        </div>
-      </div>
+      {/* ── Top Executive Actions ── */}
 
         <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'flex-end', marginBottom: 14 }}>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>

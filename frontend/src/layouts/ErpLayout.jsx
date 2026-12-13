@@ -214,7 +214,7 @@ export default function ErpLayout() {
       <div className="erp-main">
 
         {/* Topbar */}
-        <header className="erp-topbar">
+        <header className="erp-topbar" style={{ position: 'relative' }}>
           <div className="topbar-left">
             {/* Mobile hamburger */}
             <button
@@ -245,6 +245,24 @@ export default function ErpLayout() {
               <span className="bc-sep">/</span>
               <span className="bc-current">{pageTitle}</span>
             </nav>
+          </div>
+
+          <div
+            style={{
+              position: 'absolute',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              pointerEvents: 'none',
+            }}
+          >
+            <img src={sbmLogo} alt="SBM Group" style={{ height: 28, objectFit: 'contain' }} />
+            <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: '0.08em', color: '#0f2942', whiteSpace: 'nowrap', lineHeight: 1.1 }}>
+              SBM SALTPAN ERP
+            </span>
           </div>
 
           <div className="topbar-right">
