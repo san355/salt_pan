@@ -3,7 +3,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import sbmLogo from '../assets/logo.png';
 import {
   Activity, Bell, Bot, Boxes, CheckSquare, ChevronDown,
-  ClipboardList, Droplets, Factory, FileBarChart, Gauge, Grid,
+  ClipboardList, Droplets, Factory, FileBarChart, Gauge,
   IndianRupee, LayoutDashboard, LogOut, MapPin, Menu, PanelLeftClose,
   PanelLeftOpen, Truck, User, Users, Wrench, X,
 } from 'lucide-react';
@@ -23,7 +23,6 @@ const NAV_GROUPS = [
       { to: '/reports',       label: 'Reports',             icon: FileBarChart,    roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/plot-entries',  label: 'Alerts & Reminder',   icon: Bell,            roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/pan-data',      label: 'Daily Pan Reports',   icon: MapPin,          roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/saltpan-grid',  label: 'Salt Pan Grid',       icon: Grid,            roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/user-pan-assignments', label: 'Pan Assignments', icon: Users, roles: ['MANAGER','PA','MD'] },
       { to: '/exceptions', label: 'Operational Exceptions', icon: Activity, roles: ['MANAGER','MD','PA'] },
       { to: '/users',         label: 'User Management',     icon: Users,           roles: ['MD'] },
@@ -67,7 +66,6 @@ const ROUTE_LABELS = {
   '/plot-entries':   'Alerts & Reminder',
   '/all-pans':       'All Pans',
   '/pan-data':       'Daily Pan Reports',
-  '/saltpan-grid':   'Salt Pan Grid Visualization',
   '/production/pan-entry': 'Supervisor Pan Entry',
   '/production/validation-approval': 'Pan Review & Photo Evidence',
   '/user-pan-assignments': 'Supervisor Pan Assignments',

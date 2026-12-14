@@ -6,6 +6,7 @@ import KpiCard from '../components/KpiCard';
 import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
+import DashboardAreaPlotSection from '../components/DashboardAreaPlotSection';
 import { formatDate, formatNumber } from '../utils/formatters';
 
 export default function SupervisorDashboard() {
@@ -66,6 +67,8 @@ export default function SupervisorDashboard() {
           onClick={() => navigate('/plot-entries')}
         />
       </div>
+
+      <DashboardAreaPlotSection />
 
       <div className="grid-2">
         <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/machinery')}>

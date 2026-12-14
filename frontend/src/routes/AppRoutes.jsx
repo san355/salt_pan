@@ -21,7 +21,6 @@ import PlotWiseEntriesPage from '../modules/PlotWiseEntriesPage';
 import UserPanAssignmentsPage from '../modules/UserPanAssignmentsPage';
 import AllPansPage from '../modules/AllPansPage';
 import PanDataPage from '../modules/PanDataPage';
-import SaltPanGridPage from '../modules/SaltPanGridPage';
 import ExceptionsPage from '../modules/ExceptionsPage';
 import TargetConfigurationPage from '../modules/TargetConfigurationPage';
 import DailyPanEntryPage from '../modules/DailyPanEntryPage';
@@ -85,7 +84,6 @@ export default function AppRoutes() {
         <Route path="plot-entries" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><PlotWiseEntriesPage /></ProtectedRoute>} />
         <Route path="all-pans" element={<ProtectedRoute roles={['PA', 'ADMIN']}><AllPansPage /></ProtectedRoute>} />
         <Route path="pan-data" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><PanDataPage /></ProtectedRoute>} />
-        <Route path="saltpan-grid" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN']}><SaltPanGridPage /></ProtectedRoute>} />
         <Route path="user-pan-assignments" element={<ProtectedRoute roles={['MANAGER', 'PA', 'MD']}><UserPanAssignmentsPage /></ProtectedRoute>} />
         <Route path="exceptions" element={<ProtectedRoute roles={['MANAGER', 'MD', 'PA']}><ExceptionsPage /></ProtectedRoute>} />
         <Route path="production/targets" element={<ProtectedRoute roles={['MANAGER', 'MD', 'ADMIN']}><TargetConfigurationPage /></ProtectedRoute>} />

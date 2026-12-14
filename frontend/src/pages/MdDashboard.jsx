@@ -13,6 +13,7 @@ import KpiCard from '../components/KpiCard';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
+import DashboardAreaPlotSection from '../components/DashboardAreaPlotSection';
 import { formatCurrency, formatDate, formatNumber, monthStartIso, todayIso } from '../utils/formatters';
 import { formatPanLabel } from '../utils/panDisplay';
 
@@ -119,6 +120,8 @@ export default function MdDashboard() {
             <KpiCard label="Active vs Inactive Pan Prod." value={`${formatNumber(k.ActivePanProductionMT, 2)} / ${formatNumber(k.InactivePanProductionMT, 2)} MT`} icon={Factory} onClick={() => navigate('/salt-production')} />
             <KpiCard label="Workers Present / Pending Approvals" value={`${k.WorkersPresentToday ?? 0} / ${k.PendingApprovals ?? 0}`} icon={Users} variant={(k.PendingApprovals ?? 0) > 0 ? 'warning' : 'teal'} onClick={() => navigate((k.PendingApprovals ?? 0) > 0 ? '/approvals' : '/labour')} />
           </div>
+
+          <DashboardAreaPlotSection />
 
           {/* ── 2. Machinery Status & Repairs Overview ── */}
           <div className="md-section-header">

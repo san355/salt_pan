@@ -9,6 +9,7 @@ import KpiCard from '../components/KpiCard';
 import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
+import DashboardAreaPlotSection from '../components/DashboardAreaPlotSection';
 import { formatDate, formatDateTime, formatNumber } from '../utils/formatters';
 
 export default function ManagerDashboard() {
@@ -66,6 +67,11 @@ export default function ManagerDashboard() {
         <KpiCard label="Water Management" value={`${formatNumber(k.TodayWaterSuppliedKL, 2)} KL`} meta={`Month: ${formatNumber(k.MonthlyWaterSuppliedKL, 2)} KL`} icon={Droplets} variant="teal" onClick={() => navigate('/water')} />
         <KpiCard label="Brine Monitoring" value={k.BrineReadingsToday ?? 0} meta={`Avg Density: ${formatNumber(k.AvgBrineDensityBe, 2)} °Bé`} icon={Gauge} variant="navy" onClick={() => navigate('/density')} />
         <KpiCard label="Gypsum" value={`${formatNumber(k.MonthlyGypsumMT, 2)} MT`} meta={`Today: ${formatNumber(k.TodayGypsumMT, 2)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
+      </div>
+
+      <DashboardAreaPlotSection />
+
+      <div className="kpi-grid">
         <KpiCard label="Open Breakdowns" value={k.OpenBreakdowns} icon={Wrench} variant={k.OpenBreakdowns > 0 ? 'danger' : 'teal'} onClick={() => navigate('/machinery')} />
       </div>
 
