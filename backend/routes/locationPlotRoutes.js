@@ -9,6 +9,8 @@ router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMI
 router.get('/', ctrl.listLocationPlots);
 router.get('/invalid-alerts', ctrl.listInvalidPlotAlerts);
 router.get('/pan-data', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.listPanData);
+router.get('/grid', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getSaltPanGrid);
+router.get('/grid/:saltpanId/details', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getSaltPanDetail);
 router.get('/pan-records/:saltpanId', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getPanRecords);
 router.post('/pan-data', requireRoles('MANAGER', 'ADMIN'), ctrl.createPanData);
 router.delete('/pan-data-all', requireRoles('MANAGER', 'ADMIN'), ctrl.deleteAllPanData);

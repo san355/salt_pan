@@ -1295,3 +1295,189 @@
     width: auto !important;
   }
 }
+
+/* ── Aerial Salt Pan Grid Visualization ──────────────────── */
+.aerial-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+@media (max-width: 1100px) {
+  .aerial-kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 640px) {
+  .aerial-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.aerial-kpi-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.aerial-kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.aerial-kpi-card.is-selected {
+  border: 2px solid var(--brand-red);
+}
+
+.aerial-kpi-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.aerial-kpi-num {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--color-text);
+  line-height: 1.15;
+}
+
+.aerial-kpi-label {
+  font-size: 11.5px;
+  color: var(--color-text-muted);
+  margin-top: 2px;
+}
+
+.aerial-section-card {
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 2px solid #8a7554;
+  box-shadow: var(--shadow-sm);
+  background: #8a7554;
+}
+
+.aerial-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 14px;
+  background: #2f2419;
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.aerial-pan-field {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 6px;
+  padding: 8px;
+  background: linear-gradient(180deg, #988361 0%, #7a6648 100%);
+}
+
+.aerial-pan-cell {
+  border: 2px solid rgba(255, 255, 255, 0.45);
+  border-radius: 8px;
+  padding: 10px 9px;
+  min-height: 106px;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  cursor: pointer;
+  box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.18);
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.aerial-pan-cell:hover {
+  transform: translateY(-2px) scale(1.02);
+  box-shadow: inset 0 0 12px rgba(255, 255, 255, 0.18), 0 6px 14px rgba(0, 0, 0, 0.32);
+}
+
+.aerial-pan-active {
+  background: linear-gradient(145deg, #0ea5e9 0%, #0369a1 100%);
+}
+
+.aerial-pan-pending {
+  background: linear-gradient(145deg, #9ca3af 0%, #6b7280 100%);
+}
+
+.aerial-pan-alert {
+  background: linear-gradient(145deg, #ef4444 0%, #991b1b 100%);
+}
+
+.aerial-pan-completed {
+  background: linear-gradient(145deg, #22c55e 0%, #15803d 100%);
+}
+
+.aerial-pan-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.92;
+  gap: 4px;
+}
+
+.aerial-pan-area {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aerial-pan-type {
+  background: rgba(0, 0, 0, 0.25);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 9.5px;
+}
+
+.aerial-pan-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  margin: 4px 0;
+  text-align: center;
+}
+
+.aerial-pan-id {
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  word-break: break-word;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+.aerial-pan-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.aerial-status-pill {
+  display: inline-block;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.aerial-pan-metrics {
+  font-size: 10px;
+  opacity: 0.95;
+  font-weight: 600;
+}

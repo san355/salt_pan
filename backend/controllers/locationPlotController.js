@@ -1188,6 +1188,304 @@ async function updatePanGps(req, res, next) {
   }
 }
 
+async function getSaltPanGrid(req, res, next) {
+  try {
+    const entryDate = req.query.date || new Date().toISOString().slice(0, 10);
+    const area = (req.query.area || '').trim() || null;
+    const sectionId = req.query.sectionId ? parseInt(req.query.sectionId, 10) : null;
+    const panCategory = (req.query.panCategory || '').trim() || null;
+    const statusFilter = (req.query.status || '').trim().toUpperCase() || null;
+    const search = (req.query.search || '').trim() || null;
+    const page = Math.max(1, parseInt(req.query.page || '1', 10));
+    const limit = Math.min(300, Math.max(12, parseInt(req.query.limit || '120', 10)));
+    const offset = (page - 1) * limit;
+
+    const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
+    let roleScopeClause = '1 = 1';
+    if (req.user?.role === 'SUPERVISOR') {
+      roleScopeClause = assignedIds.length > 0 ? `s.SaltpanId IN (${assignedIds.join(',')})` : '1 = 0';
+    } else if ((req.user?.role === 'MANAGER' || req.user?.role === 'PA') && assignedIds.length > 0) {
+      roleScopeClause = `s.SaltpanId IN (${assignedIds.join(',')})`;
+    }
+
+    const baseCte = `
+      WITH PanGridBase AS (
+        SELECT
+          s.SaltpanId,
+          s.PanNumber,
+          s.PanName,
+          s.Location AS AreaId,
+          lp.PlotId AS SectionId,
+          ISNULL(lp.PlotName, 'General') AS SectionName,
+          lp.PlotOrder,
+          ISNULL(s.PanCategory, s.PanType) AS PanCategory,
+          s.AreaAcres,
+          s.AreaHectares,
+          s.PanWidthM,
+          s.PanHeightM,
+          s.VerticalLines,
+          s.HorizontalLines,
+          s.CurrentWaterLevelCm,
+          s.CurrentWaterVolKL,
+          s.WaterSupplyDone,
+          s.WaterSuppliedDate,
+          s.ExpectedHarvestDate,
+          s.Latitude,
+          s.Longitude,
+          s.Status AS MasterStatus,
+          le.PanEntryId AS LatestEntryId,
+          le.EntryDate AS LatestEntryDate,
+          le.CurrentDegree AS LatestDensityBe,
+          le.WaterLevelCm AS LatestWaterLevelCm,
+          le.TemperatureC AS LatestTempC,
+          le.HarvestedSaltMT AS LatestSaltMT,
+          le.GypsumCollectedMT AS LatestGypsumMT,
+          le.ValidationStatus,
+          le.ApprovalStatus,
+          le.HarvestingStatus,
+          le.IsDraft,
+          le.IsPoisonCritical,
+          ISNULL(al.ActiveAlerts, 0) AS ActiveAlertCount,
+          CASE
+            WHEN ISNULL(al.ActiveAlerts, 0) > 0
+              OR le.IsPoisonCritical = 1
+              OR le.ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'WARNING', 'BELOW TARGET', 'ABOVE TARGET', 'REJECTED')
+              OR s.Status IN ('MAINTENANCE', 'BREAKDOWN')
+            THEN 'ALERT'
+            WHEN le.ApprovalStatus = 'APPROVED'
+              OR le.HarvestingStatus IN ('COMPLETED', 'HARVESTED')
+            THEN 'COMPLETED'
+            WHEN le.PanEntryId IS NOT NULL
+              AND (le.IsDraft = 1 OR le.ApprovalStatus IN ('SUBMITTED', 'PENDING', 'PENDING MANAGER REVIEW', 'CORRECTION_REQUESTED') OR le.ApprovalStatus IS NULL)
+            THEN 'PENDING'
+            WHEN s.Status = 'INACTIVE'
+            THEN 'PENDING'
+            ELSE 'ACTIVE'
+          END AS GridStatus
+        FROM dbo.Saltpans s
+        LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
+        OUTER APPLY (
+          SELECT TOP 1 e.*
+          FROM dbo.PanDailyEntries e
+          WHERE e.SaltpanId = s.SaltpanId AND e.EntryDate = @EntryDate
+          ORDER BY e.CreatedAt DESC, e.PanEntryId DESC
+        ) le
+        OUTER APPLY (
+          SELECT COUNT(*) AS ActiveAlerts
+          FROM dbo.ProductionAlerts pa
+          WHERE pa.SaltpanId = s.SaltpanId AND pa.IsAcknowledged = 0
+        ) al
+        WHERE s.IsActive = 1
+          AND ISNULL(s.PanCategory, '') <> 'PLOT_MASTER'
+          AND (${roleScopeClause})
+      )
+    `;
+
+    const baseParams = [{ name: 'EntryDate', type: sql.Date, value: entryDate }];
+
+    const [summaryRes, areasRes, sectionsRes] = await Promise.all([
+      executeQuery(
+        `${baseCte}
+         SELECT
+           COUNT(DISTINCT AreaId) AS TotalAreas,
+           COUNT(DISTINCT SectionId) AS TotalSections,
+           COUNT(*) AS TotalPans,
+           SUM(CASE WHEN GridStatus = 'ACTIVE' THEN 1 ELSE 0 END) AS ActivePans,
+           SUM(CASE WHEN GridStatus = 'PENDING' THEN 1 ELSE 0 END) AS PendingPans,
+           SUM(CASE WHEN GridStatus = 'ALERT' THEN 1 ELSE 0 END) AS AlertPans,
+           SUM(CASE WHEN GridStatus = 'COMPLETED' THEN 1 ELSE 0 END) AS CompletedPans,
+           SUM(CASE WHEN PanCategory = 'PATTHY' THEN 1 ELSE 0 END) AS PatthyCount,
+           SUM(CASE WHEN PanCategory = 'THEPPAM' THEN 1 ELSE 0 END) AS TheppamCount
+         FROM PanGridBase`,
+        baseParams
+      ),
+      executeQuery(
+        `${baseCte}
+         SELECT DISTINCT AreaId
+         FROM PanGridBase
+         WHERE AreaId IS NOT NULL AND LTRIM(RTRIM(AreaId)) <> ''
+         ORDER BY AreaId`,
+        baseParams
+      ),
+      executeQuery(
+        `${baseCte}
+         SELECT DISTINCT SectionId, AreaId, SectionName, PlotOrder
+         FROM PanGridBase
+         WHERE SectionId IS NOT NULL
+         ORDER BY AreaId, PlotOrder, SectionName`,
+        baseParams
+      ),
+    ]);
+
+    const filterConds = ['1 = 1'];
+    const filterParams = [
+      { name: 'EntryDate', type: sql.Date, value: entryDate },
+      { name: 'Offset', type: sql.Int, value: offset },
+      { name: 'Limit', type: sql.Int, value: limit },
+    ];
+
+    if (area) {
+      filterConds.push('AreaId = @Area');
+      filterParams.push({ name: 'Area', type: sql.NVarChar(150), value: area });
+    }
+    if (sectionId) {
+      filterConds.push('SectionId = @SectionId');
+      filterParams.push({ name: 'SectionId', type: sql.Int, value: sectionId });
+    }
+    if (panCategory && panCategory !== 'ALL') {
+      filterConds.push('PanCategory = @PanCategory');
+      filterParams.push({ name: 'PanCategory', type: sql.NVarChar(30), value: panCategory });
+    }
+    if (statusFilter && statusFilter !== 'ALL') {
+      filterConds.push('GridStatus = @GridStatus');
+      filterParams.push({ name: 'GridStatus', type: sql.NVarChar(20), value: statusFilter });
+    }
+    if (search) {
+      filterConds.push('(PanNumber LIKE @Search OR PanName LIKE @Search OR AreaId LIKE @Search OR SectionName LIKE @Search)');
+      filterParams.push({ name: 'Search', type: sql.NVarChar(150), value: `%${search}%` });
+    }
+
+    const whereSql = filterConds.join(' AND ');
+    const countRes = await executeQuery(
+      `${baseCte} SELECT COUNT(*) AS Total FROM PanGridBase WHERE ${whereSql}`,
+      filterParams
+    );
+    const total = Number(countRes.recordset[0]?.Total || 0);
+
+    const rowsRes = await executeQuery(
+      `${baseCte}
+       SELECT *
+       FROM PanGridBase
+       WHERE ${whereSql}
+       ORDER BY AreaId, ISNULL(PlotOrder, 9999), SectionName, PanCategory, SaltpanId
+       OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY`,
+      filterParams
+    );
+
+    res.json({
+      success: true,
+      data: {
+        summary: summaryRes.recordset[0] || {
+          TotalAreas: 0,
+          TotalSections: 0,
+          TotalPans: 0,
+          ActivePans: 0,
+          PendingPans: 0,
+          AlertPans: 0,
+          CompletedPans: 0,
+          PatthyCount: 0,
+          TheppamCount: 0,
+        },
+        filters: {
+          areas: areasRes.recordset.map((r) => r.AreaId),
+          sections: sectionsRes.recordset,
+        },
+        rows: rowsRes.recordset,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getSaltPanDetail(req, res, next) {
+  try {
+    const saltpanId = parseInt(req.params.saltpanId, 10);
+    if (!Number.isInteger(saltpanId) || saltpanId <= 0) {
+      throw new ApiError(400, 'Invalid Saltpan ID');
+    }
+    if (!hasSaltpanAccess(req.user, saltpanId)) {
+      throw new ApiError(403, 'You do not have access to this saltpan');
+    }
+
+    const [panRes, entriesRes, supervisorsRes, alertsRes] = await Promise.all([
+      executeQuery(
+        `SELECT s.*, lp.PlotName AS SectionName, lp.LocationCode AS AreaCode, lp.SaltpanId AS PlotMasterSaltpanId
+         FROM dbo.Saltpans s
+         LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
+         WHERE s.SaltpanId = @SaltpanId`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
+      executeQuery(
+        `SELECT TOP 25 e.*, u.FullName AS SupervisorName, u.Username AS SupervisorUsername,
+                ap.FullName AS ApprovedByName
+         FROM dbo.PanDailyEntries e
+         LEFT JOIN dbo.Users u ON u.UserId = e.SupervisorId
+         LEFT JOIN dbo.Users ap ON ap.UserId = e.ApprovedBy
+         WHERE e.SaltpanId = @SaltpanId
+         ORDER BY e.EntryDate DESC, e.CreatedAt DESC`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
+      executeQuery(
+        `SELECT DISTINCT u.UserId, u.FullName, u.Username, r.RoleName
+         FROM dbo.UserSaltpanAssignments usa
+         INNER JOIN dbo.Users u ON u.UserId = usa.UserId AND u.IsActive = 1
+         INNER JOIN dbo.Roles r ON r.RoleId = u.RoleId
+         LEFT JOIN dbo.LocationPlots lp ON lp.SaltpanId = usa.SaltpanId AND lp.IsActive = 1
+         LEFT JOIN dbo.Saltpans sc ON sc.PlotId = lp.PlotId
+         WHERE usa.IsActive = 1
+           AND (usa.SaltpanId = @SaltpanId OR sc.SaltpanId = @SaltpanId)
+         ORDER BY r.RoleName, u.FullName`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
+      executeQuery(
+        `SELECT TOP 15 pa.*, u.FullName AS AcknowledgedByName
+         FROM dbo.ProductionAlerts pa
+         LEFT JOIN dbo.Users u ON u.UserId = pa.AcknowledgedBy
+         WHERE pa.SaltpanId = @SaltpanId
+         ORDER BY pa.CreatedAt DESC`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
+    ]);
+
+    const pan = panRes.recordset[0];
+    if (!pan) throw new ApiError(404, 'Salt pan not found');
+
+    const entryIds = entriesRes.recordset.map((e) => String(e.PanEntryId));
+    const entryIdList = entryIds.length ? entryIds.map((x) => `'${x}'`).join(',') : "'-1'";
+
+    const [auditRes, correctionsRes] = await Promise.all([
+      executeQuery(
+        `SELECT TOP 30 AuditId, Username, Action, Module, RecordId, PreviousValue, NewValue, ChangeReason, CreatedAt
+         FROM dbo.AuditLogs
+         WHERE (Module = 'Saltpans' AND RecordId = @PanIdStr)
+            OR (Module = 'PanDailyEntries' AND RecordId IN (${entryIdList}))
+         ORDER BY CreatedAt DESC`,
+        [{ name: 'PanIdStr', type: sql.NVarChar(50), value: String(saltpanId) }]
+      ),
+      entryIds.length > 0
+        ? executeQuery(
+          `SELECT TOP 25 ch.*, u.FullName AS CorrectedByName
+           FROM dbo.ProductionCorrectionHistory ch
+           LEFT JOIN dbo.Users u ON u.UserId = ch.CorrectedBy
+           WHERE ch.PanEntryId IN (${entryIds.join(',')})
+           ORDER BY ch.CorrectedAt DESC`
+        )
+        : Promise.resolve({ recordset: [] }),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        pan,
+        dailyEntries: entriesRes.recordset,
+        supervisors: supervisorsRes.recordset,
+        alerts: alertsRes.recordset,
+        auditHistory: auditRes.recordset,
+        corrections: correctionsRes.recordset,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listLocationPlots,
   updateLocationPlot,
@@ -1203,4 +1501,6 @@ module.exports = {
   deleteAllPanData,
   updatePanDimensions,
   updatePanGps,
+  getSaltPanGrid,
+  getSaltPanDetail,
 };
