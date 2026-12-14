@@ -334,7 +334,43 @@ export default function PanDataPage() {
     }
     setCameraField(field);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      let stream = null;
+      // 1. Strictly prefer the back/rear camera (environment)
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: 'environment' } },
+          audio: false,
+        });
+      } catch {
+        // 2. Enumerate cameras and explicitly select back/rear camera over front camera
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoInputs = devices.filter((d) => d.kind === 'videoinput');
+          const backCamera =
+            videoInputs.find((d) => /back|rear|environment/i.test(d.label || '')) ||
+            videoInputs.find((d) => !/front|user|selfie/i.test(d.label || '')) ||
+            (videoInputs.length > 1 ? videoInputs[videoInputs.length - 1] : videoInputs[0]);
+
+          if (backCamera?.deviceId) {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: backCamera.deviceId } },
+              audio: false,
+            });
+          }
+        } catch {
+          // ignore and try ideal environment below
+        }
+      }
+      if (!stream) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' } },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      }
       streamRef.current = stream;
       setTimeout(() => {
         if (videoRef.current) videoRef.current.srcObject = stream;
@@ -513,6 +549,9 @@ export default function PanDataPage() {
           <div style={{ marginTop: 4, paddingTop: 4, borderTop: '1px solid #e2e8f0', fontSize: 10, color: '#334155' }}>
             <div style={{ fontWeight: 600 }}>
               {pan.LatestWaterLevelCm != null ? `${pan.LatestWaterLevelCm}cm · ` : ''}{pan.LatestDensity ?? '-'}°Bé · {pan.LatestTemp ?? '-'}°C · {pan.LatestSaltMT ?? 0} MT
+              {(pan.DensityPhotoUrl || pan.TemperaturePhotoUrl) && (
+                <span style={{ marginLeft: 4, color: '#0284c7', fontWeight: 700 }}>· Photo</span>
+              )}
             </div>
             {isAlert && (
               <div style={{ color: '#92400e', fontWeight: 700, marginTop: 2 }}>
@@ -933,9 +972,12 @@ export default function PanDataPage() {
                     </label>
                   </div>
                   {supForm.densityPhotoUrl && (
-                    <span style={{ fontSize: 11, color: '#0369a1' }}>
-                      Uploaded {supForm.densityPhotoLat != null ? `(${supForm.densityPhotoLat}, ${supForm.densityPhotoLng})` : ''}
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                      <img src={supForm.densityPhotoUrl} alt="Density preview" style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
+                      <span style={{ fontSize: 11, color: '#0369a1' }}>
+                        Uploaded {supForm.densityPhotoLat != null ? `(${supForm.densityPhotoLat}, ${supForm.densityPhotoLng})` : ''}
+                      </span>
+                    </div>
                   )}
                 </div>
                 <div className="form-group">
@@ -954,9 +996,12 @@ export default function PanDataPage() {
                     </label>
                   </div>
                   {supForm.temperaturePhotoUrl && (
-                    <span style={{ fontSize: 11, color: '#0369a1' }}>
-                      Uploaded {supForm.temperaturePhotoLat != null ? `(${supForm.temperaturePhotoLat}, ${supForm.temperaturePhotoLng})` : ''}
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                      <img src={supForm.temperaturePhotoUrl} alt="Temperature preview" style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
+                      <span style={{ fontSize: 11, color: '#0369a1' }}>
+                        Uploaded {supForm.temperaturePhotoLat != null ? `(${supForm.temperaturePhotoLat}, ${supForm.temperaturePhotoLng})` : ''}
+                      </span>
+                    </div>
                   )}
                 </div>
                 <div className="form-group">
@@ -1037,26 +1082,28 @@ export default function PanDataPage() {
                           <td>{rec.HarvestedSaltMT ?? '-'}</td>
                           <td>{rec.GypsumCollectedMT ?? '-'}</td>
                           <td>
-                            {rec.CurrentDegree ?? '-'}°Bé{' '}
+                            <div>{rec.CurrentDegree ?? '-'}°Bé</div>
                             {rec.DensityPhotoUrl && (
                               <button
                                 type="button"
                                 onClick={() => setPhotoViewer({ title: 'Density Photo Evidence', url: rec.DensityPhotoUrl, lat: rec.DensityPhotoLat ?? selectedPan?.Latitude, lng: rec.DensityPhotoLng ?? selectedPan?.Longitude })}
-                                style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', textDecoration: 'underline', cursor: 'pointer', fontSize: 11 }}
+                                style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', textDecoration: 'underline', cursor: 'pointer', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 3 }}
                               >
-                                [View Photo &amp; GPS]
+                                <img src={rec.DensityPhotoUrl} alt="Density" style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
+                                <span>[View Photo &amp; GPS]</span>
                               </button>
                             )}
                           </td>
                           <td>
-                            {rec.TemperatureC ?? '-'}°C{' '}
+                            <div>{rec.TemperatureC ?? '-'}°C</div>
                             {rec.TemperaturePhotoUrl && (
                               <button
                                 type="button"
                                 onClick={() => setPhotoViewer({ title: 'Temperature Photo Evidence', url: rec.TemperaturePhotoUrl, lat: rec.TemperaturePhotoLat ?? selectedPan?.Latitude, lng: rec.TemperaturePhotoLng ?? selectedPan?.Longitude })}
-                                style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', textDecoration: 'underline', cursor: 'pointer', fontSize: 11 }}
+                                style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', textDecoration: 'underline', cursor: 'pointer', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 3 }}
                               >
-                                [View Photo &amp; GPS]
+                                <img src={rec.TemperaturePhotoUrl} alt="Temp" style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
+                                <span>[View Photo &amp; GPS]</span>
                               </button>
                             )}
                           </td>
@@ -1085,8 +1132,8 @@ export default function PanDataPage() {
         </div>
       </Modal>
 
-      {/* Live Camera Capture Modal */}
-      <Modal isOpen={Boolean(cameraField)} onClose={stopCamera} title="Capture Photo Evidence" narrow>
+      {/* Live Back Camera Capture Modal */}
+      <Modal isOpen={Boolean(cameraField)} onClose={stopCamera} title="Capture Photo Evidence (Back Camera)" narrow>
         <div className="space-y-3" style={{ textAlign: 'center' }}>
           <video ref={videoRef} autoPlay playsInline style={{ width: '100%', borderRadius: 8, background: '#000' }} />
           <div className="flex-gap" style={{ justifyContent: 'center' }}>

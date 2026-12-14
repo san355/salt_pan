@@ -8,6 +8,7 @@ const config = require('./config/env');
 const { getPool, closePool } = require('./config/db');
 const swaggerSpec = require('./config/swagger');
 const { apiLimiter } = require('./middleware/rateLimiter');
+const { UPLOAD_ROOT } = require('./middleware/upload');
 const { errorHandler, notFoundHandler } = require('./middleware/errorHandler');
 
 // Routes
@@ -45,6 +46,7 @@ app.set('trust proxy', 1);
 // Security & HTTP middleware
 app.use(helmet({
   contentSecurityPolicy: config.nodeEnv === 'production' ? undefined : false,
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
 }));
 
 const allowedOrigins = config.corsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
@@ -60,6 +62,8 @@ app.use(cors({
 
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
+app.use('/uploads', express.static(UPLOAD_ROOT));
+app.use('/uploads/field-photos', express.static(UPLOAD_ROOT));
 app.use(morgan(config.nodeEnv === 'production' ? 'combined' : 'dev'));
 app.use('/api', apiLimiter);
 
