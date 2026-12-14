@@ -83,30 +83,20 @@ export default function MdDashboard() {
 
   return (
     <div>
-      {/* ── Top Executive Actions & Left-Corner Overview ── */}
-        <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, gap: 12 }}>
-          <div style={{ flex: '1 1 320px', textAlign: 'left' }}>
-            <div style={{ fontWeight: 700, fontSize: 15, color: 'var(--color-text)' }}>
-              SBM Group — Executive Saltpan Operations &amp; Financial Control
-            </div>
-            <div className="text-muted" style={{ fontSize: 12.5, lineHeight: 1.45, marginTop: 2 }}>
-              Monitor all production Areas &amp; Acres, Manager-approved Salt &amp; Gypsum output, Load In / Load Out MD unit costs, machinery repair expenses, and pending approvals. Use Add Area or Add Acres to expand operational capacity, or click any card below to open its module.
-            </div>
-          </div>
-          <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>
-              <Plus size={14} /> Add Area
-            </button>
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => setAcresModal(true)}>
-              <Plus size={14} /> Add Acres
-            </button>
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/exceptions')}>
-              <AlertTriangle size={14} /> Exceptions
-            </button>
-            <button type="button" className="btn btn-teal btn-sm" onClick={() => navigate('/reports')}>
-              <FileBarChart size={14} /> Reports
-            </button>
-          </div>
+      {/* ── Top Executive Actions ── */}
+        <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'flex-end', marginBottom: 14 }}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>
+            <Plus size={14} /> Add Area
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => setAcresModal(true)}>
+            <Plus size={14} /> Add Acres
+          </button>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/exceptions')}>
+            <AlertTriangle size={14} /> Exceptions
+          </button>
+          <button type="button" className="btn btn-teal btn-sm" onClick={() => navigate('/reports')}>
+            <FileBarChart size={14} /> Reports
+          </button>
         </div>
 
       {error && <div className="alert-banner danger">{error}</div>}
@@ -118,7 +108,6 @@ export default function MdDashboard() {
           <div className="md-section-header">
             <div>
               <div className="md-section-title"><Layers size={16} /> Operations &amp; Saltpan Production</div>
-              <div className="md-section-sub">Areas, Patthy/Theppam status, total salt produced, workforce &amp; approvals</div>
             </div>
           </div>
 
@@ -180,7 +169,6 @@ export default function MdDashboard() {
           <div className="md-section-header">
             <div>
               <div className="md-section-title"><IndianRupee size={16} /> Financials, Loads &amp; Stock</div>
-              <div className="md-section-sub">Load In / Load Out costs, production value, stock, sales revenue, expenses &amp; profit/loss</div>
             </div>
           </div>
 
@@ -198,7 +186,6 @@ export default function MdDashboard() {
             <div className="flex-gap" style={{ justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'flex-end' }}>
               <div>
                 <div style={{ fontWeight: 700, fontSize: 14 }}>MD Cost Configuration (₹ per MT Unit)</div>
-                <div className="text-muted" style={{ fontSize: 12 }}>Configure separate Load In and Load Out cost per MT (default ₹10,000/MT). Total MD Cost updates automatically.</div>
               </div>
               <div className="flex-gap" style={{ alignItems: 'flex-end' }}>
                 <div className="form-group">
@@ -232,7 +219,6 @@ export default function MdDashboard() {
           <div className="md-section-header">
             <div>
               <div className="md-section-title"><Factory size={16} /> Production Analytics &amp; Area Breakdowns</div>
-              <div className="md-section-sub">Monthly/yearly production trends, area/section output, and recent field reports</div>
             </div>
           </div>
 
