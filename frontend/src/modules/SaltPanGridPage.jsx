@@ -19,6 +19,43 @@ const STATUS_META = {
   COMPLETED: { label: 'Completed', className: 'aerial-pan-completed', pillBg: '#dcfce7', pillColor: '#166534' },
 };
 
+// Pair Patthy into [left(odd), right(even)] rows ordered top-down (highest at top, SP1/SP2 near 24° Tail)
+function buildPatthyBlueprintRows(patthyList) {
+  const rows = [];
+  for (let i = 0; i < patthyList.length; i += 2) {
+    rows.push({
+      rowIndex: i / 2,
+      left: patthyList[i],
+      leftNum: i + 1,
+      right: patthyList[i + 1] || null,
+      rightNum: patthyList[i + 1] ? i + 2 : null,
+    });
+  }
+  return rows.reverse();
+}
+
+// Group Theppam in 4-column serpentine rows ordered top-down (Tail 24° at top-left, Head 7° R1..R4 at bottom)
+function buildTheppamSerpentineRows(theppamList) {
+  const rows = [];
+  for (let i = 0; i < theppamList.length; i += 4) {
+    const chunkIdx = Math.floor(i / 4);
+    const slice = theppamList.slice(i, i + 4).map((pan, offset) => ({
+      pan,
+      seqNum: i + offset + 1,
+      isRes1: i + offset < 2,
+      isRes2: i + offset >= 2 && i + offset < 4,
+    }));
+    const isEvenRow = chunkIdx % 2 === 0; // even rows (0,2..) flow left -> right; odd rows (1,3..) flow right -> left
+    const ordered = isEvenRow ? slice : [...slice].reverse();
+    rows.push({
+      chunkIdx,
+      flowDir: isEvenRow ? 'LTR' : 'RTL',
+      cells: ordered,
+    });
+  }
+  return rows.reverse();
+}
+
 export default function SaltPanGridPage() {
   const { toast } = useToast();
 
@@ -352,62 +389,148 @@ export default function SaltPanGridPage() {
           <div className="state-box">No salt pans match the selected filters.</div>
         </div>
       ) : viewMode === 'map' ? (
-        <div className="space-y-3">
+        <div className="space-y-4">
           {Object.values(groupedSections).map((group) => {
             const theppamList = group.pans.filter((p) => p.PanCategory === 'THEPPAM');
             const patthyList = group.pans.filter((p) => p.PanCategory !== 'THEPPAM');
-            const renderCell = (pan) => {
+            const patthyRows = buildPatthyBlueprintRows(patthyList);
+            const theppamRows = buildTheppamSerpentineRows(theppamList);
+
+            const renderBlueprintCell = (pan, labelCode, extraTag = null, arrowHint = null) => {
+              if (!pan) return <div className="bp-cell-empty" />;
               const st = STATUS_META[pan.GridStatus] || STATUS_META.ACTIVE;
+              const hasGy = Number(pan.LatestGypsumMT || 0) > 0;
               return (
                 <button
                   key={pan.SaltpanId}
                   type="button"
                   onClick={() => openPanDetail(pan)}
-                  className={`aerial-pan-cell ${st.className}`}
-                  title={`${pan.AreaId} · ${pan.SectionName} · ${pan.PanNumber}`}
+                  className={`bp-pan-cell ${st.className}`}
+                  title={`${pan.AreaId} · ${pan.SectionName} · ${pan.PanNumber} (${st.label})`}
                 >
-                  <div className="aerial-pan-top">
-                    <span className="aerial-pan-area">{pan.AreaId}</span>
-                    <span className="aerial-pan-type">
-                      {pan.PanCategory === 'THEPPAM' ? 'Thippam' : pan.PanCategory === 'PATTHY' ? 'Pathi' : pan.PanCategory}
+                  <div className="bp-cell-top">
+                    <span className="bp-cell-seq">{labelCode}</span>
+                    {extraTag && <span className="bp-cell-res">{extraTag}</span>}
+                    <span className="bp-cell-pill" style={{ background: st.pillBg, color: st.pillColor }}>
+                      {st.label}
                     </span>
                   </div>
-                  <div className="aerial-pan-center">
-                    <div className="aerial-pan-id">{pan.PanNumber}</div>
+                  <div className="bp-cell-id">
+                    {pan.PanNumber}
+                    {arrowHint && <span className="bp-cell-arrow"> {arrowHint}</span>}
                   </div>
-                  <div className="aerial-pan-bottom">
-                    <span className="aerial-status-pill" style={{ background: st.pillBg, color: st.pillColor }}>
-                      {st.label}
+                  <div className="bp-cell-metrics">
+                    <span>{pan.AreaId}</span>
+                    <span>
+                      {pan.LatestDensityBe != null ? `${pan.LatestDensityBe}°Bé` : ''}
+                      {hasGy ? ' · Gy' : ''}
+                      {pan.LatestSaltMT != null ? ` · ${pan.LatestSaltMT}MT` : ''}
                     </span>
                   </div>
                 </button>
               );
             };
+
             return (
-              <div key={group.key} className="aerial-section-card">
-                <div className="aerial-section-header">
+              <div key={group.key} className="bp-plot-frame">
+                {/* Plot Header Bar */}
+                <div className="bp-plot-titlebar">
                   <div className="flex-gap">
                     <Layers size={14} />
                     <span>{group.areaId} — {group.sectionName}</span>
                   </div>
                   <span style={{ fontSize: 11.5, opacity: 0.9 }}>
-                    Theppam: {theppamList.length} · Patthy: {patthyList.length}
+                    Pathi (SP): {patthyList.length} · Condenser/Theppam (R): {theppamList.length}
                   </span>
                 </div>
 
-                {theppamList.length > 0 && (
-                  <div>
-                    <div className="aerial-subband-label">1. Thippam (Theppam) — {theppamList.length}</div>
-                    <div className="aerial-pan-field">{theppamList.map(renderCell)}</div>
-                  </div>
-                )}
+                {/* Outer Perimeter PATH Top */}
+                <div className="bp-path-top">PATH (Outer Bund Road)</div>
 
-                {patthyList.length > 0 && (
-                  <div>
-                    <div className="aerial-subband-label">2. Pathi (Patthy) — {patthyList.length}</div>
-                    <div className="aerial-pan-field">{patthyList.map(renderCell)}</div>
+                <div className="bp-perimeter-body">
+                  {/* Left Outer PATH */}
+                  <div className="bp-path-side">
+                    <span>P</span><span>A</span><span>T</span><span>H</span>
                   </div>
-                )}
+
+                  {/* Main Inner Saltpan Blueprint */}
+                  <div className="bp-inner-field">
+                    {/* UPPER ZONE: PATTHY / CRYSTALLIZERS (2 columns + Central Channel + Side Salt Heaps) */}
+                    {patthyRows.length > 0 && (
+                      <div className="bp-patthy-zone">
+                        <div className="bp-zone-caption">
+                          <span>CRYSTALLIZERS / PATTHY (SP1–SP{patthyList.length})</span>
+                          <span>→ Harvest to Platform</span>
+                        </div>
+                        <div className="bp-patthy-rows">
+                          {patthyRows.map((row) => (
+                            <div key={row.rowIndex} className="bp-patthy-row">
+                              <div className="bp-heap-box" title="Salt Storage Platform">Heap</div>
+                              {renderBlueprintCell(row.left, `SP${row.leftNum}`)}
+                              <div className="bp-center-channel" title="Central Brine Feed Channel">C</div>
+                              {renderBlueprintCell(row.right, row.rightNum ? `SP${row.rightNum}` : '', null, '→')}
+                              <div className="bp-heap-box" title="Salt Harvest Platform">Heap</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* MIDDLE BRINE TRANSFER GATE (24° Bé Tail -> Patthy) */}
+                    {patthyRows.length > 0 && theppamRows.length > 0 && (
+                      <div className="bp-tail-divider">
+                        <span>▲ 24° Bé Tail Entry to Patthy Channel</span>
+                        <span>Sluice Gates (o)</span>
+                      </div>
+                    )}
+
+                    {/* LOWER ZONE: THEPPAM / CONDENSERS + RESERVOIRS (4-Col Serpentine R1 Head 7° -> R16 Tail 24°) */}
+                    {theppamRows.length > 0 && (
+                      <div className="bp-theppam-zone">
+                        <div className="bp-zone-caption">
+                          <span>CONDENSERS / THEPPAM (R1 Head 7° → R{theppamList.length} Tail 24°)</span>
+                          <span>Serpentine Brine Flow</span>
+                        </div>
+                        <div className="bp-theppam-rows">
+                          {theppamRows.map((row) => (
+                            <div key={row.chunkIdx} className="bp-theppam-row">
+                              {row.cells.map((cell) => {
+                                const resLabel = cell.isRes1 ? 'RES 1' : cell.isRes2 ? 'RES 2' : null;
+                                const flowArrow = row.flowDir === 'LTR' ? '→' : '←';
+                                return renderBlueprintCell(
+                                  cell.pan,
+                                  `R${cell.seqNum}`,
+                                  resLabel,
+                                  flowArrow
+                                );
+                              })}
+                              {Array.from({ length: Math.max(0, 4 - row.cells.length) }).map((_, idx) => (
+                                <div key={`pad-${idx}`} className="bp-cell-empty" />
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                        {/* Bottom Intake Bar: Motor + 7° Head */}
+                        <div className="bp-head-bar">
+                          <span className="bp-motor-badge">Motor · Water Intake (7° Head → R1)</span>
+                          <span className="bp-res-note">RES 1 (R1–R2) · RES 2 (R3–R4)</span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Outer PATH */}
+                  <div className="bp-path-side">
+                    <span>P</span><span>A</span><span>T</span><span>H</span>
+                  </div>
+                </div>
+
+                {/* Bottom Perimeter PATH & Entry */}
+                <div className="bp-path-bottom">
+                  <span>Motor Line</span>
+                  <span>PATH</span>
+                  <span>ENTRY ▲</span>
+                </div>
               </div>
             );
           })}
