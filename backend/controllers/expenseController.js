@@ -76,6 +76,25 @@ async function createExpense(req, res, next) {
         if (dup.recordset[0]) return dup.recordset[0];
       }
 
+      const dupExp = await new s.Request(tx)
+        .input('ExpenseDate', s.Date, b.expenseDate)
+        .input('CategoryId', s.Int, b.categoryId)
+        .input('SaltpanId', s.Int, b.saltpanId || 0)
+        .input('Amount', s.Decimal(16, 2), b.amount)
+        .input('Description', s.NVarChar(400), b.description)
+        .query(`
+          SELECT TOP 1 ExpenseId FROM dbo.ExpenseRegister
+          WHERE ExpenseDate = @ExpenseDate
+            AND CategoryId = @CategoryId
+            AND ISNULL(SaltpanId, 0) = @SaltpanId
+            AND Amount = @Amount
+            AND LOWER(LTRIM(RTRIM(Description))) = LOWER(LTRIM(RTRIM(@Description)))
+            AND Status <> 'REJECTED'
+        `);
+      if (dupExp.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Identical expense already recorded on ${b.expenseDate}`);
+      }
+
       const seqRes = await new s.Request(tx).query(`SELECT ISNULL(MAX(ExpenseId), 0) + 1 AS NextId FROM dbo.ExpenseRegister`);
       const nextNum = String(seqRes.recordset[0].NextId).padStart(4, '0');
       const year = new Date(b.expenseDate).getFullYear();

@@ -542,6 +542,13 @@ async function createEmployee(req, res, next) {
   try {
     const b = req.body;
     const created = await withTransaction(async (tx, s) => {
+      const dupEmp = await new s.Request(tx)
+        .input('EmployeeCode', s.NVarChar(30), b.employeeCode)
+        .query(`SELECT TOP 1 EmployeeId FROM dbo.Employees WHERE LOWER(LTRIM(RTRIM(EmployeeCode))) = LOWER(LTRIM(RTRIM(@EmployeeCode))) AND IsActive = 1`);
+      if (dupEmp.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Employee code "${b.employeeCode}" already exists`);
+      }
+
       const r = await new s.Request(tx)
         .input('EmployeeCode', s.NVarChar(30), b.employeeCode)
         .input('Name', s.NVarChar(120), b.name)
@@ -835,6 +842,14 @@ async function createCustomer(req, res, next) {
   try {
     const b = req.body;
     const created = await withTransaction(async (tx, s) => {
+      const dupCust = await new s.Request(tx)
+        .input('CustomerCode', s.NVarChar(30), b.customerCode)
+        .input('CustomerName', s.NVarChar(150), b.customerName)
+        .query(`SELECT TOP 1 CustomerId FROM dbo.Customers WHERE IsActive = 1 AND (LOWER(LTRIM(RTRIM(CustomerCode))) = LOWER(LTRIM(RTRIM(@CustomerCode))) OR LOWER(LTRIM(RTRIM(CustomerName))) = LOWER(LTRIM(RTRIM(@CustomerName))))`);
+      if (dupCust.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Customer "${b.customerName}" (${b.customerCode}) already exists`);
+      }
+
       const r = await new s.Request(tx)
         .input('CustomerCode', s.NVarChar(30), b.customerCode)
         .input('CustomerName', s.NVarChar(150), b.customerName)
@@ -918,6 +933,13 @@ async function createVehicle(req, res, next) {
   try {
     const b = req.body;
     const created = await withTransaction(async (tx, s) => {
+      const dupVeh = await new s.Request(tx)
+        .input('VehicleNumber', s.NVarChar(30), b.vehicleNumber)
+        .query(`SELECT TOP 1 VehicleId FROM dbo.Vehicles WHERE IsActive = 1 AND LOWER(LTRIM(RTRIM(VehicleNumber))) = LOWER(LTRIM(RTRIM(@VehicleNumber)))`);
+      if (dupVeh.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Vehicle "${b.vehicleNumber}" already exists`);
+      }
+
       const r = await new s.Request(tx)
         .input('VehicleNumber', s.NVarChar(30), b.vehicleNumber)
         .input('VehicleType', s.NVarChar(50), b.vehicleType)

@@ -67,6 +67,18 @@ async function createWaterEntry(req, res, next) {
         if (dup.recordset[0]) return dup.recordset[0];
       }
 
+      const dupWater = await new s.Request(tx)
+        .input('EntryDate', s.Date, b.entryDate)
+        .input('ReservoirId', s.Int, b.reservoirId || 0)
+        .input('SaltpanId', s.Int, b.saltpanId || 0)
+        .query(`
+          SELECT TOP 1 WaterEntryId FROM dbo.DailyWaterEntries
+          WHERE EntryDate = @EntryDate AND ISNULL(ReservoirId, 0) = @ReservoirId AND ISNULL(SaltpanId, 0) = @SaltpanId AND Status <> 'REJECTED'
+        `);
+      if (dupWater.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Water entry already recorded for ${b.entryDate}`);
+      }
+
       let opening = b.openingBalanceKL;
       if (opening === undefined || opening === null) {
         if (b.reservoirId) {
@@ -211,6 +223,28 @@ async function createWaterTransfer(req, res, next) {
       const qty = Number(b.transferQuantityKL);
       const loss = Number(b.lossKL || 0);
       const totalDeduction = qty + loss;
+      const transferDate = (b.transferDateTime ? new Date(b.transferDateTime) : new Date()).toISOString().slice(0, 10);
+
+      const dupTf = await new s.Request(tx)
+        .input('TDate', s.Date, transferDate)
+        .input('SourceType', s.NVarChar(20), b.sourceType)
+        .input('SrcRes', s.Int, b.sourceReservoirId || 0)
+        .input('SrcPan', s.Int, b.sourceSaltpanId || 0)
+        .input('DstPan', s.Int, b.destinationSaltpanId)
+        .input('Qty', s.Decimal(14, 2), qty)
+        .query(`
+          SELECT TOP 1 TransferId FROM dbo.WaterTransfers
+          WHERE CAST(TransferDateTime AS DATE) = @TDate
+            AND SourceType = @SourceType
+            AND ISNULL(SourceReservoirId, 0) = @SrcRes
+            AND ISNULL(SourceSaltpanId, 0) = @SrcPan
+            AND DestinationSaltpanId = @DstPan
+            AND TransferQuantityKL = @Qty
+            AND Status <> 'REJECTED'
+        `);
+      if (dupTf.recordset[0]) {
+        throw new ApiError(409, 'Duplicate entry blocked: Identical water transfer already recorded today');
+      }
 
       // Lock & validate source balance
       if (b.sourceType === 'RESERVOIR') {

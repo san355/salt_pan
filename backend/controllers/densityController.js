@@ -69,6 +69,18 @@ async function createDensityReading(req, res, next) {
         .query(`SELECT PanNumber FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`);
       if (!panRes.recordset[0]) throw new ApiError(404, 'Saltpan not found');
 
+      const dupDensity = await new s.Request(tx)
+        .input('ReadingDate', s.Date, b.readingDate)
+        .input('SaltpanId', s.Int, b.saltpanId)
+        .input('SessionType', s.NVarChar(20), b.sessionType)
+        .query(`
+          SELECT TOP 1 ReadingId FROM dbo.PanReadings
+          WHERE ReadingDate = @ReadingDate AND SaltpanId = @SaltpanId AND SessionType = @SessionType AND Status <> 'REJECTED'
+        `);
+      if (dupDensity.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: ${b.sessionType} density reading already exists for ${panRes.recordset[0].PanNumber} on ${b.readingDate}`);
+      }
+
       // Ensure HH:MM:SS format for SQL TIME(0)
       const timeStr = b.readingTime.length === 5 ? `${b.readingTime}:00` : b.readingTime;
 
@@ -170,6 +182,14 @@ async function createWeatherLog(req, res, next) {
   try {
     const b = req.body;
     const created = await withTransaction(async (tx, s) => {
+      const dupWeather = await new s.Request(tx)
+        .input('LogDate', s.Date, b.logDate)
+        .input('SaltpanId', s.Int, b.saltpanId || 0)
+        .query(`SELECT TOP 1 WeatherLogId FROM dbo.WeatherLogs WHERE LogDate = @LogDate AND ISNULL(SaltpanId, 0) = @SaltpanId`);
+      if (dupWeather.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Weather log already exists for ${b.logDate}`);
+      }
+
       const ins = await new s.Request(tx)
         .input('LogDate', s.Date, b.logDate)
         .input('SaltpanId', s.Int, b.saltpanId || null)

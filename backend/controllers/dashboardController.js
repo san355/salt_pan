@@ -21,71 +21,137 @@ async function getSupervisorDashboard(req, res, next) {
     const scope = getSaltpanScopeFilter(req.user, 'SaltpanId');
     const panFilter = scope.clause;
 
-    const assignedPansRes = await executeQuery(
-      `SELECT s.*,
-        (SELECT TOP 1 de.Status FROM dbo.DailyEntries de WHERE de.SaltpanId = s.SaltpanId AND de.EntryDate = @Today ORDER BY de.DailyEntryId DESC) AS TodayEntryStatus
-       FROM dbo.Saltpans s
-       WHERE s.IsActive = 1 AND ${panFilter.replace('SaltpanId', 's.SaltpanId')}
-       ORDER BY s.PanNumber`,
-      [{ name: 'Today', type: sql.Date, value: today }]
-    );
-
     const kpiRes = await executeQuery(
       `SELECT
         (SELECT ISNULL(SUM(ProductionQuantityMT), 0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status <> 'REJECTED' AND ${panFilter}) AS TodaySaltMT,
         (SELECT ISNULL(SUM(CollectedQuantityMT), 0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status <> 'REJECTED' AND ${panFilter}) AS TodayGypsumMT,
         (SELECT ISNULL(AVG(DensityBe), 0) FROM dbo.PanReadings WHERE ReadingDate = @Today AND ${panFilter}) AS AvgDensityToday,
-        (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND ${panFilter}) AS WorkersPresentToday,
-        (SELECT COUNT(*) FROM dbo.DailyEntries WHERE SupervisorId = @UserId AND Status IN ('DRAFT','SUBMITTED','UNDER_REVIEW')) AS PendingSubmissions,
-        (SELECT COUNT(*) FROM dbo.DailyEntries WHERE SupervisorId = @UserId AND Status = 'REJECTED') AS RejectedEntries`,
-      [
-        { name: 'Today', type: sql.Date, value: today },
-        { name: 'UserId', type: sql.Int, value: req.user.userId },
-      ]
+        (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND ${panFilter}) AS WorkersPresentToday`,
+      [{ name: 'Today', type: sql.Date, value: today }]
     );
 
-    const waterReadings = await executeQuery(
-      `SELECT TOP 8 we.*, s.PanNumber, s.PanName
-       FROM dbo.DailyWaterEntries we
-       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = we.SaltpanId
-       WHERE we.SaltpanId IS NULL OR ${panFilter.replace('SaltpanId', 'we.SaltpanId')}
-       ORDER BY we.EntryDate DESC, we.WaterEntryId DESC`
-    );
+    const [machineStatusIssuesRes, maintLogsRes, breakdownsRes, prodAlertsRes, harvestRemindersRes, supNotifsRes] = await Promise.all([
+      executeQuery(
+        `SELECT m.MachineId, m.MachineCode, m.MachineName, m.TotalCount,
+                l.StatusLogId, l.EntryDate, l.IssueNotWorkingCount, l.GivenForRepairCount,
+                l.IssueDetails, l.RepairStatus, l.ExpectedReturnDate
+         FROM dbo.Machines m
+         OUTER APPLY (
+           SELECT TOP 1 *
+           FROM dbo.MachineDailyStatusLogs ml
+           WHERE ml.MachineId = m.MachineId
+           ORDER BY ml.EntryDate DESC, ml.StatusLogId DESC
+         ) l
+         WHERE m.IsActive = 1
+           AND (ISNULL(l.IssueNotWorkingCount, 0) > 0 OR ISNULL(l.GivenForRepairCount, 0) > 0 OR ISNULL(l.RepairStatus, 'NONE') IN ('PENDING', 'IN_REPAIR'))
+         ORDER BY l.EntryDate DESC`
+      ),
+      executeQuery(
+        `SELECT TOP 8 ml.MaintenanceId, eq.EquipmentCode, eq.EquipmentName, ml.MaintenanceType,
+                ml.IssueDescription, ml.Status, ml.RequestDate
+         FROM dbo.MaintenanceLogs ml
+         INNER JOIN dbo.Equipment eq ON eq.EquipmentId = ml.EquipmentId
+         WHERE ml.Status <> 'COMPLETED'
+         ORDER BY ml.RequestDate DESC`
+      ),
+      executeQuery(
+        `SELECT TOP 8 br.BreakdownId, eq.EquipmentCode, eq.EquipmentName, br.ProblemDescription,
+                br.Severity, br.Status, br.BreakdownDate
+         FROM dbo.BreakdownRecords br
+         INNER JOIN dbo.Equipment eq ON eq.EquipmentId = br.EquipmentId
+         WHERE br.Status <> 'RESOLVED'
+         ORDER BY br.BreakdownDate DESC`
+      ),
+      executeQuery(
+        `SELECT TOP 10 pa.AlertId, pa.AlertType, pa.Severity, pa.Title, pa.Message, pa.CreatedAt,
+                s.Location, s.PanNumber, s.PanName
+         FROM dbo.ProductionAlerts pa
+         INNER JOIN dbo.Saltpans s ON s.SaltpanId = pa.SaltpanId
+         WHERE pa.IsAcknowledged = 0 AND (${panFilter.replace(/SaltpanId/g, 'pa.SaltpanId')})
+         ORDER BY pa.CreatedAt DESC`
+      ),
+      executeQuery(
+        `SELECT s.SaltpanId, s.Location, s.PanNumber, s.PanName, s.WaterSuppliedDate, s.ExpectedHarvestDate
+         FROM dbo.Saltpans s
+         WHERE s.IsActive = 1 AND s.PanCategory = 'PATTHY' AND s.WaterSupplyDone = 1
+           AND s.ExpectedHarvestDate = @Today AND (${panFilter.replace(/SaltpanId/g, 's.SaltpanId')})
+         ORDER BY s.Location, s.PanNumber`,
+        [{ name: 'Today', type: sql.Date, value: today }]
+      ),
+      executeQuery(
+        `SELECT TOP 10 NotificationId, Title, Message, NotificationType, IsRead, CreatedAt
+         FROM dbo.Notifications
+         WHERE (UserId = @UserId OR RoleTarget IN ('SUPERVISOR', 'ALL'))
+         ORDER BY CreatedAt DESC`,
+        [{ name: 'UserId', type: sql.Int, value: req.user.userId }]
+      ),
+    ]);
 
-    const densityReadings = await executeQuery(
-      `SELECT TOP 8 pr.*, s.PanNumber, s.PanName
-       FROM dbo.PanReadings pr
-       INNER JOIN dbo.Saltpans s ON s.SaltpanId = pr.SaltpanId
-       WHERE ${panFilter.replace('SaltpanId', 'pr.SaltpanId')}
-       ORDER BY pr.ReadingDate DESC, pr.ReadingTime DESC`
-    );
+    const maintenanceItems = [
+      ...(machineStatusIssuesRes.recordset || []).map((m) => ({
+        Key: `MCH-${m.MachineId}`,
+        Type: 'Machinery Status',
+        ItemName: `${m.MachineName} (${m.MachineCode})`,
+        Details: `${m.IssueNotWorkingCount || 0} issue(s), ${m.GivenForRepairCount || 0} in repair${m.IssueDetails ? ` — ${m.IssueDetails}` : ''}`,
+        Status: m.RepairStatus && m.RepairStatus !== 'NONE' ? m.RepairStatus : 'ISSUE',
+        Date: m.EntryDate,
+      })),
+      ...(breakdownsRes.recordset || []).map((b) => ({
+        Key: `BD-${b.BreakdownId}`,
+        Type: 'Breakdown',
+        ItemName: `${b.EquipmentName} (${b.EquipmentCode})`,
+        Details: `${b.ProblemDescription} [${b.Severity}]`,
+        Status: b.Status,
+        Date: b.BreakdownDate,
+      })),
+      ...(maintLogsRes.recordset || []).map((ml) => ({
+        Key: `MNT-${ml.MaintenanceId}`,
+        Type: ml.MaintenanceType || 'Maintenance',
+        ItemName: `${ml.EquipmentName} (${ml.EquipmentCode})`,
+        Details: ml.IssueDescription,
+        Status: ml.Status,
+        Date: ml.RequestDate,
+      })),
+    ];
 
-    const maintAlerts = await executeQuery(
-      `SELECT TOP 8 br.BreakdownId, eq.EquipmentCode, eq.EquipmentName, br.ProblemDescription, br.Severity, br.Status, br.BreakdownDate
-       FROM dbo.BreakdownRecords br
-       INNER JOIN dbo.Equipment eq ON eq.EquipmentId = br.EquipmentId
-       WHERE br.Status <> 'RESOLVED'
-       ORDER BY br.BreakdownDate DESC`
-    );
-
-    const recentActivity = await executeQuery(
-      `SELECT TOP 10 de.DailyEntryId, de.EntryDate, de.Shift, s.PanNumber, s.PanName, de.SaltProductionMT, de.GypsumCollectedMT, de.Status, de.RejectionReason
-       FROM dbo.DailyEntries de
-       INNER JOIN dbo.Saltpans s ON s.SaltpanId = de.SaltpanId
-       WHERE ${panFilter.replace('SaltpanId', 'de.SaltpanId')}
-       ORDER BY de.EntryDate DESC, de.DailyEntryId DESC`
-    );
+    const alertReminders = [
+      ...(harvestRemindersRes.recordset || []).map((h) => ({
+        Key: `HRV-${h.SaltpanId}`,
+        Category: '15-Day Harvest Reminder',
+        Title: `${h.Location} / ${h.PanNumber} Harvest Due Today`,
+        Message: `15 days completed since water supply on ${String(h.WaterSuppliedDate).slice(0, 10)}. Inspect & harvest salt today.`,
+        Severity: 'WARNING',
+        Date: h.ExpectedHarvestDate,
+      })),
+      ...(prodAlertsRes.recordset || []).map((a) => ({
+        Key: `ALT-${a.AlertId}`,
+        Category: a.AlertType || 'Pan Validation Alert',
+        Title: `${a.Location || ''} ${a.PanNumber}: ${a.Title}`,
+        Message: a.Message,
+        Severity: a.Severity || 'WARNING',
+        Date: a.CreatedAt,
+      })),
+      ...(supNotifsRes.recordset || []).map((n) => ({
+        Key: `NTF-${n.NotificationId}`,
+        Category: n.NotificationType || 'Reminder',
+        Title: n.Title,
+        Message: n.Message,
+        Severity: n.NotificationType?.includes('CRITICAL') ? 'CRITICAL' : 'INFO',
+        Date: n.CreatedAt,
+      })),
+    ];
 
     res.json({
       success: true,
       data: {
         today,
-        kpis: kpiRes.recordset[0],
-        assignedSaltpans: assignedPansRes.recordset,
-        recentWaterReadings: waterReadings.recordset,
-        recentDensityReadings: densityReadings.recordset,
-        maintenanceAlerts: maintAlerts.recordset,
-        recentActivity: recentActivity.recordset,
+        kpis: {
+          ...kpiRes.recordset[0],
+          MaintenanceCount: maintenanceItems.length,
+          AlertsRemindersCount: alertReminders.length,
+        },
+        maintenanceItems,
+        alertReminders,
       },
     });
   } catch (err) {

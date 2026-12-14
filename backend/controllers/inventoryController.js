@@ -162,6 +162,25 @@ async function createDispatch(req, res, next) {
         if (dup.recordset[0]) return dup.recordset[0];
       }
 
+      const dupDisp = await new s.Request(tx)
+        .input('DispatchDate', s.Date, b.dispatchDate)
+        .input('ProductId', s.Int, b.productId)
+        .input('CustomerId', s.Int, b.customerId)
+        .input('VehicleNumber', s.NVarChar(30), b.vehicleNumber)
+        .input('QuantityMT', s.Decimal(14, 3), b.quantityMT)
+        .query(`
+          SELECT TOP 1 DispatchId FROM dbo.DispatchRegister
+          WHERE DispatchDate = @DispatchDate
+            AND ProductId = @ProductId
+            AND CustomerId = @CustomerId
+            AND LOWER(LTRIM(RTRIM(VehicleNumber))) = LOWER(LTRIM(RTRIM(@VehicleNumber)))
+            AND QuantityMT = @QuantityMT
+            AND DeliveryStatus <> 'CANCELLED'
+        `);
+      if (dupDisp.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Dispatch already recorded for vehicle ${b.vehicleNumber} on ${b.dispatchDate}`);
+      }
+
       const seqRes = await new s.Request(tx).query(`SELECT ISNULL(MAX(DispatchId), 0) + 1 AS NextId FROM dbo.DispatchRegister`);
       const nextNum = String(seqRes.recordset[0].NextId).padStart(4, '0');
       const year = new Date(b.dispatchDate).getFullYear();

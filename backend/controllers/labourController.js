@@ -177,6 +177,19 @@ async function createWorkAllocation(req, res, next) {
       throw new ApiError(403, 'You do not have access to this saltpan');
     }
     const created = await withTransaction(async (tx, s) => {
+      const dupWa = await new s.Request(tx)
+        .input('AllocationDate', s.Date, b.allocationDate)
+        .input('EmployeeId', s.Int, b.employeeId)
+        .input('SaltpanId', s.Int, b.saltpanId)
+        .input('Shift', s.NVarChar(20), b.shift)
+        .query(`
+          SELECT TOP 1 AllocationId FROM dbo.WorkAllocations
+          WHERE AllocationDate = @AllocationDate AND EmployeeId = @EmployeeId AND SaltpanId = @SaltpanId AND Shift = @Shift
+        `);
+      if (dupWa.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Work allocation already recorded for this employee on ${b.allocationDate} (${b.shift})`);
+      }
+
       const ins = await new s.Request(tx)
         .input('AllocationDate', s.Date, b.allocationDate)
         .input('EmployeeId', s.Int, b.employeeId)

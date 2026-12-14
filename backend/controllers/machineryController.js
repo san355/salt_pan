@@ -603,6 +603,12 @@ async function createMachine(req, res, next) {
 
       const nextCodeNumRes = await new s.Request(tx).query(`SELECT ISNULL(MAX(MachineId), 0) + 1 AS NextId FROM dbo.Machines`);
       const autoCode = (b.machineCode && b.machineCode.trim()) || `MCH-${String(nextCodeNumRes.recordset[0].NextId).padStart(3, '0')}`;
+      const dupCode = await new s.Request(tx)
+        .input('MachineCode', s.NVarChar(30), autoCode)
+        .query(`SELECT MachineId FROM dbo.Machines WHERE IsActive = 1 AND LOWER(MachineCode) = LOWER(@MachineCode)`);
+      if (dupCode.recordset.length > 0) {
+        throw new ApiError(409, `Duplicate entry blocked: Machine code "${autoCode}" already exists`);
+      }
 
       const ins = await new s.Request(tx)
         .input('MachineCode', s.NVarChar(30), autoCode)
@@ -715,6 +721,18 @@ async function createMachineStatusLog(req, res, next) {
         .query(`SELECT MachineId, MachineCode, MachineName, TotalCount FROM dbo.Machines WHERE MachineId = @MachineId AND IsActive = 1`);
       const machine = mRes.recordset[0];
       if (!machine) throw new ApiError(404, 'Machine not found');
+
+      const dupLog = await new s.Request(tx)
+        .input('MachineId', s.Int, b.machineId)
+        .input('EntryDate', s.Date, entryDate)
+        .input('SaltpanId', s.Int, b.saltpanId || 0)
+        .query(`
+          SELECT TOP 1 StatusLogId FROM dbo.MachineDailyStatusLogs
+          WHERE MachineId = @MachineId AND EntryDate = @EntryDate AND ISNULL(SaltpanId, 0) = @SaltpanId
+        `);
+      if (dupLog.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Machine status already recorded for ${machine.MachineName} on ${entryDate}`);
+      }
 
       const total = Number(machine.TotalCount);
       const inUse = Number(b.inUseCount || 0);

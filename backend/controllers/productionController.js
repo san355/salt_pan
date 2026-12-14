@@ -72,6 +72,21 @@ async function createGypsumEntry(req, res, next) {
         if (dup.recordset[0]) return dup.recordset[0];
       }
 
+      const dupGyp = await new s.Request(tx)
+        .input('EntryDate', s.Date, b.entryDate)
+        .input('SaltpanId', s.Int, b.saltpanId || 0)
+        .input('CollectionArea', s.NVarChar(120), b.collectionArea || '')
+        .query(`
+          SELECT TOP 1 GypsumEntryId FROM dbo.GypsumEntries
+          WHERE EntryDate = @EntryDate
+            AND ISNULL(SaltpanId, 0) = @SaltpanId
+            AND ISNULL(CollectionArea, '') = @CollectionArea
+            AND Status <> 'REJECTED'
+        `);
+      if (dupGyp.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Gypsum entry already recorded for ${b.entryDate}`);
+      }
+
       const ins = await new s.Request(tx)
         .input('EntryDate', s.Date, b.entryDate)
         .input('SaltpanId', s.Int, b.saltpanId || null)
@@ -234,6 +249,18 @@ async function createSaltProduction(req, res, next) {
         const pRes = await new s.Request(tx).query(`SELECT TOP 1 ProductId FROM dbo.Products WHERE Category = 'SALT' AND IsActive = 1 ORDER BY ProductId`);
         if (!pRes.recordset[0]) throw new ApiError(404, 'Salt product not configured');
         productId = pRes.recordset[0].ProductId;
+      }
+
+      const dupSalt = await new s.Request(tx)
+        .input('ProductionDate', s.Date, b.productionDate)
+        .input('SaltpanId', s.Int, b.saltpanId)
+        .input('ProductId', s.Int, productId)
+        .query(`
+          SELECT TOP 1 SaltProductionId FROM dbo.SaltProduction
+          WHERE ProductionDate = @ProductionDate AND SaltpanId = @SaltpanId AND ProductId = @ProductId AND Status <> 'REJECTED'
+        `);
+      if (dupSalt.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Salt production already recorded for this pan on ${b.productionDate}`);
       }
 
       const ins = await new s.Request(tx)

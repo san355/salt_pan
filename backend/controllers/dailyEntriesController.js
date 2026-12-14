@@ -103,6 +103,18 @@ async function createDailyEntry(req, res, next) {
       const pan = panRes.recordset[0];
       if (!pan) throw new ApiError(404, 'Saltpan not found');
 
+      const dupDaily = await new s.Request(tx)
+        .input('EntryDate', s.Date, b.entryDate)
+        .input('SaltpanId', s.Int, b.saltpanId)
+        .input('Shift', s.NVarChar(20), b.shift)
+        .query(`
+          SELECT TOP 1 DailyEntryId FROM dbo.DailyEntries
+          WHERE EntryDate = @EntryDate AND SaltpanId = @SaltpanId AND Shift = @Shift AND Status <> 'REJECTED'
+        `);
+      if (dupDaily.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Daily report already exists for ${pan.PanNumber} (${b.shift} shift) on ${b.entryDate}`);
+      }
+
       const ins = await new s.Request(tx)
         .input('EntryDate', s.Date, b.entryDate)
         .input('SaltpanId', s.Int, b.saltpanId)

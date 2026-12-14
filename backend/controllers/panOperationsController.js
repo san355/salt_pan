@@ -152,8 +152,21 @@ exports.submitPanEntry = async (req, res, next) => {
       const saltpanId = Number(e.saltpanId);
       const entryDate = e.entryDate || new Date().toISOString().slice(0, 10);
 
-      // Allow Supervisors to update/edit today's entry by passing entryId or replacing same-day entry
+      // Allow Supervisors to update/edit today's entry by passing entryId; block duplicate creates for same pan & date
       const existingEntryId = e.panEntryId ? Number(e.panEntryId) : null;
+      if (!existingEntryId && !e.isDraft) {
+        const dupPanEntry = await new sql.Request(transaction)
+          .input('SaltpanId', sql.Int, saltpanId)
+          .input('EntryDate', sql.Date, entryDate)
+          .query(`SELECT TOP 1 PanEntryId FROM dbo.PanDailyEntries WHERE SaltpanId = @SaltpanId AND EntryDate = @EntryDate AND IsDraft = 0`);
+        if (dupPanEntry.recordset[0]) {
+          await transaction.rollback();
+          return res.status(409).json({
+            success: false,
+            message: `Duplicate entry blocked: Daily pan report already submitted for this pan on ${entryDate}. Use Edit Entry to update it.`,
+          });
+        }
+      }
 
       // Fetch Pan Master (Manager Width, Height, VerticalLines, HorizontalLines) & effective target sequentially on transaction
       const panMasterRes = await new sql.Request(transaction)
