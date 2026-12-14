@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, CheckSquare, Factory, Target, Users, Wrench } from 'lucide-react';
+import {
+  Activity, AlertTriangle, ArrowRight, CheckCircle2, CheckSquare,
+  Droplets, Factory, Gauge, MapPin, Target, Users, UserX, Wrench,
+} from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import KpiCard from '../components/KpiCard';
 import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import { formatDate, formatDateTime, formatNumber } from '../utils/formatters';
-import sbmLogo from '../assets/logo.png';
 
 export default function ManagerDashboard() {
   const navigate = useNavigate();
@@ -33,27 +35,37 @@ export default function ManagerDashboard() {
         title="Operations Manager Dashboard"
         subtitle={`Period: ${data.startDate} to ${data.endDate}`}
         actions={
-          <button type="button" className="btn btn-teal" onClick={() => navigate('/approvals')}>
-            <CheckSquare size={15} /> Open Verification Queue ({k.PendingVerifications})
-          </button>
+          <>
+            <button type="button" className="btn btn-primary" onClick={() => navigate('/pan-data')}>
+              <MapPin size={15} /> Daily Pan Report
+            </button>
+            <button type="button" className="btn btn-teal" onClick={() => navigate('/approvals')}>
+              <CheckSquare size={15} /> Open Verification Queue ({k.PendingVerifications})
+            </button>
+          </>
         }
       />
 
       <div className="kpi-grid">
-        <KpiCard label="Assigned Saltpans" value={k.AssignedSaltpans} icon={Factory} variant="navy" onClick={() => navigate('/reports')} />
+        <KpiCard label="Assigned Saltpans" value={k.AssignedSaltpans} icon={Factory} variant="navy" onClick={() => navigate('/pan-data')} />
+        <KpiCard label="Daily Pan Reports (Today)" value={k.TodayPanReports ?? 0} meta={`Pending Review: ${k.PendingPanReviews ?? 0}`} icon={MapPin} variant="teal" onClick={() => navigate('/pan-data')} />
         <KpiCard label="Pending Verification" value={k.PendingVerifications} icon={CheckSquare} variant={k.PendingVerifications > 0 ? 'warning' : 'teal'} onClick={() => navigate('/approvals')} />
-        <KpiCard label="Approved Reports" value={k.ApprovedReports} icon={CheckCircle2} />
-        <KpiCard label="Rejected Reports" value={k.RejectedReports} icon={AlertTriangle} variant={k.RejectedReports > 0 ? 'danger' : 'teal'} />
-        <KpiCard label="Monthly Salt Production" value={`${formatNumber(k.MonthlySaltMT, 2)} MT`} meta={`Today: ${formatNumber(k.TodaySaltMT, 2)} MT`} icon={Factory} />
+        <KpiCard label="Approved Reports" value={k.ApprovedReports} icon={CheckCircle2} variant="teal" onClick={() => navigate('/approvals')} />
+        <KpiCard label="Rejected Reports" value={k.RejectedReports} icon={AlertTriangle} variant={k.RejectedReports > 0 ? 'danger' : 'teal'} onClick={() => navigate('/approvals')} />
+        <KpiCard label="Monthly Salt Production" value={`${formatNumber(k.MonthlySaltMT, 2)} MT`} meta={`Today: ${formatNumber(k.TodaySaltMT, 2)} MT`} icon={Factory} variant="navy" onClick={() => navigate('/salt-production')} />
         <KpiCard label="Target Achievement" value={`${formatNumber(k.TargetAchievementPct, 1)}%`} meta={`Target: ${formatNumber(k.MonthlyTargetMT, 1)} MT`} icon={Target} onClick={() => navigate('/salt-production')} />
-        <KpiCard label="Workers Present Today" value={k.WorkersPresentToday} icon={Users} onClick={() => navigate('/labour')} />
+        <KpiCard label="Workers Present Today" value={k.WorkersPresentToday} icon={Users} variant="teal" onClick={() => navigate('/labour')} />
+        <KpiCard label="Worker Absent (Today)" value={k.WorkersAbsentToday ?? 0} meta="Click to manage attendance & absence" icon={UserX} variant={(k.WorkersAbsentToday ?? 0) > 0 ? 'danger' : 'teal'} onClick={() => navigate('/labour')} />
+        <KpiCard label="Water Management" value={`${formatNumber(k.TodayWaterSuppliedKL, 2)} KL`} meta={`Month: ${formatNumber(k.MonthlyWaterSuppliedKL, 2)} KL`} icon={Droplets} variant="teal" onClick={() => navigate('/water')} />
+        <KpiCard label="Brine Monitoring" value={k.BrineReadingsToday ?? 0} meta={`Avg Density: ${formatNumber(k.AvgBrineDensityBe, 2)} °Bé`} icon={Gauge} variant="navy" onClick={() => navigate('/density')} />
+        <KpiCard label="Gypsum" value={`${formatNumber(k.MonthlyGypsumMT, 2)} MT`} meta={`Today: ${formatNumber(k.TodayGypsumMT, 2)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
         <KpiCard label="Open Breakdowns" value={k.OpenBreakdowns} icon={Wrench} variant={k.OpenBreakdowns > 0 ? 'danger' : 'teal'} onClick={() => navigate('/machinery')} />
       </div>
 
       <div className="card mb-4">
         <div className="card-header">
-          <span className="card-title">Pending Verifications & Correction Requests</span>
-          <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/approvals')}>Review & Approve</button>
+          <span className="card-title">Pending Verifications &amp; Correction Requests</span>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/approvals')}>Review &amp; Approve</button>
         </div>
         <DataTable
           keyField="ApprovalId"
@@ -70,38 +82,67 @@ export default function ManagerDashboard() {
         />
       </div>
 
-      <div className="grid-2">
-        <div className="card">
-          <div className="card-header"><span className="card-title">Saltpan Performance (Month-to-Date)</span></div>
+      <div className="grid-3">
+        <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/water')}>
+          <div className="card-header">
+            <span className="card-title"><Droplets size={15} /> Water Management</span>
+            <button type="button" className="btn btn-outline btn-sm" onClick={(e) => { e.stopPropagation(); navigate('/water'); }}>
+              Open <ArrowRight size={12} />
+            </button>
+          </div>
           <DataTable
-            keyField="SaltpanId"
-            rows={data.panPerformance}
+            keyField="WaterEntryId"
+            rows={data.recentWaterEntries || []}
+            emptyMessage="No water supply entries yet."
             columns={[
+              { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
               { key: 'PanNumber', label: 'Pan' },
-              { key: 'SaltProducedMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltProducedMT, 2) },
-              { key: 'GypsumCollectedMT', label: 'Gypsum (MT)', align: 'right', render: (r) => formatNumber(r.GypsumCollectedMT, 2) },
-              { key: 'MonthlySaltTargetMT', label: 'Target (MT)', align: 'right', render: (r) => formatNumber(r.MonthlySaltTargetMT, 1) },
-              { key: 'TargetAchievementPct', label: 'Achieve %', align: 'right', render: (r) => `${formatNumber(r.TargetAchievementPct, 1)}%` },
-            ]}
-          />
-        </div>
-
-        <div className="card">
-          <div className="card-header"><span className="card-title">Operational Exceptions (Density & Breakdowns)</span></div>
-          <DataTable
-            keyField="ReadingId"
-            rows={data.abnormalDensityExceptions}
-            emptyMessage="No abnormal density readings in period."
-            columns={[
-              { key: 'ReadingDate', label: 'Date', render: (r) => formatDate(r.ReadingDate) },
-              { key: 'PanNumber', label: 'Pan' },
-              { key: 'DensityBe', label: 'Density (°Bé)', align: 'right', render: (r) => formatNumber(r.DensityBe, 2) },
+              { key: 'IntakeKL', label: 'Supplied (KL)', align: 'right', render: (r) => formatNumber(r.IntakeKL, 2) },
               { key: 'WaterLevelCm', label: 'Level (cm)', align: 'right', render: (r) => formatNumber(r.WaterLevelCm, 1) },
             ]}
           />
         </div>
-      </div>
 
+        <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/density')}>
+          <div className="card-header">
+            <span className="card-title"><Gauge size={15} /> Brine Monitoring</span>
+            <button type="button" className="btn btn-outline btn-sm" onClick={(e) => { e.stopPropagation(); navigate('/density'); }}>
+              Open <ArrowRight size={12} />
+            </button>
+          </div>
+          <DataTable
+            keyField="ReadingId"
+            rows={data.recentBrineReadings || []}
+            emptyMessage="No brine readings recorded yet."
+            columns={[
+              { key: 'ReadingDate', label: 'Date', render: (r) => formatDate(r.ReadingDate) },
+              { key: 'PanNumber', label: 'Pan' },
+              { key: 'DensityBe', label: 'Density (°Bé)', align: 'right', render: (r) => formatNumber(r.DensityBe, 2) },
+              { key: 'TemperatureC', label: 'Temp (°C)', align: 'right', render: (r) => r.TemperatureC != null ? formatNumber(r.TemperatureC, 1) : '-' },
+            ]}
+          />
+        </div>
+
+        <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/gypsum')}>
+          <div className="card-header">
+            <span className="card-title"><Activity size={15} /> Gypsum</span>
+            <button type="button" className="btn btn-outline btn-sm" onClick={(e) => { e.stopPropagation(); navigate('/gypsum'); }}>
+              Open <ArrowRight size={12} />
+            </button>
+          </div>
+          <DataTable
+            keyField="GypsumEntryId"
+            rows={data.recentGypsumEntries || []}
+            emptyMessage="No gypsum entries recorded yet."
+            columns={[
+              { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
+              { key: 'PanNumber', label: 'Pan' },
+              { key: 'CollectedQuantityMT', label: 'Collected (MT)', align: 'right', render: (r) => formatNumber(r.CollectedQuantityMT, 2) },
+              { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
+            ]}
+          />
+        </div>
+      </div>
     </div>
   );
 }

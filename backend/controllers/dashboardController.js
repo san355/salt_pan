@@ -110,8 +110,16 @@ async function getManagerDashboard(req, res, next) {
         (SELECT COUNT(*) FROM dbo.DailyEntries WHERE Status = 'REJECTED' AND EntryDate BETWEEN @StartDate AND @EndDate AND ${panFilter}) AS RejectedReports,
         (SELECT ISNULL(SUM(ProductionQuantityMT), 0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status <> 'REJECTED' AND ${panFilter}) AS TodaySaltMT,
         (SELECT ISNULL(SUM(ProductionQuantityMT), 0) FROM dbo.SaltProduction WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED' AND ${panFilter}) AS MonthlySaltMT,
+        (SELECT ISNULL(SUM(CollectedQuantityMT), 0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status <> 'REJECTED' AND ${panFilter}) AS TodayGypsumMT,
         (SELECT ISNULL(SUM(CollectedQuantityMT), 0) FROM dbo.GypsumEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED' AND ${panFilter}) AS MonthlyGypsumMT,
         (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND ${panFilter}) AS WorkersPresentToday,
+        (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus = 'ABSENT' AND ${panFilter}) AS WorkersAbsentToday,
+        (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE EntryDate = @Today AND IsDraft = 0) AS TodayPanReports,
+        (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE IsDraft = 0 AND ApprovalStatus IN ('SUBMITTED','PENDING','PENDING MANAGER REVIEW')) AS PendingPanReviews,
+        (SELECT ISNULL(SUM(IntakeKL), 0) FROM dbo.DailyWaterEntries WHERE EntryDate = @Today AND Status <> 'REJECTED') AS TodayWaterSuppliedKL,
+        (SELECT ISNULL(SUM(IntakeKL), 0) FROM dbo.DailyWaterEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED') AS MonthlyWaterSuppliedKL,
+        (SELECT COUNT(*) FROM dbo.PanReadings WHERE ReadingDate = @Today AND Status <> 'REJECTED') AS BrineReadingsToday,
+        (SELECT ISNULL(CAST(AVG(DensityBe) AS DECIMAL(6, 2)), 0) FROM dbo.PanReadings WHERE ReadingDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED') AS AvgBrineDensityBe,
         (SELECT COUNT(*) FROM dbo.BreakdownRecords WHERE Status <> 'RESOLVED') AS OpenBreakdowns`,
       [
         { name: 'Today', type: sql.Date, value: today },
@@ -146,34 +154,32 @@ async function getManagerDashboard(req, res, next) {
        ORDER BY a.SubmittedAt DESC`
     );
 
-    const breakdowns = await executeQuery(
-      `SELECT TOP 10 br.*, eq.EquipmentCode, eq.EquipmentName, s.PanNumber
-       FROM dbo.BreakdownRecords br
-       INNER JOIN dbo.Equipment eq ON eq.EquipmentId = br.EquipmentId
-       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = br.SaltpanId
-       WHERE br.Status <> 'RESOLVED'
-       ORDER BY br.BreakdownDate DESC`
-    );
-
-    const abnormalDensity = await executeQuery(
-      `SELECT TOP 10 pr.ReadingId, pr.ReadingDate, pr.DensityBe, pr.WaterLevelCm, s.PanNumber, s.PanName
-       FROM dbo.PanReadings pr
-       INNER JOIN dbo.Saltpans s ON s.SaltpanId = pr.SaltpanId
-       WHERE pr.IsAbnormal = 1 AND pr.ReadingDate BETWEEN @StartDate AND @EndDate
-       ORDER BY pr.ReadingDate DESC`,
-      [
-        { name: 'StartDate', type: sql.Date, value: startDate },
-        { name: 'EndDate', type: sql.Date, value: endDate },
-      ]
-    );
-
-    const panPerformance = await executeQuery(
-      `EXEC dbo.sp_GetProductionSummary @StartDate = @StartDate, @EndDate = @EndDate, @SaltpanId = NULL`,
-      [
-        { name: 'StartDate', type: sql.Date, value: startDate },
-        { name: 'EndDate', type: sql.Date, value: endDate },
-      ]
-    );
+    const [recentWaterRes, recentBrineRes, recentGypsumRes] = await Promise.all([
+      executeQuery(
+        `SELECT TOP 6 we.WaterEntryId, we.EntryDate, we.IntakeKL, we.WaterLevelCm, we.Status,
+                ISNULL(s.PanNumber, 'Reservoir') AS PanNumber, s.Location
+         FROM dbo.DailyWaterEntries we
+         LEFT JOIN dbo.Saltpans s ON s.SaltpanId = we.SaltpanId
+         WHERE we.Status <> 'REJECTED'
+         ORDER BY we.EntryDate DESC, we.WaterEntryId DESC`
+      ),
+      executeQuery(
+        `SELECT TOP 6 pr.ReadingId, pr.ReadingDate, pr.DensityBe, pr.WaterLevelCm, pr.TemperatureC, pr.IsAbnormal,
+                s.PanNumber, s.Location
+         FROM dbo.PanReadings pr
+         INNER JOIN dbo.Saltpans s ON s.SaltpanId = pr.SaltpanId
+         WHERE pr.Status <> 'REJECTED'
+         ORDER BY pr.ReadingDate DESC, pr.ReadingId DESC`
+      ),
+      executeQuery(
+        `SELECT TOP 6 ge.GypsumEntryId, ge.EntryDate, ge.CollectedQuantityMT, ge.Status,
+                ISNULL(s.PanNumber, ISNULL(ge.CollectionArea, 'Common')) AS PanNumber, s.Location
+         FROM dbo.GypsumEntries ge
+         LEFT JOIN dbo.Saltpans s ON s.SaltpanId = ge.SaltpanId
+         WHERE ge.Status <> 'REJECTED'
+         ORDER BY ge.EntryDate DESC, ge.GypsumEntryId DESC`
+      ),
+    ]);
 
     res.json({
       success: true,
@@ -186,9 +192,9 @@ async function getManagerDashboard(req, res, next) {
           TargetAchievementPct: calculateTargetAchievement(monthlySaltMT, monthlyTargetMT),
         },
         pendingQueue: pendingQueue.recordset,
-        breakdowns: breakdowns.recordset,
-        abnormalDensityExceptions: abnormalDensity.recordset,
-        panPerformance: panPerformance.recordset,
+        recentWaterEntries: recentWaterRes.recordset,
+        recentBrineReadings: recentBrineRes.recordset,
+        recentGypsumEntries: recentGypsumRes.recordset,
       },
     });
   } catch (err) {
