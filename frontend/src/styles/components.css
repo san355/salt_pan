@@ -1930,3 +1930,106 @@
   border-color: #bfdbfe;
   color: #1e3a8a;
 }
+
+/* ── Area & Plot Percentage Donut Chart Layout ───────────────── */
+.donut-overview-wrap {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 14px;
+  align-items: center;
+}
+
+.donut-chart-holder {
+  position: relative;
+  width: 190px;
+  height: 190px;
+  margin: 0 auto;
+}
+
+.donut-center-label {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.donut-center-val {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--brand-navy);
+  line-height: 1.1;
+}
+
+.donut-center-sub {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.donut-legend-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 185px;
+  overflow-y: auto;
+}
+
+.donut-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--color-surface-alt);
+  cursor: pointer;
+  font-size: 12px;
+  text-align: left;
+}
+
+.donut-legend-row:hover {
+  border-color: var(--color-border);
+}
+
+.donut-legend-row.is-selected {
+  border-color: var(--brand-navy);
+  background: rgba(15, 41, 66, 0.08);
+}
+
+.donut-legend-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.donut-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.donut-legend-name {
+  font-weight: 600;
+  color: var(--color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.donut-legend-val {
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+
+@media (max-width: 640px) {
+  .donut-overview-wrap {
+    grid-template-columns: 1fr;
+  }
+}

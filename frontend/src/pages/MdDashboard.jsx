@@ -14,7 +14,7 @@ import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
 import DashboardAreaPlotSection from '../components/DashboardAreaPlotSection';
-import { formatCurrency, formatDate, formatNumber, monthStartIso, todayIso } from '../utils/formatters';
+import { formatCurrency, formatNumber, monthStartIso, todayIso } from '../utils/formatters';
 import { formatPanLabel } from '../utils/panDisplay';
 
 export default function MdDashboard() {
@@ -262,109 +262,48 @@ export default function MdDashboard() {
             </div>
           </div>
 
-          <div className="grid-2 mb-4">
-            <div className="card">
-              <div className="card-header">
-                <span className="card-title">Area-wise &amp; Acre-wise Salt Production</span>
-                <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click Area for BI Chart &amp; Plots</span>
-              </div>
-              <DataTable
-                rows={t.areaWiseProduction || []}
-                emptyMessage="No area production recorded."
-                columns={[
-                  {
-                    key: 'AreaLocation',
-                    label: 'Area',
-                    render: (r) => (
-                      <button
-                        type="button"
-                        className="dash-link-btn"
-                        onClick={() => areaSectionRef.current?.openArea(r.AreaLocation)}
-                      >
-                        {r.AreaLocation}
-                      </button>
-                    ),
-                  },
-                  { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
-                  { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 2) },
-                  { key: 'ProductionPerAcre', label: 'Avg MT / Acre', align: 'right', render: (r) => formatNumber(r.ProductionPerAcre, 2) },
-                ]}
-              />
+          <div className="card mb-4">
+            <div className="card-header">
+              <span className="card-title">Area-wise &amp; Acre-wise Salt Production</span>
+              <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click Area for Production % Charts &amp; Plots</span>
             </div>
-
-            <div className="card">
-              <div className="card-header">
-                <span className="card-title">Section-wise (Plot-wise) Production</span>
-                <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click Plot for Production Details</span>
-              </div>
-              <DataTable
-                rows={t.sectionWiseProduction || []}
-                emptyMessage="No section production recorded."
-                columns={[
-                  {
-                    key: 'AreaLocation',
-                    label: 'Area',
-                    render: (r) => (
-                      <button
-                        type="button"
-                        className="dash-link-btn"
-                        onClick={() => areaSectionRef.current?.openArea(r.AreaLocation)}
-                      >
-                        {r.AreaLocation}
-                      </button>
-                    ),
-                  },
-                  {
-                    key: 'SectionName',
-                    label: 'Section / Plot',
-                    render: (r) => (
-                      <button
-                        type="button"
-                        className="dash-link-btn"
-                        onClick={() => areaSectionRef.current?.openPlot(r.AreaLocation, r.SectionName)}
-                      >
-                        {r.SectionName}
-                      </button>
-                    ),
-                  },
-                  { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
-                  { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 2) },
-                ]}
-              />
-            </div>
+            <DataTable
+              rows={t.areaWiseProduction || []}
+              emptyMessage="No area production recorded."
+              columns={[
+                {
+                  key: 'AreaLocation',
+                  label: 'Area',
+                  render: (r) => (
+                    <button
+                      type="button"
+                      className="dash-link-btn"
+                      onClick={() => areaSectionRef.current?.openArea(r.AreaLocation)}
+                    >
+                      {r.AreaLocation}
+                    </button>
+                  ),
+                },
+                { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
+                { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 2) },
+                { key: 'ProductionPerAcre', label: 'Avg MT / Acre', align: 'right', render: (r) => formatNumber(r.ProductionPerAcre, 2) },
+              ]}
+            />
           </div>
 
-          <div className="grid-2 mb-4">
-            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/reports')}>
-              <div className="card-header"><span className="card-title">Recent Daily Reports</span></div>
-              <DataTable
-                keyField="DailyEntryId"
-                rows={t.recentDailyReports || []}
-                emptyMessage="No daily reports in selected date range."
-                columns={[
-                  { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
-                  { key: 'PanNumber', label: 'Saltpan' },
-                  { key: 'SupervisorName', label: 'Supervisor' },
-                  { key: 'SaltProductionMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltProductionMT, 2) },
-                  { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
-                ]}
-              />
-            </div>
-
-            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/approvals')}>
-              <div className="card-header"><span className="card-title">Pending Approvals &amp; Exceptions</span></div>
-              <DataTable
-                keyField="ApprovalId"
-                rows={t.pendingApprovals || []}
-                emptyMessage="No pending approvals."
-                columns={[
-                  { key: 'ModuleName', label: 'Module' },
-                  { key: 'PanNumber', label: 'Saltpan', render: (r) => r.PanNumber || '-' },
-                  { key: 'SubmittedByName', label: 'Submitted By' },
-                  { key: 'CurrentStatus', label: 'Status', render: (r) => <StatusBadge status={r.CurrentStatus} /> },
-                ]}
-              />
-            </div>
+          <div className="card mb-4" style={{ cursor: 'pointer' }} onClick={() => navigate('/approvals')}>
+            <div className="card-header"><span className="card-title">Pending Approvals</span></div>
+            <DataTable
+              keyField="ApprovalId"
+              rows={t.pendingApprovals || []}
+              emptyMessage="No pending approvals."
+              columns={[
+                { key: 'ModuleName', label: 'Module' },
+                { key: 'PanNumber', label: 'Saltpan', render: (r) => r.PanNumber || '-' },
+                { key: 'SubmittedByName', label: 'Submitted By' },
+                { key: 'CurrentStatus', label: 'Status', render: (r) => <StatusBadge status={r.CurrentStatus} /> },
+              ]}
+            />
           </div>
         </>
       )}

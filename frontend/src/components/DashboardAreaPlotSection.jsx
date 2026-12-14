@@ -1,9 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import {
-  ArrowLeft, Award, BarChart3, Factory, Layers, MapPin, TrendingUp,
+  ArrowLeft, Factory, Layers, MapPin, PieChart as PieChartIcon, TrendingUp,
 } from 'lucide-react';
 import {
-  Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Cell, Pie, PieChart, ResponsiveContainer, Tooltip,
 } from 'recharts';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useToast } from '../hooks/useToast';
@@ -11,6 +11,11 @@ import Modal from './Modal';
 import DataTable from './DataTable';
 import KpiCard from './KpiCard';
 import { formatNumber } from '../utils/formatters';
+
+const DONUT_COLORS = [
+  '#2563eb', '#10b981', '#f59e0b', '#ef4444', '#0d9488',
+  '#6366f1', '#ec4899', '#14b8a6', '#8b5cf6', '#f97316',
+];
 
 // Pair Patthy into [left(odd), right(even)] rows ordered top-down (SP1/SP2 near 24° Tail)
 function buildPatthyRows(patthyList) {
@@ -40,7 +45,7 @@ function buildTheppamRows(theppamList) {
   return rows.reverse();
 }
 
-function BiChartTooltip({ active, payload }) {
+function DonutTooltip({ active, payload }) {
   if (!active || !payload?.length) return null;
   const item = payload[0]?.payload;
   if (!item) return null;
@@ -56,13 +61,98 @@ function BiChartTooltip({ active, payload }) {
       }}
     >
       <div style={{ fontWeight: 700, color: '#0f2942', marginBottom: 3 }}>{item.name}</div>
-      <div>Production: <strong>{formatNumber(item.saltMT, 2)} MT</strong></div>
+      <div>Salt Production: <strong>{formatNumber(item.saltMT, 2)} MT</strong></div>
       <div>Share: <strong>{formatNumber(item.pct, 1)}%</strong></div>
-      {item.tag && (
-        <div style={{ marginTop: 2, fontWeight: 700, color: item.tag === 'MAX' ? '#0d9488' : '#dc2626' }}>
-          {item.tag === 'MAX' ? 'Highest (Max %)' : 'Lowest (Min %)'}
-        </div>
-      )}
+    </div>
+  );
+}
+
+function ProductionDonutCard({ title, centerValue, centerLabel, data, selectedName, onSelect }) {
+  const hasProduction = data.some((d) => Number(d.saltMT || 0) > 0);
+  const chartData = useMemo(
+    () =>
+      data.map((d, idx) => ({
+        ...d,
+        chartValue: hasProduction ? Math.max(Number(d.saltMT || 0), 0.0001) : 1,
+        color: DONUT_COLORS[idx % DONUT_COLORS.length],
+      })),
+    [data, hasProduction]
+  );
+
+  return (
+    <div className="card">
+      <div className="card-header">
+        <span className="card-title"><PieChartIcon size={15} /> {title}</span>
+      </div>
+      <div className="card-body">
+        {chartData.length === 0 ? (
+          <div className="state-box-sm">No data available.</div>
+        ) : (
+          <div className="donut-overview-wrap">
+            <div className="donut-chart-holder">
+              <ResponsiveContainer width="100%" height={190}>
+                <PieChart>
+                  <Pie
+                    data={chartData}
+                    dataKey="chartValue"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={52}
+                    outerRadius={76}
+                    paddingAngle={2}
+                    onClick={(entry) => onSelect && onSelect(entry)}
+                    style={{ cursor: onSelect ? 'pointer' : 'default' }}
+                  >
+                    {chartData.map((entry) => {
+                      const isSel = selectedName && entry.name === selectedName;
+                      return (
+                        <Cell
+                          key={entry.name}
+                          fill={hasProduction ? entry.color : '#cbd5e1'}
+                          stroke={isSel ? '#0f2942' : '#ffffff'}
+                          strokeWidth={isSel ? 3 : 1.5}
+                          opacity={!selectedName || isSel ? 1 : 0.65}
+                        />
+                      );
+                    })}
+                  </Pie>
+                  <Tooltip content={<DonutTooltip />} />
+                </PieChart>
+              </ResponsiveContainer>
+              <div className="donut-center-label">
+                <div className="donut-center-val">{centerValue}</div>
+                <div className="donut-center-sub">{centerLabel}</div>
+              </div>
+            </div>
+
+            <div className="donut-legend-list">
+              {chartData.map((entry) => {
+                const isSel = selectedName && entry.name === selectedName;
+                return (
+                  <button
+                    key={entry.name}
+                    type="button"
+                    className={`donut-legend-row ${isSel ? 'is-selected' : ''}`}
+                    onClick={() => onSelect && onSelect(entry)}
+                  >
+                    <span className="donut-legend-left">
+                      <span
+                        className="donut-legend-dot"
+                        style={{ background: hasProduction ? entry.color : '#94a3b8' }}
+                      />
+                      <span className="donut-legend-name">{entry.name}</span>
+                    </span>
+                    <span className="donut-legend-val">
+                      <strong>{formatNumber(entry.pct, 1)}%</strong> ({formatNumber(entry.saltMT, 1)} MT)
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -77,11 +167,11 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Active Area for inline BI chart + Plots Popup Modal
+  // Selected Area for percentage donut charts + Plots popup modal
   const [focusedAreaCode, setFocusedAreaCode] = useState(null);
   const [areaModalOpen, setAreaModalOpen] = useState(false);
 
-  // Selected Plot for Production Details + Virtual Grid Popup Modal
+  // Selected Plot for Production Details + Virtual Grid popup modal
   const [selectedPlot, setSelectedPlot] = useState(null);
   const [plotPans, setPlotPans] = useState([]);
   const [pansLoading, setPansLoading] = useState(false);
@@ -110,7 +200,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
     return () => { active = false; };
   }, [startDate, endDate]);
 
-  // Build Area aggregations from live SQL plots
+  // Aggregate Areas from SQL plots
   const areas = useMemo(() => {
     const map = {};
     for (const pl of plots) {
@@ -142,85 +232,50 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
     return Object.values(map);
   }, [plots]);
 
-  // Compute Area-wise Min, Max & Percentage share across all Areas
-  const areaChartMeta = useMemo(() => {
-    if (!areas.length) {
-      return { totalSaltMT: 0, rows: [], minArea: null, maxArea: null };
-    }
-    const totalSaltMT = areas.reduce((sum, a) => sum + Number(a.saltMT || 0), 0);
-    let maxVal = -Infinity;
-    let minVal = Infinity;
-    for (const a of areas) {
-      const val = Number(a.saltMT || 0);
-      if (val > maxVal) maxVal = val;
-      if (val < minVal) minVal = val;
-    }
-    const rows = areas.map((a) => {
-      const val = Number(a.saltMT || 0);
-      const pct = totalSaltMT > 0 ? Number(((val / totalSaltMT) * 100).toFixed(1)) : 0;
-      const isMax = val === maxVal && maxVal > 0;
-      const isMin = !isMax && val === minVal;
-      return {
-        ...a,
-        name: a.areaCode,
-        pct,
-        tag: isMax ? 'MAX' : isMin ? 'MIN' : null,
-      };
-    });
-    const maxArea = rows.reduce((best, cur) => (cur.saltMT > (best?.saltMT ?? -1) ? cur : best), rows[0]);
-    const minArea = rows.reduce((best, cur) => (cur.saltMT < (best?.saltMT ?? Infinity) ? cur : best), rows[0]);
-    return { totalSaltMT, rows, minArea, maxArea };
+  const areaShareData = useMemo(() => {
+    const totalSaltMT = areas.reduce((s, a) => s + Number(a.saltMT || 0), 0);
+    const rows = areas.map((a) => ({
+      ...a,
+      name: a.areaCode,
+      pct: totalSaltMT > 0 ? Number(((Number(a.saltMT || 0) / totalSaltMT) * 100).toFixed(1)) : 0,
+    }));
+    const topArea = rows.reduce((best, cur) => (cur.saltMT > (best?.saltMT ?? -1) ? cur : best), rows[0] || null);
+    return { totalSaltMT, rows, topArea };
   }, [areas]);
 
   const activeArea = useMemo(() => {
     if (!focusedAreaCode) return null;
-    const found = areaChartMeta.rows.find((a) => a.areaCode === focusedAreaCode);
-    if (found) return found;
-    return {
-      areaCode: focusedAreaCode,
-      areaName: focusedAreaCode,
-      plotCount: 0,
-      patthyCount: 0,
-      theppamCount: 0,
-      areaAcres: 0,
-      saltMT: 0,
-      harvestedMT: 0,
-      gypsumMT: 0,
-      pct: 0,
-      plots: [],
-    };
-  }, [focusedAreaCode, areaChartMeta.rows]);
+    return (
+      areaShareData.rows.find((a) => a.areaCode === focusedAreaCode) || {
+        areaCode: focusedAreaCode,
+        areaName: focusedAreaCode,
+        plotCount: 0,
+        patthyCount: 0,
+        theppamCount: 0,
+        areaAcres: 0,
+        saltMT: 0,
+        harvestedMT: 0,
+        gypsumMT: 0,
+        pct: 0,
+        plots: [],
+      }
+    );
+  }, [focusedAreaCode, areaShareData.rows]);
 
-  // Compute Plot-wise Min, Max & Percentage share within the selected Area
-  const plotChartMeta = useMemo(() => {
+  const plotShareData = useMemo(() => {
     const areaPlots = activeArea?.plots || [];
-    if (!areaPlots.length) {
-      return { totalAreaSaltMT: 0, rows: [], minPlot: null, maxPlot: null };
-    }
-    const totalAreaSaltMT = areaPlots.reduce((sum, p) => sum + Number(p.SaltMT || 0), 0);
-    let maxVal = -Infinity;
-    let minVal = Infinity;
-    for (const p of areaPlots) {
-      const val = Number(p.SaltMT || 0);
-      if (val > maxVal) maxVal = val;
-      if (val < minVal) minVal = val;
-    }
+    const totalAreaSaltMT = areaPlots.reduce((s, p) => s + Number(p.SaltMT || 0), 0);
     const rows = areaPlots.map((p) => {
-      const val = Number(p.SaltMT || 0);
-      const pct = totalAreaSaltMT > 0 ? Number(((val / totalAreaSaltMT) * 100).toFixed(1)) : 0;
-      const isMax = val === maxVal && maxVal > 0;
-      const isMin = !isMax && val === minVal;
+      const saltMT = Number(p.SaltMT || 0);
       return {
         ...p,
         name: p.PlotName,
-        saltMT: val,
-        pct,
-        tag: isMax ? 'MAX' : isMin ? 'MIN' : null,
+        saltMT,
+        pct: totalAreaSaltMT > 0 ? Number(((saltMT / totalAreaSaltMT) * 100).toFixed(1)) : 0,
       };
     });
-    const maxPlot = rows.reduce((best, cur) => (cur.saltMT > (best?.saltMT ?? -1) ? cur : best), rows[0]);
-    const minPlot = rows.reduce((best, cur) => (cur.saltMT < (best?.saltMT ?? Infinity) ? cur : best), rows[0]);
-    return { totalAreaSaltMT, rows, minPlot, maxPlot };
+    const topPlot = rows.reduce((best, cur) => (cur.saltMT > (best?.saltMT ?? -1) ? cur : best), rows[0] || null);
+    return { totalAreaSaltMT, rows, topPlot };
   }, [activeArea]);
 
   const handleOpenArea = (areaCode) => {
@@ -285,7 +340,6 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
   const patthyRows = useMemo(() => buildPatthyRows(patthyList), [patthyList]);
   const theppamRows = useMemo(() => buildTheppamRows(theppamList), [theppamList]);
 
-  // Pan-level production breakdown for the clicked Plot
   const plotProductionSummary = useMemo(() => {
     const panSaltSum = plotPans.reduce((s, p) => s + Number(p.TotalSaltMT || 0), 0);
     const panHarvestSum = plotPans.reduce((s, p) => s + Number(p.TotalHarvestedMT || 0), 0);
@@ -340,7 +394,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
       <div className="md-section-header">
         <div>
           <div className="md-section-title">
-            <MapPin size={16} /> Areas, BI Production Analytics &amp; Virtual Saltpan Layout
+            <MapPin size={16} /> Areas, Production % &amp; Virtual Saltpan Layout
           </div>
         </div>
       </div>
@@ -350,7 +404,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
         <div className="card-header">
           <span className="card-title"><Layers size={15} /> All Areas ({areas.length})</span>
           <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>
-            Click an area to view Min/Max % BI charts &amp; plots
+            Click an area to view Area &amp; Plot production % charts and plots
           </span>
         </div>
         <div className="card-body">
@@ -362,7 +416,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
             <div className="state-box-sm">No areas configured yet.</div>
           ) : (
             <div className="dash-area-grid">
-              {areaChartMeta.rows.map((a) => (
+              {areaShareData.rows.map((a) => (
                 <button
                   key={a.areaCode}
                   type="button"
@@ -388,183 +442,65 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
         </div>
       </div>
 
-      {/* Inline Area Min/Max % BI Chart shown when a particular area is clicked */}
+      {/* Inline Area & Plot Production Percentage Donut Charts when an Area/Plot is chosen */}
       {activeArea && (
-        <div className="card mb-4">
-          <div className="card-header">
-            <span className="card-title">
-              <BarChart3 size={15} /> Area BI Chart (Min, Max &amp; Share %) — Selected: {activeArea.areaCode} ({activeArea.pct}%)
-            </span>
-            <div className="flex-gap">
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => setAreaModalOpen(true)}
-              >
-                Open {activeArea.areaCode} Plots &amp; Chart
-              </button>
-              <button
-                type="button"
-                className="btn btn-outline btn-sm"
-                onClick={() => setFocusedAreaCode(null)}
-              >
-                Close Chart
-              </button>
-            </div>
-          </div>
-          <div className="card-body">
-            <div className="bi-minmax-strip mb-3">
-              {areaChartMeta.minArea && (
-                <div className="bi-pill is-min">
-                  <span>Min Area:</span>
-                  <strong>{areaChartMeta.minArea.areaCode} — {areaChartMeta.minArea.pct}% ({formatNumber(areaChartMeta.minArea.saltMT, 2)} MT)</strong>
-                </div>
-              )}
-              {areaChartMeta.maxArea && (
-                <div className="bi-pill is-max">
-                  <span>Max Area (Highest Production):</span>
-                  <strong>{areaChartMeta.maxArea.areaCode} — {areaChartMeta.maxArea.pct}% ({formatNumber(areaChartMeta.maxArea.saltMT, 2)} MT)</strong>
-                </div>
-              )}
-              <div className="bi-pill is-sel">
-                <span>Selected ({activeArea.areaCode}):</span>
-                <strong>{activeArea.pct}% ({formatNumber(activeArea.saltMT, 2)} MT)</strong>
-              </div>
-            </div>
-            <div style={{ width: '100%', height: 220 }}>
-              <ResponsiveContainer>
-                <BarChart data={areaChartMeta.rows}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="name" />
-                  <YAxis unit="%" />
-                  <Tooltip content={<BiChartTooltip />} />
-                  <Bar dataKey="pct" name="Area Share (%)">
-                    {areaChartMeta.rows.map((entry) => {
-                      const fill = entry.areaCode === activeArea.areaCode
-                        ? '#0f2942'
-                        : entry.tag === 'MAX'
-                          ? '#0d9488'
-                          : entry.tag === 'MIN'
-                            ? '#dc2626'
-                            : '#94a3b8';
-                      return <Cell key={entry.areaCode} fill={fill} />;
-                    })}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
+        <div className="grid-2 mb-4">
+          <ProductionDonutCard
+            title="Area-wise Production (%)"
+            centerValue={areas.length}
+            centerLabel="Areas"
+            data={areaShareData.rows}
+            selectedName={activeArea.areaCode}
+            onSelect={(entry) => handleOpenArea(entry.areaCode)}
+          />
+          <ProductionDonutCard
+            title={`${activeArea.areaCode} — Plot-wise Production (%)`}
+            centerValue={plotShareData.rows.length}
+            centerLabel="Plots"
+            data={plotShareData.rows}
+            selectedName={selectedPlot?.PlotName}
+            onSelect={(entry) => openPlotDetailsModal(entry)}
+          />
         </div>
       )}
 
-      {/* Modal 1: Area BI Chart + Plot Min/Max BI Chart + Plots inside Selected Area */}
+      {/* Modal 1: Area & Plot Production Percentage Donut Charts + Plots inside Selected Area */}
       <Modal
         isOpen={areaModalOpen && Boolean(activeArea) && !selectedPlot}
         onClose={() => setAreaModalOpen(false)}
-        title={activeArea ? `${activeArea.areaCode} — Area & Plot BI Charts + Plots (${activeArea.plotCount})` : 'Area Plots'}
+        title={activeArea ? `${activeArea.areaCode} — Area & Plot Production % (${activeArea.plotCount} Plots)` : 'Area Plots'}
         wide
       >
         {activeArea && (
           <div className="space-y-4">
-            {/* Dual BI Charts: Area Min/Max % + Plot Min/Max % */}
             <div className="grid-2">
-              <div className="card">
-                <div className="card-header">
-                  <span className="card-title"><BarChart3 size={14} /> Area Chart (Min / Max %)</span>
-                </div>
-                <div className="card-body">
-                  <div className="bi-minmax-strip mb-2">
-                    {areaChartMeta.minArea && (
-                      <div className="bi-pill is-min">
-                        Min: <strong>{areaChartMeta.minArea.areaCode} ({areaChartMeta.minArea.pct}%)</strong>
-                      </div>
-                    )}
-                    {areaChartMeta.maxArea && (
-                      <div className="bi-pill is-max">
-                        Max: <strong>{areaChartMeta.maxArea.areaCode} ({areaChartMeta.maxArea.pct}%)</strong>
-                      </div>
-                    )}
-                  </div>
-                  <div style={{ width: '100%', height: 200 }}>
-                    <ResponsiveContainer>
-                      <BarChart data={areaChartMeta.rows}>
-                        <CartesianGrid strokeDasharray="3 3" />
-                        <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                        <YAxis unit="%" tick={{ fontSize: 11 }} />
-                        <Tooltip content={<BiChartTooltip />} />
-                        <Bar dataKey="pct" name="Area %">
-                          {areaChartMeta.rows.map((entry) => {
-                            const fill = entry.areaCode === activeArea.areaCode
-                              ? '#0f2942'
-                              : entry.tag === 'MAX'
-                                ? '#0d9488'
-                                : entry.tag === 'MIN'
-                                  ? '#dc2626'
-                                  : '#94a3b8';
-                            return <Cell key={entry.areaCode} fill={fill} />;
-                          })}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-              </div>
-
-              <div className="card">
-                <div className="card-header">
-                  <span className="card-title"><TrendingUp size={14} /> {activeArea.areaCode} Plots Chart (Min / Max %)</span>
-                </div>
-                <div className="card-body">
-                  <div className="bi-minmax-strip mb-2">
-                    {plotChartMeta.minPlot && (
-                      <div className="bi-pill is-min">
-                        Min: <strong>{plotChartMeta.minPlot.PlotName} ({plotChartMeta.minPlot.pct}%)</strong>
-                      </div>
-                    )}
-                    {plotChartMeta.maxPlot && (
-                      <div className="bi-pill is-max">
-                        Max: <strong>{plotChartMeta.maxPlot.PlotName} ({plotChartMeta.maxPlot.pct}%)</strong>
-                      </div>
-                    )}
-                  </div>
-                  {plotChartMeta.rows.length === 0 ? (
-                    <div className="state-box-sm">No plots in this area.</div>
-                  ) : (
-                    <div style={{ width: '100%', height: 200 }}>
-                      <ResponsiveContainer>
-                        <BarChart data={plotChartMeta.rows}>
-                          <CartesianGrid strokeDasharray="3 3" />
-                          <XAxis dataKey="name" tick={{ fontSize: 10 }} />
-                          <YAxis unit="%" tick={{ fontSize: 11 }} />
-                          <Tooltip content={<BiChartTooltip />} />
-                          <Bar dataKey="pct" name="Plot %">
-                            {plotChartMeta.rows.map((entry) => {
-                              const fill = entry.tag === 'MAX'
-                                ? '#0d9488'
-                                : entry.tag === 'MIN'
-                                  ? '#dc2626'
-                                  : '#0f2942';
-                              return <Cell key={entry.PlotId} fill={fill} />;
-                            })}
-                          </Bar>
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  )}
-                </div>
-              </div>
+              <ProductionDonutCard
+                title="Area-wise Production (%)"
+                centerValue={areas.length}
+                centerLabel="Areas"
+                data={areaShareData.rows}
+                selectedName={activeArea.areaCode}
+                onSelect={(entry) => setFocusedAreaCode(entry.areaCode)}
+              />
+              <ProductionDonutCard
+                title={`${activeArea.areaCode} — Plot-wise Production (%)`}
+                centerValue={plotShareData.rows.length}
+                centerLabel="Plots"
+                data={plotShareData.rows}
+                selectedName={selectedPlot?.PlotName}
+                onSelect={(entry) => openPlotDetailsModal(entry)}
+              />
             </div>
 
-            {/* Clickable Plot Cards */}
             <div>
               <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>
-                Click a Plot to view Production Details, Top Producer Alert &amp; Virtual Pan Grid:
+                Click a Plot to view Production Details &amp; Virtual Pan Grid:
               </div>
-              {plotChartMeta.rows.length === 0 ? (
+              {plotShareData.rows.length === 0 ? (
                 <div className="state-box-sm">No plots found for this area.</div>
               ) : (
                 <div className="dash-plot-grid">
-                  {plotChartMeta.rows.map((pl) => (
+                  {plotShareData.rows.map((pl) => (
                     <button
                       key={pl.PlotId}
                       type="button"
@@ -573,11 +509,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                     >
                       <div className="dash-area-tile-top">
                         <span className="dash-plot-name">{pl.PlotName}</span>
-                        {pl.tag === 'MAX' && (
-                          <span className="dash-area-badge" style={{ background: '#ccfbf1', color: '#0f766e' }}>
-                            Max {pl.pct}%
-                          </span>
-                        )}
+                        <span className="dash-area-badge">{pl.pct}%</span>
                       </div>
                       <div className="dash-plot-counts">
                         <span>Pathi: <strong>{pl.PatthyCount ?? 0}</strong></span>
@@ -585,7 +517,6 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                       </div>
                       <div className="dash-plot-counts">
                         <span>Prod: <strong>{formatNumber(pl.saltMT, 2)} MT</strong></span>
-                        <span>Share: <strong>{pl.pct}%</strong></span>
                       </div>
                     </button>
                   ))}
@@ -596,13 +527,13 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
         )}
       </Modal>
 
-      {/* Modal 2: Selected Plot -> "Lot of Production" Message + Production Details + Virtual Grid (Names Only) */}
+      {/* Modal 2: Selected Plot -> Area & Plot Production % + Production Details + Virtual Grid (Names Only) */}
       <Modal
         isOpen={Boolean(selectedPlot)}
         onClose={() => { setSelectedPlot(null); setPlotPans([]); }}
         title={
           selectedPlot
-            ? `${selectedPlot.LocationCode} — ${selectedPlot.PlotName} (Production Details & Virtual Grid)`
+            ? `${selectedPlot.LocationCode} — ${selectedPlot.PlotName} (Production & Virtual Grid)`
             : 'Plot Details'
         }
         wide
@@ -615,47 +546,30 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                 className="btn btn-outline btn-sm"
                 onClick={() => { setSelectedPlot(null); setPlotPans([]); setAreaModalOpen(true); }}
               >
-                <ArrowLeft size={14} /> Back to {activeArea.areaCode} Plots &amp; BI Charts
+                <ArrowLeft size={14} /> Back to {activeArea.areaCode} Plots
               </button>
             )}
 
-            {/* Message showing which has a lot of production */}
-            <div className="alert-banner success" style={{ alignItems: 'flex-start' }}>
-              <Award size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-              <div style={{ fontSize: 13, lineHeight: 1.5 }}>
-                <div style={{ fontWeight: 800, marginBottom: 2 }}>
-                  Highest Production Summary (Which Has Most Production)
-                </div>
-                {areaChartMeta.maxArea && Number(areaChartMeta.maxArea.saltMT) > 0 ? (
-                  <div>
-                    Top Area Overall: <strong>{areaChartMeta.maxArea.areaCode}</strong> —{' '}
-                    <strong>{formatNumber(areaChartMeta.maxArea.saltMT, 2)} MT</strong> ({areaChartMeta.maxArea.pct}% of total salt production)
-                  </div>
-                ) : (
-                  <div>Top Area Overall: No approved salt production recorded across areas yet.</div>
-                )}
-                {plotChartMeta.maxPlot && Number(plotChartMeta.maxPlot.saltMT) > 0 ? (
-                  <div>
-                    Top Plot in {selectedPlot.LocationCode}: <strong>{plotChartMeta.maxPlot.PlotName}</strong> —{' '}
-                    <strong>{formatNumber(plotChartMeta.maxPlot.saltMT, 2)} MT</strong> ({plotChartMeta.maxPlot.pct}% of area)
-                    {Number(plotChartMeta.maxPlot.PlotId) === Number(selectedPlot.PlotId) && ' — This plot has the highest production in the area!'}
-                  </div>
-                ) : (
-                  <div>Top Plot in {selectedPlot.LocationCode}: No production recorded in this area&apos;s plots yet.</div>
-                )}
-                {plotProductionSummary.topPan ? (
-                  <div>
-                    Top Pan in {selectedPlot.PlotName}:{' '}
-                    <strong>{plotProductionSummary.topPan.PanName || plotProductionSummary.topPan.PanNumber}</strong> —{' '}
-                    <strong>{formatNumber(plotProductionSummary.topPan.salt, 2)} MT</strong> ({formatNumber(plotProductionSummary.topPan.sharePct, 1)}% of plot)
-                  </div>
-                ) : (
-                  <div>Top Pan in {selectedPlot.PlotName}: No individual pan production recorded yet.</div>
-                )}
-              </div>
+            {/* Area & Plot Production % Donut Charts */}
+            <div className="grid-2">
+              <ProductionDonutCard
+                title="Area-wise Production (%)"
+                centerValue={areas.length}
+                centerLabel="Areas"
+                data={areaShareData.rows}
+                selectedName={selectedPlot.LocationCode}
+              />
+              <ProductionDonutCard
+                title={`${selectedPlot.LocationCode} — Plot-wise Production (%)`}
+                centerValue={plotShareData.rows.length}
+                centerLabel="Plots"
+                data={plotShareData.rows}
+                selectedName={selectedPlot.PlotName}
+                onSelect={(entry) => openPlotDetailsModal(entry)}
+              />
             </div>
 
-            {/* Plot Production Details KPIs */}
+            {/* Plot Production Details KPIs + Top Producer Note (no alert box) */}
             <div className="kpi-grid">
               <KpiCard
                 label="Plot Salt Production"
@@ -678,9 +592,19 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                 icon={MapPin}
               />
               <KpiCard
-                label="Patthy & Theppam"
-                value={`${selectedPlot.PatthyCount ?? patthyList.length} / ${selectedPlot.TheppamCount ?? theppamList.length}`}
-                meta={`Total ${Number(selectedPlot.PatthyCount ?? patthyList.length) + Number(selectedPlot.TheppamCount ?? theppamList.length)} pans`}
+                label="Top Producer"
+                value={
+                  plotShareData.topPlot && Number(plotShareData.topPlot.saltMT) > 0
+                    ? plotShareData.topPlot.PlotName
+                    : (areaShareData.topArea && Number(areaShareData.topArea.saltMT) > 0 ? areaShareData.topArea.areaCode : 'No Prod.')
+                }
+                meta={
+                  plotProductionSummary.topPan
+                    ? `Pan: ${plotProductionSummary.topPan.PanName || plotProductionSummary.topPan.PanNumber} (${formatNumber(plotProductionSummary.topPan.salt, 2)} MT)`
+                    : (areaShareData.topArea && Number(areaShareData.topArea.saltMT) > 0
+                      ? `Area Leader: ${areaShareData.topArea.areaCode} (${areaShareData.topArea.pct}%)`
+                      : `${selectedPlot.PatthyCount ?? patthyList.length} Pathi · ${selectedPlot.TheppamCount ?? theppamList.length} Thippam`)
+                }
                 icon={Layers}
               />
             </div>
@@ -768,16 +692,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                     {
                       key: 'PanName',
                       label: 'Pan Name',
-                      render: (r) => (
-                        <span>
-                          <strong>{r.PanName || r.PanNumber}</strong>
-                          {plotProductionSummary.topPan && r.SaltpanId === plotProductionSummary.topPan.SaltpanId && (
-                            <span className="dash-area-badge" style={{ marginLeft: 6, background: '#ccfbf1', color: '#0f766e' }}>
-                              Highest
-                            </span>
-                          )}
-                        </span>
-                      ),
+                      render: (r) => <strong>{r.PanName || r.PanNumber}</strong>,
                     },
                     {
                       key: 'PanCategory',
