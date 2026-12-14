@@ -272,10 +272,10 @@ export default function PanDataPage() {
         }],
       });
       const vStatus = res.data?.data?.[0]?.validationStatus;
-      if (vStatus && vStatus !== 'NORMAL' && vStatus !== 'WITHIN RANGE') {
-        toastRef.current.error(`Entry saved with status "${vStatus}" — Alert sent to Manager, MD & PA!`);
+      if (!isSupervisor && vStatus && vStatus !== 'NORMAL' && vStatus !== 'WITHIN RANGE') {
+        toastRef.current.error(`Entry saved with status "${vStatus}"`);
       } else {
-        toastRef.current.success('Supervisor pan entry saved!');
+        toastRef.current.success('Daily pan entry saved!');
       }
       setSelectedPan(null);
       await loadData();
@@ -463,15 +463,25 @@ export default function PanDataPage() {
 
   const isTheppamPan = selectedPan?.PanCategory === 'THEPPAM';
 
+  const showValidationColors = !isSupervisor;
+
   const renderTile = (pan, idx, isPatthy) => {
     const hasDim = pan.PanWidthM && pan.PanHeightM;
     const hasWaterTarget = pan.WaterLevelMinCm != null || pan.WaterLevelMaxCm != null;
     const hasEntry = Boolean(pan.LatestEntryId);
     const isAlert = pan.LatestValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(pan.LatestValidationStatus);
-    const wNum = Number(pan.SupWidthM ?? pan.PanWidthM ?? 0);
-    const hNum = Number(pan.SupHeightM ?? pan.PanHeightM ?? 0);
+    const wNum = Number(isSupervisor ? (pan.SupWidthM ?? 0) : (pan.SupWidthM ?? pan.PanWidthM ?? 0));
+    const hNum = Number(isSupervisor ? (pan.SupHeightM ?? 0) : (pan.SupHeightM ?? pan.PanHeightM ?? 0));
     const dynamicWidth = wNum > 0 ? Math.max(155, Math.min(340, Math.round(130 + wNum * 1.8))) : 175;
     const dynamicHeight = hNum > 0 ? Math.max(118, Math.min(240, Math.round(95 + hNum * 1.1))) : 124;
+
+    const tileBorder = showValidationColors && hasEntry
+      ? (isAlert ? '2px solid #dc2626' : '2px solid #16a34a')
+      : (hasEntry ? '1.5px solid #0f2942' : (!isSupervisor && hasDim ? '1.5px solid #cbd5e1' : '1.5px dashed #cbd5e1'));
+    const tileBg = showValidationColors && hasEntry
+      ? (isAlert ? '#fef2f2' : '#f0fdf4')
+      : '#ffffff';
+
     return (
       <button
         key={pan.SaltpanId}
@@ -483,8 +493,8 @@ export default function PanDataPage() {
           textAlign: 'left',
           padding: '12px 14px',
           borderRadius: 12,
-          border: hasEntry ? '1.5px solid #0f2942' : hasDim ? '1.5px solid #cbd5e1' : '1.5px dashed #cbd5e1',
-          background: '#ffffff',
+          border: tileBorder,
+          background: tileBg,
           boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
           cursor: 'pointer',
           display: 'flex',
@@ -499,16 +509,19 @@ export default function PanDataPage() {
             {isPatthy ? `Patthy #${idx + 1}` : `Theppam #${idx + 1}`}
           </span>
           <div style={{ display: 'flex', gap: 4 }}>
-            {hasEntry && (
+            {hasEntry && (!showValidationColors ? (
               <span style={{ fontSize: 9, fontWeight: 700, padding: '2px 6px', borderRadius: 999, background: '#e2e8f0', color: '#0f172a' }}>
                 Submitted
               </span>
-            )}
-            {isAlert && (
-              <span style={{ fontSize: 9, fontWeight: 800, padding: '2px 6px', borderRadius: 999, background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}>
-                ALERT
+            ) : isAlert ? (
+              <span style={{ fontSize: 9, fontWeight: 800, padding: '2px 6px', borderRadius: 999, background: '#fee2e2', color: '#991b1b', border: '1px solid #dc2626' }}>
+                NOT VALID
               </span>
-            )}
+            ) : (
+              <span style={{ fontSize: 9, fontWeight: 800, padding: '2px 6px', borderRadius: 999, background: '#dcfce7', color: '#166534', border: '1px solid #16a34a' }}>
+                VALID
+              </span>
+            ))}
           </div>
         </div>
         <div style={{ fontSize: 10, color: '#64748b' }}>
@@ -530,7 +543,7 @@ export default function PanDataPage() {
             </div>
           );
         })()}
-        {hasDim ? (
+        {!isSupervisor && (hasDim ? (
           <div style={{ fontSize: 11, fontWeight: 600, color: '#0f172a', marginTop: 2 }}>
             Target: {pan.PanWidthM}×{pan.PanHeightM}m
             {isPatthy && (pan.VerticalLines != null || pan.HorizontalLines != null) && (
@@ -544,7 +557,7 @@ export default function PanDataPage() {
           </div>
         ) : (
           <div style={{ fontSize: 10, color: '#94a3b8' }}>Target not set</div>
-        )}
+        ))}
         {hasEntry && (
           <div style={{ marginTop: 4, paddingTop: 4, borderTop: '1px solid #e2e8f0', fontSize: 10, color: '#334155' }}>
             <div style={{ fontWeight: 600 }}>
@@ -553,9 +566,9 @@ export default function PanDataPage() {
                 <span style={{ marginLeft: 4, color: '#0284c7', fontWeight: 700 }}>· Photo</span>
               )}
             </div>
-            {isAlert && (
-              <div style={{ color: '#92400e', fontWeight: 700, marginTop: 2 }}>
-                Alert: {pan.LatestInvalidFields || pan.LatestValidationStatus}
+            {showValidationColors && isAlert && (
+              <div style={{ color: '#b91c1c', fontWeight: 700, marginTop: 2 }}>
+                Not Valid: {pan.LatestInvalidFields || pan.LatestValidationStatus}
               </div>
             )}
           </div>
@@ -786,17 +799,19 @@ export default function PanDataPage() {
         title={`${selectedPan?.PanName || ''} (${selectedPan?.PanNumber || ''})`}
       >
         <div className="space-y-4">
-          {/* Manager Target Summary */}
-          <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 13 }}>
-            <strong>Manager Target:</strong>{' '}
-            Width: <strong>{selectedPan?.PanWidthM ?? '—'} m</strong> · Height: <strong>{selectedPan?.PanHeightM ?? '—'} m</strong>
-            {!isTheppamPan && (
-              <>
-                {' · '}Vertical Lines: <strong>{selectedPan?.VerticalLines ?? '—'}</strong> · Horizontal Lines: <strong>{selectedPan?.HorizontalLines ?? '—'}</strong>
-              </>
-            )}
-            {' · '}Water Level Target: <strong>{selectedPan?.WaterLevelMinCm ?? '—'} – {selectedPan?.WaterLevelMaxCm ?? '—'} cm</strong>
-          </div>
+          {/* Manager Target Summary (Hidden from Supervisors) */}
+          {!isSupervisor && (
+            <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 13 }}>
+              <strong>Manager Target:</strong>{' '}
+              Width: <strong>{selectedPan?.PanWidthM ?? '—'} m</strong> · Height: <strong>{selectedPan?.PanHeightM ?? '—'} m</strong>
+              {!isTheppamPan && (
+                <>
+                  {' · '}Vertical Lines: <strong>{selectedPan?.VerticalLines ?? '—'}</strong> · Horizontal Lines: <strong>{selectedPan?.HorizontalLines ?? '—'}</strong>
+                </>
+              )}
+              {' · '}Water Level Target: <strong>{selectedPan?.WaterLevelMinCm ?? '—'} – {selectedPan?.WaterLevelMaxCm ?? '—'} cm</strong>
+            </div>
+          )}
 
           {/* GPS Location Registration Card */}
           <div style={{ padding: 12, borderRadius: 8, background: '#f0f9ff', border: '1px solid #bae6fd', fontSize: 13 }}>
@@ -1074,7 +1089,10 @@ export default function PanDataPage() {
                     {panRecords.map((rec) => {
                       const recAlert = rec.ValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(rec.ValidationStatus);
                       return (
-                        <tr key={rec.PanEntryId}>
+                        <tr
+                          key={rec.PanEntryId}
+                          style={showValidationColors ? { background: recAlert ? '#fef2f2' : '#f0fdf4' } : undefined}
+                        >
                           <td>{String(rec.EntryDate).slice(0, 10)}</td>
                           <td>{rec.PanWidthM ?? '-'} × {rec.PanHeightM ?? '-'}</td>
                           {!isTheppamPan && <td>{rec.CompletedVerticalLines ?? '-'} / {rec.CompletedHorizontalLines ?? '-'}</td>}
@@ -1108,17 +1126,21 @@ export default function PanDataPage() {
                             )}
                           </td>
                           <td>
-                            {recAlert ? (
+                            {!showValidationColors ? (
+                              <span style={{ fontSize: 11, color: '#64748b' }}>Submitted</span>
+                            ) : recAlert ? (
                               <>
-                                <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b' }}>
-                                  ALERT
+                                <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, background: '#fee2e2', color: '#991b1b', border: '1px solid #dc2626' }}>
+                                  NOT VALID
                                 </span>
                                 {rec.InvalidFields && (
-                                  <div style={{ fontSize: 10, color: '#92400e', marginTop: 3 }}>{rec.InvalidFields}</div>
+                                  <div style={{ fontSize: 10, color: '#b91c1c', fontWeight: 600, marginTop: 3 }}>{rec.InvalidFields}</div>
                                 )}
                               </>
                             ) : (
-                              <span style={{ fontSize: 11, color: '#64748b' }}>Submitted</span>
+                              <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: 999, fontSize: 11, fontWeight: 700, background: '#dcfce7', color: '#166534', border: '1px solid #16a34a' }}>
+                                VALID
+                              </span>
                             )}
                           </td>
                         </tr>
