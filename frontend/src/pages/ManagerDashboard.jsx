@@ -47,7 +47,14 @@ export default function ManagerDashboard() {
       />
 
       <div className="kpi-grid">
-        <KpiCard label="Assigned Saltpans" value={k.AssignedSaltpans} icon={Factory} variant="navy" onClick={() => navigate('/pan-data')} />
+        <KpiCard
+          label="Assigned Plots & Pans"
+          value={`${k.AssignedPlotsCount ?? 0} Plots · ${k.AssignedSaltpans ?? 0} Pans`}
+          meta="Assigned by MD — open Daily Pan Reports"
+          icon={MapPin}
+          variant="navy"
+          onClick={() => navigate('/pan-data')}
+        />
         <KpiCard label="Daily Pan Reports (Today)" value={k.TodayPanReports ?? 0} meta={`Pending Review: ${k.PendingPanReviews ?? 0}`} icon={MapPin} variant="teal" onClick={() => navigate('/pan-data')} />
         <KpiCard label="Pending Verification" value={k.PendingVerifications} icon={CheckSquare} variant={k.PendingVerifications > 0 ? 'warning' : 'teal'} onClick={() => navigate('/approvals')} />
         <KpiCard label="Approved Reports" value={k.ApprovedReports} icon={CheckCircle2} variant="teal" onClick={() => navigate('/approvals')} />
@@ -60,6 +67,36 @@ export default function ManagerDashboard() {
         <KpiCard label="Brine Monitoring" value={k.BrineReadingsToday ?? 0} meta={`Avg Density: ${formatNumber(k.AvgBrineDensityBe, 2)} °Bé`} icon={Gauge} variant="navy" onClick={() => navigate('/density')} />
         <KpiCard label="Gypsum" value={`${formatNumber(k.MonthlyGypsumMT, 2)} MT`} meta={`Today: ${formatNumber(k.TodayGypsumMT, 2)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
         <KpiCard label="Open Breakdowns" value={k.OpenBreakdowns} icon={Wrench} variant={k.OpenBreakdowns > 0 ? 'danger' : 'teal'} onClick={() => navigate('/machinery')} />
+      </div>
+
+      <div className="card mb-4" style={{ cursor: 'pointer' }} onClick={() => navigate('/pan-data')}>
+        <div className="card-header">
+          <span className="card-title"><MapPin size={15} /> MD Assigned Plots &amp; Pans</span>
+          <button type="button" className="btn btn-outline btn-sm" onClick={(e) => { e.stopPropagation(); navigate('/pan-data'); }}>
+            Open Pan Data <ArrowRight size={12} />
+          </button>
+        </div>
+        <DataTable
+          keyField="PlotId"
+          rows={data.assignedPlots || []}
+          emptyMessage="No plots assigned yet by MD in User Management."
+          columns={[
+            { key: 'LocationCode', label: 'Area' },
+            { key: 'PlotName', label: 'Assigned Plot' },
+            { key: 'PatthyCount', label: 'Patthy', align: 'center', render: (r) => r.PatthyCount ?? 0 },
+            { key: 'TheppamCount', label: 'Theppam', align: 'center', render: (r) => r.TheppamCount ?? 0 },
+            {
+              key: 'Pans',
+              label: 'Assigned Pans',
+              render: (r) => {
+                const pans = r.Pans || [];
+                if (!pans.length) return '-';
+                const preview = pans.slice(0, 6).map((p) => p.PanNumber).join(', ');
+                return pans.length > 6 ? `${preview} (+${pans.length - 6} more)` : preview;
+              },
+            },
+          ]}
+        />
       </div>
 
       <div className="card mb-4">

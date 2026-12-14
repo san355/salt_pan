@@ -13,8 +13,8 @@ const {
 
 router.use(authenticate);
 
-router.get('/assignment-options', requireRoles('MANAGER', 'MD'), userController.listSupervisorPanAssignments);
-router.put('/:id/pan-assignments', requireRoles('MANAGER'), validate(panAssignmentsSchema), userController.updateSupervisorPanAssignments);
+router.get('/assignment-options', requireRoles('MANAGER', 'PA', 'MD'), userController.listSupervisorPanAssignments);
+router.put('/:id/pan-assignments', requireRoles('MANAGER', 'PA'), validate(panAssignmentsSchema), userController.updateSupervisorPanAssignments);
 router.get('/', requireRoles('MD'), userController.listUsers);
 router.post('/', requireRoles('MD'), validate(createUserSchema), userController.createUser);
 router.put('/:id', requireRoles('MD'), validate(updateUserSchema), userController.updateUser);

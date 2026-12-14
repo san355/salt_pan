@@ -409,9 +409,65 @@ async function upsertProductionTarget(req, res, next) {
   }
 }
 
+async function getGypsumSummaryReport(req, res, next) {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const scope = getSaltpanScopeFilter(req.user, 'ISNULL(SaltpanId, 0)');
+    const isSup = req.user.role === 'SUPERVISOR';
+    const scopeCond = isSup ? `(SaltpanId IS NULL OR ${scope.clause})` : '1=1';
+
+    const aggRes = await executeQuery(
+      `SELECT
+         ISNULL(SUM(CASE WHEN EntryDate = @Today THEN CollectedQuantityMT ELSE 0 END), 0) AS DailyMT,
+         ISNULL(SUM(CASE WHEN EntryDate BETWEEN DATEADD(DAY, -6, @Today) AND @Today THEN CollectedQuantityMT ELSE 0 END), 0) AS WeeklyMT,
+         ISNULL(SUM(CASE WHEN YEAR(EntryDate) = YEAR(@Today) AND MONTH(EntryDate) = MONTH(@Today) THEN CollectedQuantityMT ELSE 0 END), 0) AS MonthlyMT,
+         ISNULL(SUM(CASE WHEN YEAR(EntryDate) = YEAR(@Today) THEN CollectedQuantityMT ELSE 0 END), 0) AS YearlyMT
+       FROM dbo.GypsumEntries
+       WHERE Status <> 'REJECTED' AND ${scopeCond}`,
+      [{ name: 'Today', type: sql.Date, value: today }]
+    );
+
+    const panCond = isSup ? scope.clause : '1=1';
+    const panRes = await executeQuery(
+      `SELECT ISNULL(g.SaltpanId, 0) AS SaltpanId,
+              ISNULL(s.Location, ISNULL(g.CollectionArea, 'Common Area')) AS Location,
+              ISNULL(s.PanNumber, 'COMMON') AS PanNumber,
+              ISNULL(s.PanName, ISNULL(g.CollectionArea, 'Common Collection Yard')) AS PanName,
+              ISNULL(SUM(CASE WHEN g.EntryDate = @Today THEN g.CollectedQuantityMT ELSE 0 END), 0) AS DailyMT,
+              ISNULL(SUM(CASE WHEN g.EntryDate BETWEEN DATEADD(DAY, -6, @Today) AND @Today THEN g.CollectedQuantityMT ELSE 0 END), 0) AS WeeklyMT,
+              ISNULL(SUM(CASE WHEN YEAR(g.EntryDate) = YEAR(@Today) AND MONTH(g.EntryDate) = MONTH(@Today) THEN g.CollectedQuantityMT ELSE 0 END), 0) AS MonthlyMT,
+              ISNULL(SUM(CASE WHEN YEAR(g.EntryDate) = YEAR(@Today) THEN g.CollectedQuantityMT ELSE 0 END), 0) AS YearlyMT
+       FROM dbo.GypsumEntries g
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = g.SaltpanId
+       WHERE g.Status <> 'REJECTED' AND (${isSup ? `(g.SaltpanId IS NULL OR ${scope.clause.replace(/SaltpanId/g, 'g.SaltpanId')})` : panCond})
+       GROUP BY ISNULL(g.SaltpanId, 0), ISNULL(s.Location, ISNULL(g.CollectionArea, 'Common Area')), ISNULL(s.PanNumber, 'COMMON'), ISNULL(s.PanName, ISNULL(g.CollectionArea, 'Common Collection Yard'))
+       HAVING SUM(CASE WHEN YEAR(g.EntryDate) = YEAR(@Today) THEN g.CollectedQuantityMT ELSE 0 END) > 0
+       ORDER BY YearlyMT DESC, Location, PanNumber`,
+      [{ name: 'Today', type: sql.Date, value: today }]
+    );
+
+    const sRow = aggRes.recordset[0] || { DailyMT: 0, WeeklyMT: 0, MonthlyMT: 0, YearlyMT: 0 };
+    res.json({
+      success: true,
+      data: {
+        gypsumSummary: {
+          dailyMT: Number(sRow.DailyMT || 0),
+          weeklyMT: Number(sRow.WeeklyMT || 0),
+          monthlyMT: Number(sRow.MonthlyMT || 0),
+          yearlyMT: Number(sRow.YearlyMT || 0),
+        },
+        panGypsumReport: panRes.recordset,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listGypsumEntries,
   createGypsumEntry,
+  getGypsumSummaryReport,
   listSaltProduction,
   createSaltProduction,
   listProductionTargets,

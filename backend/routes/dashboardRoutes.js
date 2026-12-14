@@ -7,7 +7,7 @@ const ctrl = require('../controllers/dashboardController');
 router.use(authenticate);
 
 router.get('/supervisor', requireRoles('SUPERVISOR'), ctrl.getSupervisorDashboard);
-router.get('/manager', requireRoles('MANAGER'), ctrl.getManagerDashboard);
+router.get('/manager', requireRoles('MANAGER', 'PA'), ctrl.getManagerDashboard);
 router.get('/md', requireRoles('MD'), ctrl.getMdDashboard);
 router.post('/md/config', requireRoles('MD'), ctrl.updateMdCostConfig);
 router.post('/md/add-area', requireRoles('MD'), ctrl.addMdArea);

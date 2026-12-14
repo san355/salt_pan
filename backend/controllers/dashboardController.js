@@ -99,13 +99,35 @@ async function getSupervisorDashboard(req, res, next) {
 async function getManagerDashboard(req, res, next) {
   try {
     const { today, startDate, endDate } = getDateWindow(req.query);
-    const scope = getSaltpanScopeFilter(req.user, 'SaltpanId');
-    const panFilter = scope.clause;
+    const assignedIds = (req.user.assignedSaltpanIds || []).map(Number).filter(Boolean);
+    const hasAssigned = assignedIds.length > 0;
+    const panFilter = hasAssigned ? `SaltpanId IN (${assignedIds.join(',')})` : '1=1';
+
+    const assignedPlotsRes = await executeQuery(
+      `SELECT DISTINCT lp.PlotId, lp.LocationCode, lp.LocationName, lp.PlotName, lp.PatthyCount, lp.TheppamCount, lp.SaltpanId
+       FROM dbo.UserSaltpanAssignments usa
+       INNER JOIN dbo.LocationPlots lp ON lp.SaltpanId = usa.SaltpanId AND lp.IsActive = 1
+       WHERE usa.UserId = @UserId AND usa.IsActive = 1
+       ORDER BY lp.LocationCode, lp.PlotName`,
+      [{ name: 'UserId', type: sql.Int, value: req.user.userId }]
+    );
+    const assignedPlots = assignedPlotsRes.recordset || [];
+    const plotIds = assignedPlots.map((p) => p.PlotId).filter(Boolean);
+    const assignedPansRes = plotIds.length > 0
+      ? await executeQuery(
+        `SELECT SaltpanId, PanNumber, PanName, Location, PanCategory, PlotId, Status
+         FROM dbo.Saltpans
+         WHERE IsActive = 1 AND PlotId IN (${plotIds.join(',')}) AND PanCategory IN ('PATTHY', 'THEPPAM')
+         ORDER BY Location, PlotId, PanCategory, PanNumber`
+      )
+      : { recordset: [] };
+    const assignedPans = assignedPansRes.recordset || [];
 
     const kpiRes = await executeQuery(
       `SELECT
-        (SELECT COUNT(*) FROM dbo.Saltpans WHERE IsActive = 1 AND ${panFilter}) AS AssignedSaltpans,
-        (SELECT COUNT(*) FROM dbo.Approvals WHERE CurrentStatus IN ('SUBMITTED','UNDER_REVIEW','CORRECTION_REQUESTED')) AS PendingVerifications,
+        ${assignedPans.length} AS AssignedSaltpans,
+        ${assignedPlots.length} AS AssignedPlotsCount,
+        (SELECT COUNT(*) FROM dbo.Approvals WHERE CurrentStatus IN ('SUBMITTED','UNDER_REVIEW','CORRECTION_REQUESTED') AND (${hasAssigned ? `SaltpanId IS NULL OR ${panFilter}` : '1=1'})) AS PendingVerifications,
         (SELECT COUNT(*) FROM dbo.DailyEntries WHERE Status = 'APPROVED' AND EntryDate BETWEEN @StartDate AND @EndDate AND ${panFilter}) AS ApprovedReports,
         (SELECT COUNT(*) FROM dbo.DailyEntries WHERE Status = 'REJECTED' AND EntryDate BETWEEN @StartDate AND @EndDate AND ${panFilter}) AS RejectedReports,
         (SELECT ISNULL(SUM(ProductionQuantityMT), 0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status <> 'REJECTED' AND ${panFilter}) AS TodaySaltMT,
@@ -114,12 +136,12 @@ async function getManagerDashboard(req, res, next) {
         (SELECT ISNULL(SUM(CollectedQuantityMT), 0) FROM dbo.GypsumEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED' AND ${panFilter}) AS MonthlyGypsumMT,
         (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND ${panFilter}) AS WorkersPresentToday,
         (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus = 'ABSENT' AND ${panFilter}) AS WorkersAbsentToday,
-        (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE EntryDate = @Today AND IsDraft = 0) AS TodayPanReports,
-        (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE IsDraft = 0 AND ApprovalStatus IN ('SUBMITTED','PENDING','PENDING MANAGER REVIEW')) AS PendingPanReviews,
-        (SELECT ISNULL(SUM(IntakeKL), 0) FROM dbo.DailyWaterEntries WHERE EntryDate = @Today AND Status <> 'REJECTED') AS TodayWaterSuppliedKL,
-        (SELECT ISNULL(SUM(IntakeKL), 0) FROM dbo.DailyWaterEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED') AS MonthlyWaterSuppliedKL,
-        (SELECT COUNT(*) FROM dbo.PanReadings WHERE ReadingDate = @Today AND Status <> 'REJECTED') AS BrineReadingsToday,
-        (SELECT ISNULL(CAST(AVG(DensityBe) AS DECIMAL(6, 2)), 0) FROM dbo.PanReadings WHERE ReadingDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED') AS AvgBrineDensityBe,
+        (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE EntryDate = @Today AND IsDraft = 0 AND ${panFilter}) AS TodayPanReports,
+        (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE IsDraft = 0 AND ApprovalStatus IN ('SUBMITTED','PENDING','PENDING MANAGER REVIEW') AND ${panFilter}) AS PendingPanReviews,
+        (SELECT ISNULL(SUM(IntakeKL), 0) FROM dbo.DailyWaterEntries WHERE EntryDate = @Today AND Status <> 'REJECTED' AND (${hasAssigned ? `SaltpanId IS NULL OR ${panFilter}` : '1=1'})) AS TodayWaterSuppliedKL,
+        (SELECT ISNULL(SUM(IntakeKL), 0) FROM dbo.DailyWaterEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED' AND (${hasAssigned ? `SaltpanId IS NULL OR ${panFilter}` : '1=1'})) AS MonthlyWaterSuppliedKL,
+        (SELECT COUNT(*) FROM dbo.PanReadings WHERE ReadingDate = @Today AND Status <> 'REJECTED' AND ${panFilter}) AS BrineReadingsToday,
+        (SELECT ISNULL(CAST(AVG(DensityBe) AS DECIMAL(6, 2)), 0) FROM dbo.PanReadings WHERE ReadingDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED' AND ${panFilter}) AS AvgBrineDensityBe,
         (SELECT COUNT(*) FROM dbo.BreakdownRecords WHERE Status <> 'RESOLVED') AS OpenBreakdowns`,
       [
         { name: 'Today', type: sql.Date, value: today },
@@ -192,6 +214,11 @@ async function getManagerDashboard(req, res, next) {
           TargetAchievementPct: calculateTargetAchievement(monthlySaltMT, monthlyTargetMT),
         },
         pendingQueue: pendingQueue.recordset,
+        assignedPlots: assignedPlots.map((pl) => ({
+          ...pl,
+          Pans: assignedPans.filter((p) => p.PlotId === pl.PlotId),
+        })),
+        assignedPans,
         recentWaterEntries: recentWaterRes.recordset,
         recentBrineReadings: recentBrineRes.recordset,
         recentGypsumEntries: recentGypsumRes.recordset,

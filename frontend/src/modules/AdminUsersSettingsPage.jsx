@@ -6,13 +6,12 @@ import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
-import { formatPanLabel } from '../utils/panDisplay';
 
 export default function AdminUsersSettingsPage() {
   const { toast } = useToast();
   const [tab, setTab] = useState('users');
   const [users, setUsers] = useState([]);
-  const [saltpans, setSaltpans] = useState([]);
+  const [panDataPlots, setPanDataPlots] = useState([]);
   const [settings, setSettings] = useState([]);
   const [loading, setLoading] = useState(true);
 
@@ -35,11 +34,11 @@ export default function AdminUsersSettingsPage() {
     try {
       const [uRes, pRes, sRes] = await Promise.all([
         axiosClient.get('/users?limit=100'),
-        axiosClient.get('/saltpans?limit=100'),
+        axiosClient.get('/location-plots/pan-data'),
         axiosClient.get('/settings'),
       ]);
       setUsers(uRes.data.data || []);
-      setSaltpans(pRes.data.data || []);
+      setPanDataPlots((pRes.data.data || []).filter((pl) => pl.SaltpanId));
       setSettings(sRes.data.data || []);
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -58,16 +57,37 @@ export default function AdminUsersSettingsPage() {
 
   const openEditUser = (u) => {
     setEditingUser(u);
+    const validPlotPanIds = new Set(panDataPlots.map((pl) => pl.SaltpanId));
     setUForm({
       username: u.Username,
       fullName: u.FullName,
       password: '',
       roleName: u.RoleName,
       isActive: Boolean(u.IsActive),
-      assignedSaltpanIds: (u.assignedSaltpans || []).map((p) => p.SaltpanId),
+      assignedSaltpanIds: (u.assignedSaltpans || [])
+        .map((p) => p.SaltpanId)
+        .filter((id) => validPlotPanIds.has(id)),
     });
     setUserModal(true);
   };
+
+  const toggleAreaSelection = (areaPlots) => {
+    const ids = areaPlots.map((pl) => pl.SaltpanId).filter(Boolean);
+    const allSelected = ids.length > 0 && ids.every((id) => uForm.assignedSaltpanIds.includes(id));
+    setUForm((f) => ({
+      ...f,
+      assignedSaltpanIds: allSelected
+        ? f.assignedSaltpanIds.filter((id) => !ids.includes(id))
+        : [...new Set([...f.assignedSaltpanIds, ...ids])],
+    }));
+  };
+
+  const plotsByArea = panDataPlots.reduce((acc, pl) => {
+    const area = pl.LocationCode || 'Other';
+    if (!acc[area]) acc[area] = [];
+    acc[area].push(pl);
+    return acc;
+  }, {});
 
   const togglePanSelection = (panId) => {
     setUForm((f) => ({
@@ -155,7 +175,17 @@ export default function AdminUsersSettingsPage() {
               { key: 'Username', label: 'Username' },
               { key: 'FullName', label: 'Full Name' },
               { key: 'RoleName', label: 'Role', render: (r) => <StatusBadge status={r.RoleName} /> },
-              { key: 'assignedSaltpans', label: 'Assigned Saltpans', render: (r) => r.assignedSaltpans?.map((p) => p.PanNumber).join(', ') || 'All / None' },
+              {
+                key: 'assignedSaltpans',
+                label: 'Assigned Plots (Pan Data)',
+                render: (r) => {
+                  const list = r.assignedSaltpans || [];
+                  if (!list.length) return r.RoleName === 'MD' ? 'All Areas (MD)' : 'Not Assigned';
+                  return list
+                    .map((p) => (p.LocationCode && p.PlotName ? `${p.LocationCode} — ${p.PlotName}` : (p.PanName || p.PanNumber)))
+                    .join(', ');
+                },
+              },
               { key: 'IsActive', label: 'Status', render: (r) => <StatusBadge status={r.IsActive ? 'ACTIVE' : 'INACTIVE'} /> },
               {
                 key: 'actions',
@@ -229,14 +259,37 @@ export default function AdminUsersSettingsPage() {
               </div>
             )}
             <div className="form-group full">
-              <label className="form-label">Assigned Saltpans</label>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: 8, maxHeight: 160, overflowY: 'auto', padding: 10, border: '1px solid var(--color-border)', borderRadius: 6 }}>
-                {saltpans.map((p) => (
-                  <label key={p.SaltpanId} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
-                    <input type="checkbox" checked={uForm.assignedSaltpanIds.includes(p.SaltpanId)} onChange={() => togglePanSelection(p.SaltpanId)} />
-                    <span>{formatPanLabel(p)}</span>
-                  </label>
-                ))}
+              <label className="form-label">Assign Plots &amp; Pans (from Pan Data Module)</label>
+              <div style={{ maxHeight: 240, overflowY: 'auto', padding: 10, border: '1px solid var(--color-border)', borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {Object.keys(plotsByArea).length === 0 ? (
+                  <div className="text-muted" style={{ fontSize: 12 }}>No Pan Data plots available. Add Areas &amp; Plots in Daily Pan Reports first.</div>
+                ) : Object.entries(plotsByArea).map(([areaName, areaPlots]) => {
+                  const allAreaSelected = areaPlots.every((pl) => uForm.assignedSaltpanIds.includes(pl.SaltpanId));
+                  return (
+                    <div key={areaName} style={{ borderBottom: '1px solid var(--color-border)', paddingBottom: 8 }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, marginBottom: 6, color: 'var(--color-text)' }}>
+                        <input
+                          type="checkbox"
+                          checked={allAreaSelected}
+                          onChange={() => toggleAreaSelection(areaPlots)}
+                        />
+                        <span>Area: {areaName} ({areaPlots.length} Plots)</span>
+                      </label>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 6, paddingLeft: 18 }}>
+                        {areaPlots.map((pl) => (
+                          <label key={pl.PlotId} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                            <input
+                              type="checkbox"
+                              checked={uForm.assignedSaltpanIds.includes(pl.SaltpanId)}
+                              onChange={() => togglePanSelection(pl.SaltpanId)}
+                            />
+                            <span>{pl.PlotName} (P:{pl.PatthyCount ?? 0} / T:{pl.TheppamCount ?? 0})</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>

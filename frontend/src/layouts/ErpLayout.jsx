@@ -23,7 +23,7 @@ const NAV_GROUPS = [
       { to: '/reports',       label: 'Reports',             icon: FileBarChart,    roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/plot-entries',  label: 'Alerts & Reminder',   icon: Bell,            roles: ['SUPERVISOR','MANAGER','MD','PA'] },
       { to: '/pan-data',      label: 'Daily Pan Reports',   icon: MapPin,          roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/user-pan-assignments', label: 'Pan Assignments', icon: Users, roles: ['MANAGER','MD'] },
+      { to: '/user-pan-assignments', label: 'Pan Assignments', icon: Users, roles: ['MANAGER','PA','MD'] },
       { to: '/exceptions', label: 'Operational Exceptions', icon: Activity, roles: ['MANAGER','MD','PA'] },
       { to: '/users',         label: 'User Management',     icon: Users,           roles: ['MD'] },
     ],

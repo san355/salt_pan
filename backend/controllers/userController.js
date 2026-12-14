@@ -3,6 +3,7 @@ const { executeQuery, withTransaction, sql } = require('../config/db');
 const ApiError = require('../utils/apiError');
 const { logAudit } = require('../utils/auditLogger');
 const { parsePagination, paginatedResponse } = require('../utils/queryPagination');
+const authenticate = require('../middleware/auth');
 
 async function listUsers(req, res, next) {
   try {
@@ -51,15 +52,26 @@ async function listUsers(req, res, next) {
     let assignMap = {};
     if (userIds.length > 0) {
       const assignRes = await executeQuery(
-        `SELECT usa.UserId, s.SaltpanId, s.PanNumber, s.PanName
+        `SELECT usa.UserId, s.SaltpanId, s.PanNumber, s.PanName,
+                lp.PlotId, lp.LocationCode, lp.PlotName, lp.PatthyCount, lp.TheppamCount
          FROM dbo.UserSaltpanAssignments usa
          INNER JOIN dbo.Saltpans s ON s.SaltpanId = usa.SaltpanId
+         LEFT JOIN dbo.LocationPlots lp ON lp.SaltpanId = s.SaltpanId
          WHERE usa.IsActive = 1 AND usa.UserId IN (${userIds.join(',')})
-         ORDER BY s.PanNumber`
+         ORDER BY lp.LocationCode, lp.PlotOrder, s.PanNumber`
       );
       for (const row of assignRes.recordset) {
         if (!assignMap[row.UserId]) assignMap[row.UserId] = [];
-        assignMap[row.UserId].push({ SaltpanId: row.SaltpanId, PanNumber: row.PanNumber, PanName: row.PanName });
+        assignMap[row.UserId].push({
+          SaltpanId: row.SaltpanId,
+          PanNumber: row.PanNumber,
+          PanName: row.PanName,
+          PlotId: row.PlotId,
+          LocationCode: row.LocationCode,
+          PlotName: row.PlotName,
+          PatthyCount: row.PatthyCount,
+          TheppamCount: row.TheppamCount,
+        });
       }
     }
 
@@ -201,6 +213,7 @@ async function updateUser(req, res, next) {
       });
     });
 
+    authenticate.invalidateAuthCache(targetUserId);
     res.json({ success: true, message: 'User updated successfully' });
   } catch (err) {
     next(err);
@@ -262,8 +275,8 @@ async function updateSupervisorPanAssignments(req, res, next) {
         `);
       const target = userRes.recordset[0];
       if (!target) throw new ApiError(404, 'User not found');
-      if (target.RoleName !== 'SUPERVISOR') {
-        throw new ApiError(400, 'Pan assignments can only be changed for Supervisor accounts');
+      if (!['SUPERVISOR', 'MANAGER', 'PA'].includes(target.RoleName)) {
+        throw new ApiError(400, 'Pan assignments can only be changed for Supervisor, Manager, or PA accounts');
       }
 
       const currentRes = await new s.Request(tx)
@@ -316,6 +329,7 @@ async function updateSupervisorPanAssignments(req, res, next) {
       });
     });
 
+    authenticate.invalidateAuthCache(targetUserId);
     res.json({ success: true, message: 'Supervisor pan assignments updated' });
   } catch (err) {
     next(err);

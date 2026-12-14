@@ -6,6 +6,6 @@ import MdDashboard from './MdDashboard';
 export default function DashboardPage() {
   const { user } = useAuth();
   if (user?.role === 'MD') return <MdDashboard />;
-  if (user?.role === 'MANAGER') return <ManagerDashboard />;
+  if (user?.role === 'MANAGER' || user?.role === 'PA') return <ManagerDashboard />;
   return <SupervisorDashboard />;
 }

@@ -9,6 +9,7 @@ const { gypsumEntrySchema, saltProductionSchema, productionTargetSchema } = requ
 router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'));
 
 router.get('/gypsum-entries', ctrl.listGypsumEntries);
+router.get('/gypsum-summary', ctrl.getGypsumSummaryReport);
 router.post('/gypsum-entries', requireRoles('SUPERVISOR'), validate(gypsumEntrySchema), ctrl.createGypsumEntry);
 
 router.get('/salt-production', ctrl.listSaltProduction);

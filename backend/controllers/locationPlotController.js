@@ -615,8 +615,10 @@ async function listPanData(req, res, next) {
     let supFilter = '';
     if (req.user?.role === 'SUPERVISOR') {
       supFilter = assignedIds.length > 0
-        ? `AND (lp.SaltpanId IN (${assignedIds.join(',')}) OR lp.LocationCode IN (SELECT DISTINCT Location FROM dbo.Saltpans WHERE SaltpanId IN (${assignedIds.join(',')})))`
+        ? `AND (lp.SaltpanId IN (${assignedIds.join(',')}) OR lp.PlotId IN (SELECT DISTINCT PlotId FROM dbo.Saltpans WHERE SaltpanId IN (${assignedIds.join(',')}) AND PlotId IS NOT NULL))`
         : 'AND 1 = 0';
+    } else if ((req.user?.role === 'MANAGER' || req.user?.role === 'PA') && assignedIds.length > 0) {
+      supFilter = `AND (lp.SaltpanId IN (${assignedIds.join(',')}) OR lp.PlotId IN (SELECT DISTINCT PlotId FROM dbo.Saltpans WHERE SaltpanId IN (${assignedIds.join(',')}) AND PlotId IS NOT NULL))`;
     }
 
     const r = await executeQuery(

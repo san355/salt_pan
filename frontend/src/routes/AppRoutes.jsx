@@ -84,7 +84,7 @@ export default function AppRoutes() {
         <Route path="plot-entries" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><PlotWiseEntriesPage /></ProtectedRoute>} />
         <Route path="all-pans" element={<ProtectedRoute roles={['PA', 'ADMIN']}><AllPansPage /></ProtectedRoute>} />
         <Route path="pan-data" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><PanDataPage /></ProtectedRoute>} />
-        <Route path="user-pan-assignments" element={<ProtectedRoute roles={['MANAGER', 'MD']}><UserPanAssignmentsPage /></ProtectedRoute>} />
+        <Route path="user-pan-assignments" element={<ProtectedRoute roles={['MANAGER', 'PA', 'MD']}><UserPanAssignmentsPage /></ProtectedRoute>} />
         <Route path="exceptions" element={<ProtectedRoute roles={['MANAGER', 'MD', 'PA']}><ExceptionsPage /></ProtectedRoute>} />
         <Route path="production/targets" element={<ProtectedRoute roles={['MANAGER', 'MD', 'ADMIN']}><TargetConfigurationPage /></ProtectedRoute>} />
         <Route path="production/pan-entry" element={<ProtectedRoute roles={['ADMIN']}><DailyPanEntryPage /></ProtectedRoute>} />

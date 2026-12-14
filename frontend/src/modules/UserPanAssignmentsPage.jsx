@@ -18,7 +18,7 @@ export default function UserPanAssignmentsPage() {
   const [saving, setSaving] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [selectedIds, setSelectedIds] = useState([]);
-  const canAssign = user?.role === 'MANAGER';
+  const canAssign = ['MANAGER', 'PA'].includes(user?.role);
 
   useEffect(() => { toastRef.current = toast; }, [toast]);
 

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Activity, Plus } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import PageHeader from '../components/PageHeader';
+import KpiCard from '../components/KpiCard';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
@@ -14,7 +15,12 @@ export default function GypsumPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const canWrite = user?.role === 'SUPERVISOR';
+  const [tab, setTab] = useState('entries');
   const [rows, setRows] = useState([]);
+  const [summary, setSummary] = useState({
+    gypsumSummary: { dailyMT: 0, weeklyMT: 0, monthlyMT: 0, yearlyMT: 0 },
+    panGypsumReport: [],
+  });
   const [pagination, setPagination] = useState(null);
   const [page, setPage] = useState(1);
   const [saltpans, setSaltpans] = useState([]);
@@ -46,9 +52,13 @@ export default function GypsumPage() {
   const loadRows = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await axiosClient.get(`/gypsum-entries?page=${page}&limit=15`);
+      const [res, sumRes] = await Promise.all([
+        axiosClient.get(`/gypsum-entries?page=${page}&limit=15`),
+        axiosClient.get('/gypsum-summary'),
+      ]);
       setRows(res.data.data || []);
       setPagination(res.data.pagination);
+      if (sumRes.data?.data) setSummary(sumRes.data.data);
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
@@ -93,25 +103,65 @@ export default function GypsumPage() {
         )}
       />
 
-      <div className="card">
-        <DataTable
-          keyField="GypsumEntryId"
-          loading={loading}
-          rows={rows}
-          pagination={pagination}
-          onPageChange={setPage}
-          columns={[
-            { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
-            { key: 'PanNumber', label: 'Saltpan', render: (r) => r.PanNumber ? `${r.PanNumber} (${r.PanName})` : 'Common Area' },
-            { key: 'CollectionArea', label: 'Collection Area / Crystallizer', render: (r) => r.CollectionArea || r.CrystallizerName || '-' },
-            { key: 'FormationQuantityMT', label: 'Formation (MT)', align: 'right', render: (r) => formatNumber(r.FormationQuantityMT, 3) },
-            { key: 'CollectedQuantityMT', label: 'Collected (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.CollectedQuantityMT, 3)}</strong> },
-            { key: 'QualityGrade', label: 'Grade' },
-            { key: 'RecordedByName', label: 'Recorded By' },
-            { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
-          ]}
-        />
+      <div className="mb-4">
+        <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 8, color: 'var(--color-text)' }}>
+          Total Gypsum Report (Auto-Calculated from Daily Entries)
+        </div>
+        <div className="kpi-grid">
+          <KpiCard label="Daily Gypsum (Today)" value={`${formatNumber(summary.gypsumSummary?.dailyMT, 2)} MT`} icon={Activity} variant="teal" />
+          <KpiCard label="Weekly Gypsum (7 Days)" value={`${formatNumber(summary.gypsumSummary?.weeklyMT, 2)} MT`} icon={Activity} variant="navy" />
+          <KpiCard label="Monthly Gypsum" value={`${formatNumber(summary.gypsumSummary?.monthlyMT, 2)} MT`} icon={Activity} variant="teal" />
+          <KpiCard label="Yearly Gypsum" value={`${formatNumber(summary.gypsumSummary?.yearlyMT, 2)} MT`} icon={Activity} variant="navy" />
+        </div>
       </div>
+
+      <div className="tab-bar">
+        <button type="button" className={`tab-btn ${tab === 'entries' ? 'active' : ''}`} onClick={() => setTab('entries')}>Gypsum Entries</button>
+        <button type="button" className={`tab-btn ${tab === 'report' ? 'active' : ''}`} onClick={() => setTab('report')}>Gypsum Report (D / W / M / Y)</button>
+      </div>
+
+      {tab === 'entries' ? (
+        <div className="card">
+          <DataTable
+            keyField="GypsumEntryId"
+            loading={loading}
+            rows={rows}
+            pagination={pagination}
+            onPageChange={setPage}
+            columns={[
+              { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
+              { key: 'PanNumber', label: 'Saltpan', render: (r) => r.PanNumber ? `${r.PanNumber} (${r.PanName})` : 'Common Area' },
+              { key: 'CollectionArea', label: 'Collection Area / Crystallizer', render: (r) => r.CollectionArea || r.CrystallizerName || '-' },
+              { key: 'FormationQuantityMT', label: 'Formation (MT)', align: 'right', render: (r) => formatNumber(r.FormationQuantityMT, 3) },
+              { key: 'CollectedQuantityMT', label: 'Collected (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.CollectedQuantityMT, 3)}</strong> },
+              { key: 'QualityGrade', label: 'Grade' },
+              { key: 'RecordedByName', label: 'Recorded By' },
+              { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
+            ]}
+          />
+        </div>
+      ) : (
+        <div className="card">
+          <div className="card-header">
+            <span className="card-title"><Activity size={16} /> Pan-wise Gypsum Production — Daily, Weekly, Monthly &amp; Yearly</span>
+          </div>
+          <DataTable
+            keyField="SaltpanId"
+            loading={loading}
+            rows={summary.panGypsumReport || []}
+            emptyMessage="No gypsum entries recorded yet."
+            columns={[
+              { key: 'Location', label: 'Area' },
+              { key: 'PanNumber', label: 'Pan Code' },
+              { key: 'PanName', label: 'Saltpan Name' },
+              { key: 'DailyMT', label: 'Daily (MT)', align: 'right', render: (r) => formatNumber(r.DailyMT, 2) },
+              { key: 'WeeklyMT', label: 'Weekly (MT)', align: 'right', render: (r) => formatNumber(r.WeeklyMT, 2) },
+              { key: 'MonthlyMT', label: 'Monthly (MT)', align: 'right', render: (r) => formatNumber(r.MonthlyMT, 2) },
+              { key: 'YearlyMT', label: 'Yearly (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.YearlyMT, 2)}</strong> },
+            ]}
+          />
+        </div>
+      )}
 
       {canWrite && <Modal isOpen={modalOpen} onClose={() => setModalOpen(false)} title="Record Gypsum Formation & Collection">
         <form onSubmit={handleSubmit}>

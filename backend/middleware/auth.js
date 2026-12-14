@@ -34,9 +34,18 @@ async function authenticate(req, res, next) {
 
     const userRes = await executeQuery(
       `SELECT u.UserId, u.EmployeeId, u.Username, u.Email, u.FullName, u.IsActive, u.MustChangePassword, r.RoleName,
-              (SELECT STRING_AGG(CAST(usa.SaltpanId AS NVARCHAR(20)), ',')
-               FROM dbo.UserSaltpanAssignments usa
-               WHERE usa.UserId = u.UserId AND usa.IsActive = 1) AS AssignedPanCsv
+              (SELECT STRING_AGG(CAST(x.SaltpanId AS NVARCHAR(20)), ',')
+               FROM (
+                 SELECT DISTINCT usa.SaltpanId
+                 FROM dbo.UserSaltpanAssignments usa
+                 WHERE usa.UserId = u.UserId AND usa.IsActive = 1
+                 UNION
+                 SELECT DISTINCT s2.SaltpanId
+                 FROM dbo.UserSaltpanAssignments usa
+                 INNER JOIN dbo.LocationPlots lp ON lp.SaltpanId = usa.SaltpanId AND lp.IsActive = 1
+                 INNER JOIN dbo.Saltpans s2 ON s2.PlotId = lp.PlotId AND s2.IsActive = 1
+                 WHERE usa.UserId = u.UserId AND usa.IsActive = 1
+               ) x) AS AssignedPanCsv
        FROM dbo.Users u
        INNER JOIN dbo.Roles r ON r.RoleId = u.RoleId
        WHERE u.UserId = @UserId`,
@@ -72,5 +81,10 @@ async function authenticate(req, res, next) {
     next(err);
   }
 }
+
+authenticate.invalidateAuthCache = (userId) => {
+  if (userId) authUserCache.delete(Number(userId));
+  else authUserCache.clear();
+};
 
 module.exports = authenticate;
