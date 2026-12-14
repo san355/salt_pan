@@ -1197,7 +1197,7 @@ async function getSaltPanGrid(req, res, next) {
     const statusFilter = (req.query.status || '').trim().toUpperCase() || null;
     const search = (req.query.search || '').trim() || null;
     const page = Math.max(1, parseInt(req.query.page || '1', 10));
-    const limit = Math.min(300, Math.max(12, parseInt(req.query.limit || '120', 10)));
+    const limit = Math.min(500, Math.max(12, parseInt(req.query.limit || '240', 10)));
     const offset = (page - 1) * limit;
 
     const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
@@ -1357,7 +1357,7 @@ async function getSaltPanGrid(req, res, next) {
        SELECT *
        FROM PanGridBase
        WHERE ${whereSql}
-       ORDER BY AreaId, ISNULL(PlotOrder, 9999), SectionName, PanCategory, SaltpanId
+       ORDER BY AreaId, ISNULL(PlotOrder, 9999), SectionName, CASE WHEN PanCategory = 'THEPPAM' THEN 1 WHEN PanCategory = 'PATTHY' THEN 2 ELSE 3 END, SaltpanId
        OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY`,
       filterParams
     );

@@ -472,8 +472,8 @@ export default function PanDataPage() {
     const isAlert = pan.LatestValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(pan.LatestValidationStatus);
     const wNum = Number(isSupervisor ? (pan.SupWidthM ?? 0) : (pan.SupWidthM ?? pan.PanWidthM ?? 0));
     const hNum = Number(isSupervisor ? (pan.SupHeightM ?? 0) : (pan.SupHeightM ?? pan.PanHeightM ?? 0));
-    const dynamicWidth = wNum > 0 ? Math.max(155, Math.min(340, Math.round(130 + wNum * 1.8))) : 175;
-    const dynamicHeight = hNum > 0 ? Math.max(118, Math.min(240, Math.round(95 + hNum * 1.1))) : 124;
+    const dynamicWidth = wNum > 0 ? Math.max(92, Math.min(165, Math.round(78 + wNum * 0.9))) : 102;
+    const dynamicHeight = hNum > 0 ? Math.max(54, Math.min(105, Math.round(46 + hNum * 0.45))) : 58;
 
     const tileBorder = showValidationColors && hasEntry
       ? (isAlert ? '2px solid #dc2626' : '2px solid #16a34a')
@@ -487,90 +487,63 @@ export default function PanDataPage() {
         key={pan.SaltpanId}
         type="button"
         onClick={() => openPanPopup(pan)}
+        title={`${pan.PanNumber} — ${pan.PanName}`}
         style={{
           width: dynamicWidth,
           minHeight: dynamicHeight,
           textAlign: 'left',
-          padding: '12px 14px',
-          borderRadius: 12,
+          padding: '5px 7px',
+          borderRadius: 7,
           border: tileBorder,
           background: tileBg,
-          boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
+          boxShadow: '0 1px 2px rgba(15, 23, 42, 0.05)',
           cursor: 'pointer',
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'space-between',
-          gap: 4,
+          gap: 2,
           transition: 'all 0.15s ease',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: isPatthy ? '#b45309' : '#0f766e' }}>
-            {isPatthy ? `Patthy #${idx + 1}` : `Theppam #${idx + 1}`}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: 2 }}>
+          <span style={{ fontSize: 10, fontWeight: 700, color: isPatthy ? '#b45309' : '#0f766e', whiteSpace: 'nowrap' }}>
+            {isPatthy ? `P#${idx + 1}` : `T#${idx + 1}`}
           </span>
-          <div style={{ display: 'flex', gap: 4 }}>
+          <div style={{ display: 'flex', gap: 2 }}>
             {hasEntry && (!showValidationColors ? (
-              <span style={{ fontSize: 9, fontWeight: 700, padding: '2px 6px', borderRadius: 999, background: '#e2e8f0', color: '#0f172a' }}>
-                Submitted
+              <span style={{ fontSize: 8, fontWeight: 700, padding: '1px 4px', borderRadius: 999, background: '#e2e8f0', color: '#0f172a' }}>
+                Done
               </span>
             ) : isAlert ? (
-              <span style={{ fontSize: 9, fontWeight: 800, padding: '2px 6px', borderRadius: 999, background: '#fee2e2', color: '#991b1b', border: '1px solid #dc2626' }}>
-                NOT VALID
+              <span style={{ fontSize: 8, fontWeight: 800, padding: '1px 4px', borderRadius: 999, background: '#fee2e2', color: '#991b1b', border: '1px solid #dc2626' }}>
+                X
               </span>
             ) : (
-              <span style={{ fontSize: 9, fontWeight: 800, padding: '2px 6px', borderRadius: 999, background: '#dcfce7', color: '#166534', border: '1px solid #16a34a' }}>
-                VALID
+              <span style={{ fontSize: 8, fontWeight: 800, padding: '1px 4px', borderRadius: 999, background: '#dcfce7', color: '#166534', border: '1px solid #16a34a' }}>
+                OK
               </span>
             ))}
           </div>
         </div>
-        <div style={{ fontSize: 10, color: '#64748b' }}>
-          {pan.PanNumber}
-          {pan.Latitude != null && <span style={{ marginLeft: 4, color: '#0284c7', fontWeight: 700 }}>· GPS</span>}
-        </div>
-        <div style={{ fontSize: 10, color: pan.WaterSupplyDone ? '#0369a1' : '#94a3b8', fontWeight: 600 }}>
-          {pan.WaterSupplyDone
-            ? `Water: Done (${pan.WaterSuppliedDate ? String(pan.WaterSuppliedDate).slice(0, 10) : '-'})`
-            : 'Water: Not Done'}
+        <div style={{ fontSize: 8.5, color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%' }}>
+          {pan.WaterSupplyDone ? `W:Done` : 'W:No'}{pan.Latitude != null ? ' · GPS' : ''}
         </div>
         {isPatthy && pan.ExpectedHarvestDate && (() => {
           const harvStr = String(pan.ExpectedHarvestDate).slice(0, 10);
           const todayStr = new Date().toISOString().slice(0, 10);
           const isHarvestDay = harvStr === todayStr;
-          return (
-            <div style={{ fontSize: 10, fontWeight: 700, color: isHarvestDay ? '#b45309' : '#475569' }}>
-              Harvest (15d): {harvStr} {isHarvestDay ? '· HARVEST TODAY!' : ''}
-            </div>
-          );
+          return isHarvestDay ? (
+            <div style={{ fontSize: 8, fontWeight: 700, color: '#b45309' }}>HARVEST!</div>
+          ) : null;
         })()}
-        {!isSupervisor && (hasDim ? (
-          <div style={{ fontSize: 11, fontWeight: 600, color: '#0f172a', marginTop: 2 }}>
-            Target: {pan.PanWidthM}×{pan.PanHeightM}m
-            {isPatthy && (pan.VerticalLines != null || pan.HorizontalLines != null) && (
-              <div style={{ fontSize: 10, color: '#475569', fontWeight: 500 }}>V:{pan.VerticalLines ?? '-'} · H:{pan.HorizontalLines ?? '-'}</div>
-            )}
-            {hasWaterTarget && (
-              <div style={{ fontSize: 10, color: '#0369a1', fontWeight: 500 }}>
-                WL: {pan.WaterLevelMinCm ?? '-'}–{pan.WaterLevelMaxCm ?? '-'} cm
-              </div>
-            )}
+        {!isSupervisor && hasDim && (
+          <div style={{ fontSize: 8.5, fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap' }}>
+            {pan.PanWidthM}×{pan.PanHeightM}m
           </div>
-        ) : (
-          <div style={{ fontSize: 10, color: '#94a3b8' }}>Target not set</div>
-        ))}
+        )}
         {hasEntry && (
-          <div style={{ marginTop: 4, paddingTop: 4, borderTop: '1px solid #e2e8f0', fontSize: 10, color: '#334155' }}>
-            <div style={{ fontWeight: 600 }}>
-              {pan.LatestWaterLevelCm != null ? `${pan.LatestWaterLevelCm}cm · ` : ''}{pan.LatestDensity ?? '-'}°Bé · {pan.LatestTemp ?? '-'}°C · {pan.LatestSaltMT ?? 0} MT
-              {(pan.DensityPhotoUrl || pan.TemperaturePhotoUrl) && (
-                <span style={{ marginLeft: 4, color: '#0284c7', fontWeight: 700 }}>· Photo</span>
-              )}
-            </div>
-            {showValidationColors && isAlert && (
-              <div style={{ color: '#b91c1c', fontWeight: 700, marginTop: 2 }}>
-                Not Valid: {pan.LatestInvalidFields || pan.LatestValidationStatus}
-              </div>
-            )}
+          <div style={{ fontSize: 8.5, color: '#334155', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%' }}>
+            {pan.LatestDensity ?? '-'}°Bé · {pan.LatestSaltMT ?? 0}MT
           </div>
         )}
       </button>
@@ -766,24 +739,24 @@ export default function PanDataPage() {
                 </div>
               </div>
 
-              {patthyPans.length > 0 && (
-                <div style={{ marginBottom: 16 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#b45309', marginBottom: 8 }}>
-                    PATTHY GRID ({patthyPans.length}) — Click any tile to {isSupervisor ? 'enter readings & photos' : isManager ? 'set target / view records' : 'view all records'}
+              {theppamPans.length > 0 && (
+                <div style={{ marginBottom: 10 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0f766e', marginBottom: 6 }}>
+                    1. THEPPAM GRID ({theppamPans.length})
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-                    {patthyPans.map((pan, i) => renderTile(pan, i, true))}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {theppamPans.map((pan, i) => renderTile(pan, i, false))}
                   </div>
                 </div>
               )}
 
-              {theppamPans.length > 0 && (
+              {patthyPans.length > 0 && (
                 <div>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#0f766e', marginBottom: 8 }}>
-                    THEPPAM GRID ({theppamPans.length}) — Click any tile to {isSupervisor ? 'enter readings & photos' : isManager ? 'set target / view records' : 'view all records'}
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#b45309', marginBottom: 6 }}>
+                    2. PATTHY GRID ({patthyPans.length})
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-                    {theppamPans.map((pan, i) => renderTile(pan, i, false))}
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {patthyPans.map((pan, i) => renderTile(pan, i, true))}
                   </div>
                 </div>
               )}

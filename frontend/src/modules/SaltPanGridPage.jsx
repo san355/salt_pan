@@ -31,7 +31,7 @@ export default function SaltPanGridPage() {
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [page, setPage] = useState(1);
-  const [limit, setLimit] = useState(120);
+  const [limit, setLimit] = useState(240);
 
   const [loading, setLoading] = useState(true);
   const [summary, setSummary] = useState({
@@ -47,7 +47,7 @@ export default function SaltPanGridPage() {
   });
   const [filterOptions, setFilterOptions] = useState({ areas: [], sections: [] });
   const [rows, setRows] = useState([]);
-  const [pagination, setPagination] = useState({ page: 1, limit: 120, total: 0, totalPages: 1 });
+  const [pagination, setPagination] = useState({ page: 1, limit: 240, total: 0, totalPages: 1 });
 
   // Detailed side/modal panel on clicking a pan
   const [selectedPanId, setSelectedPanId] = useState(null);
@@ -336,9 +336,9 @@ export default function SaltPanGridPage() {
               value={limit}
               onChange={(e) => { setLimit(Number(e.target.value)); setPage(1); }}
             >
-              <option value={60}>60 pans</option>
               <option value={120}>120 pans</option>
               <option value={240}>240 pans</option>
+              <option value={500}>500 pans</option>
             </select>
           </div>
         </div>
@@ -352,65 +352,65 @@ export default function SaltPanGridPage() {
           <div className="state-box">No salt pans match the selected filters.</div>
         </div>
       ) : viewMode === 'map' ? (
-        <div className="space-y-4">
-          {Object.values(groupedSections).map((group) => (
-            <div key={group.key} className="aerial-section-card">
-              <div className="aerial-section-header">
-                <div className="flex-gap">
-                  <Layers size={15} />
-                  <span>{group.areaId} — {group.sectionName}</span>
+        <div className="space-y-3">
+          {Object.values(groupedSections).map((group) => {
+            const theppamList = group.pans.filter((p) => p.PanCategory === 'THEPPAM');
+            const patthyList = group.pans.filter((p) => p.PanCategory !== 'THEPPAM');
+            const renderCell = (pan) => {
+              const st = STATUS_META[pan.GridStatus] || STATUS_META.ACTIVE;
+              return (
+                <button
+                  key={pan.SaltpanId}
+                  type="button"
+                  onClick={() => openPanDetail(pan)}
+                  className={`aerial-pan-cell ${st.className}`}
+                  title={`${pan.AreaId} · ${pan.SectionName} · ${pan.PanNumber}`}
+                >
+                  <div className="aerial-pan-top">
+                    <span className="aerial-pan-area">{pan.AreaId}</span>
+                    <span className="aerial-pan-type">
+                      {pan.PanCategory === 'THEPPAM' ? 'Thippam' : pan.PanCategory === 'PATTHY' ? 'Pathi' : pan.PanCategory}
+                    </span>
+                  </div>
+                  <div className="aerial-pan-center">
+                    <div className="aerial-pan-id">{pan.PanNumber}</div>
+                  </div>
+                  <div className="aerial-pan-bottom">
+                    <span className="aerial-status-pill" style={{ background: st.pillBg, color: st.pillColor }}>
+                      {st.label}
+                    </span>
+                  </div>
+                </button>
+              );
+            };
+            return (
+              <div key={group.key} className="aerial-section-card">
+                <div className="aerial-section-header">
+                  <div className="flex-gap">
+                    <Layers size={14} />
+                    <span>{group.areaId} — {group.sectionName}</span>
+                  </div>
+                  <span style={{ fontSize: 11.5, opacity: 0.9 }}>
+                    Theppam: {theppamList.length} · Patthy: {patthyList.length}
+                  </span>
                 </div>
-                <span style={{ fontSize: 12, opacity: 0.9 }}>
-                  {group.pans.length} pan(s) on this page
-                </span>
+
+                {theppamList.length > 0 && (
+                  <div>
+                    <div className="aerial-subband-label">1. Thippam (Theppam) — {theppamList.length}</div>
+                    <div className="aerial-pan-field">{theppamList.map(renderCell)}</div>
+                  </div>
+                )}
+
+                {patthyList.length > 0 && (
+                  <div>
+                    <div className="aerial-subband-label">2. Pathi (Patthy) — {patthyList.length}</div>
+                    <div className="aerial-pan-field">{patthyList.map(renderCell)}</div>
+                  </div>
+                )}
               </div>
-
-              <div className="aerial-pan-field">
-                {group.pans.map((pan) => {
-                  const st = STATUS_META[pan.GridStatus] || STATUS_META.ACTIVE;
-                  return (
-                    <button
-                      key={pan.SaltpanId}
-                      type="button"
-                      onClick={() => openPanDetail(pan)}
-                      className={`aerial-pan-cell ${st.className}`}
-                    >
-                      <div className="aerial-pan-top">
-                        <span className="aerial-pan-area">{pan.AreaId}</span>
-                        <span className="aerial-pan-type">
-                          {pan.PanCategory === 'THEPPAM' ? 'Thippam' : pan.PanCategory === 'PATTHY' ? 'Pathi' : pan.PanCategory}
-                        </span>
-                      </div>
-
-                      <div className="aerial-pan-center">
-                        {pan.GridStatus === 'ALERT' ? (
-                          <AlertTriangle size={18} />
-                        ) : pan.GridStatus === 'COMPLETED' ? (
-                          <CheckCircle2 size={18} />
-                        ) : (
-                          <Mountain size={18} />
-                        )}
-                        <div className="aerial-pan-id">{pan.PanNumber}</div>
-                      </div>
-
-                      <div className="aerial-pan-bottom">
-                        <span className="aerial-status-pill" style={{ background: st.pillBg, color: st.pillColor }}>
-                          {st.label}
-                        </span>
-                        {(pan.LatestDensityBe != null || pan.LatestWaterLevelCm != null) && (
-                          <span className="aerial-pan-metrics">
-                            {pan.LatestDensityBe != null ? `${pan.LatestDensityBe}°Bé` : ''}
-                            {pan.LatestDensityBe != null && pan.LatestWaterLevelCm != null ? ' · ' : ''}
-                            {pan.LatestWaterLevelCm != null ? `${pan.LatestWaterLevelCm}cm` : ''}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
         <div className="card">
