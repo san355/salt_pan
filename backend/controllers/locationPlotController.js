@@ -610,6 +610,11 @@ async function listPanData(req, res, next) {
   try {
     const includePans = req.query.includePans === '1' || req.query.includePans === 'true';
     const locationCode = (req.query.locationCode || '').trim() || null;
+    const startDate = (req.query.startDate || '').trim() || null;
+    const endDate = (req.query.endDate || '').trim() || null;
+    const isMd = req.user?.role === 'MD';
+    const saltStatusCond = isMd ? "sp.Status = 'APPROVED'" : "sp.Status <> 'REJECTED'";
+    const gypsumStatusCond = isMd ? "ge.Status = 'APPROVED'" : "ge.Status <> 'REJECTED'";
     const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
 
     let supFilter = '';
@@ -624,13 +629,41 @@ async function listPanData(req, res, next) {
     const r = await executeQuery(
       `SELECT lp.PlotId, lp.LocationCode, lp.LocationName, lp.PlotName, lp.AreaType,
               lp.PatthyCount, lp.TheppamCount, lp.TheppamGroupCode, lp.HasTheppamData,
-              lp.SaltpanId, lp.Remarks, lp.CreatedAt
+              lp.SaltpanId, lp.Remarks, lp.CreatedAt,
+              ISNULL((SELECT SUM(ISNULL(s.AreaAcres, 0))
+                      FROM dbo.Saltpans s
+                      WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)), 0) AS AreaAcres,
+              ISNULL((SELECT SUM(ISNULL(sp.ProductionQuantityMT, 0))
+                      FROM dbo.SaltProduction sp
+                      INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId
+                      WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                        AND ${saltStatusCond}
+                        AND (@StartDate IS NULL OR sp.ProductionDate >= @StartDate)
+                        AND (@EndDate IS NULL OR sp.ProductionDate <= @EndDate)), 0) AS SaltMT,
+              ISNULL((SELECT SUM(ISNULL(sp.HarvestedQuantityMT, 0))
+                      FROM dbo.SaltProduction sp
+                      INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId
+                      WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                        AND ${saltStatusCond}
+                        AND (@StartDate IS NULL OR sp.ProductionDate >= @StartDate)
+                        AND (@EndDate IS NULL OR sp.ProductionDate <= @EndDate)), 0) AS HarvestedMT,
+              ISNULL((SELECT SUM(ISNULL(ge.CollectedQuantityMT, 0))
+                      FROM dbo.GypsumEntries ge
+                      INNER JOIN dbo.Saltpans s ON s.SaltpanId = ge.SaltpanId
+                      WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                        AND ${gypsumStatusCond}
+                        AND (@StartDate IS NULL OR ge.EntryDate >= @StartDate)
+                        AND (@EndDate IS NULL OR ge.EntryDate <= @EndDate)), 0) AS GypsumMT
        FROM dbo.LocationPlots lp
        WHERE lp.IsActive = 1
          AND (@LocationCode IS NULL OR lp.LocationCode = @LocationCode)
          ${supFilter}
        ORDER BY lp.LocationCode, lp.PlotOrder, lp.PlotId`,
-      [{ name: 'LocationCode', type: sql.NVarChar(40), value: locationCode }]
+      [
+        { name: 'LocationCode', type: sql.NVarChar(40), value: locationCode },
+        { name: 'StartDate', type: sql.Date, value: startDate },
+        { name: 'EndDate', type: sql.Date, value: endDate },
+      ]
     );
 
     const plots = r.recordset;
@@ -1191,6 +1224,8 @@ async function updatePanGps(req, res, next) {
 async function getSaltPanGrid(req, res, next) {
   try {
     const entryDate = req.query.date || new Date().toISOString().slice(0, 10);
+    const startDate = (req.query.startDate || '').trim() || null;
+    const endDate = (req.query.endDate || '').trim() || null;
     const area = (req.query.area || '').trim() || null;
     const sectionId = req.query.sectionId ? parseInt(req.query.sectionId, 10) : null;
     const panCategory = (req.query.panCategory || '').trim() || null;
@@ -1199,6 +1234,10 @@ async function getSaltPanGrid(req, res, next) {
     const page = Math.max(1, parseInt(req.query.page || '1', 10));
     const limit = Math.min(500, Math.max(12, parseInt(req.query.limit || '240', 10)));
     const offset = (page - 1) * limit;
+
+    const isMd = req.user?.role === 'MD';
+    const gridSaltStatus = isMd ? "sp.Status = 'APPROVED'" : "sp.Status <> 'REJECTED'";
+    const gridGypsumStatus = isMd ? "ge.Status = 'APPROVED'" : "ge.Status <> 'REJECTED'";
 
     const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
     let roleScopeClause = '1 = 1';
@@ -1240,6 +1279,21 @@ async function getSaltPanGrid(req, res, next) {
           le.TemperatureC AS LatestTempC,
           le.HarvestedSaltMT AS LatestSaltMT,
           le.GypsumCollectedMT AS LatestGypsumMT,
+          ISNULL((SELECT SUM(ISNULL(sp.ProductionQuantityMT, 0))
+                  FROM dbo.SaltProduction sp
+                  WHERE sp.SaltpanId = s.SaltpanId AND ${gridSaltStatus}
+                    AND (@StartDate IS NULL OR sp.ProductionDate >= @StartDate)
+                    AND (@EndDate IS NULL OR sp.ProductionDate <= @EndDate)), 0) AS TotalSaltMT,
+          ISNULL((SELECT SUM(ISNULL(sp.HarvestedQuantityMT, 0))
+                  FROM dbo.SaltProduction sp
+                  WHERE sp.SaltpanId = s.SaltpanId AND ${gridSaltStatus}
+                    AND (@StartDate IS NULL OR sp.ProductionDate >= @StartDate)
+                    AND (@EndDate IS NULL OR sp.ProductionDate <= @EndDate)), 0) AS TotalHarvestedMT,
+          ISNULL((SELECT SUM(ISNULL(ge.CollectedQuantityMT, 0))
+                  FROM dbo.GypsumEntries ge
+                  WHERE ge.SaltpanId = s.SaltpanId AND ${gridGypsumStatus}
+                    AND (@StartDate IS NULL OR ge.EntryDate >= @StartDate)
+                    AND (@EndDate IS NULL OR ge.EntryDate <= @EndDate)), 0) AS TotalGypsumMT,
           le.ValidationStatus,
           le.ApprovalStatus,
           le.HarvestingStatus,
@@ -1281,7 +1335,11 @@ async function getSaltPanGrid(req, res, next) {
       )
     `;
 
-    const baseParams = [{ name: 'EntryDate', type: sql.Date, value: entryDate }];
+    const baseParams = [
+      { name: 'EntryDate', type: sql.Date, value: entryDate },
+      { name: 'StartDate', type: sql.Date, value: startDate },
+      { name: 'EndDate', type: sql.Date, value: endDate },
+    ];
 
     const [summaryRes, areasRes, sectionsRes] = await Promise.all([
       executeQuery(
@@ -1320,6 +1378,8 @@ async function getSaltPanGrid(req, res, next) {
     const filterConds = ['1 = 1'];
     const filterParams = [
       { name: 'EntryDate', type: sql.Date, value: entryDate },
+      { name: 'StartDate', type: sql.Date, value: startDate },
+      { name: 'EndDate', type: sql.Date, value: endDate },
       { name: 'Offset', type: sql.Int, value: offset },
       { name: 'Limit', type: sql.Int, value: limit },
     ];

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, ArrowRight, CheckCircle2, CheckSquare,
@@ -14,6 +14,7 @@ import { formatDate, formatDateTime, formatNumber } from '../utils/formatters';
 
 export default function ManagerDashboard() {
   const navigate = useNavigate();
+  const areaSectionRef = useRef(null);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -69,16 +70,16 @@ export default function ManagerDashboard() {
         <KpiCard label="Gypsum" value={`${formatNumber(k.MonthlyGypsumMT, 2)} MT`} meta={`Today: ${formatNumber(k.TodayGypsumMT, 2)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
       </div>
 
-      <DashboardAreaPlotSection />
+      <DashboardAreaPlotSection ref={areaSectionRef} />
 
       <div className="kpi-grid">
         <KpiCard label="Open Breakdowns" value={k.OpenBreakdowns} icon={Wrench} variant={k.OpenBreakdowns > 0 ? 'danger' : 'teal'} onClick={() => navigate('/machinery')} />
       </div>
 
-      <div className="card mb-4" style={{ cursor: 'pointer' }} onClick={() => navigate('/pan-data')}>
+      <div className="card mb-4">
         <div className="card-header">
           <span className="card-title"><MapPin size={15} /> MD Assigned Plots &amp; Pans</span>
-          <button type="button" className="btn btn-outline btn-sm" onClick={(e) => { e.stopPropagation(); navigate('/pan-data'); }}>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/pan-data')}>
             Open Pan Data <ArrowRight size={12} />
           </button>
         </div>
@@ -87,8 +88,32 @@ export default function ManagerDashboard() {
           rows={data.assignedPlots || []}
           emptyMessage="No plots assigned yet by MD in User Management."
           columns={[
-            { key: 'LocationCode', label: 'Area' },
-            { key: 'PlotName', label: 'Assigned Plot' },
+            {
+              key: 'LocationCode',
+              label: 'Area',
+              render: (r) => (
+                <button
+                  type="button"
+                  className="dash-link-btn"
+                  onClick={() => areaSectionRef.current?.openArea(r.LocationCode)}
+                >
+                  {r.LocationCode}
+                </button>
+              ),
+            },
+            {
+              key: 'PlotName',
+              label: 'Assigned Plot',
+              render: (r) => (
+                <button
+                  type="button"
+                  className="dash-link-btn"
+                  onClick={() => areaSectionRef.current?.openPlot(r.LocationCode, r.PlotName, r.PlotId)}
+                >
+                  {r.PlotName}
+                </button>
+              ),
+            },
             { key: 'PatthyCount', label: 'Patthy', align: 'center', render: (r) => r.PatthyCount ?? 0 },
             { key: 'TheppamCount', label: 'Theppam', align: 'center', render: (r) => r.TheppamCount ?? 0 },
             {

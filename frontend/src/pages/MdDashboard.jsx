@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, ArrowRight, CheckCircle2, Factory,
@@ -20,6 +20,7 @@ import { formatPanLabel } from '../utils/panDisplay';
 export default function MdDashboard() {
   const navigate = useNavigate();
   const { toast } = useToast();
+  const areaSectionRef = useRef(null);
   const [filters] = useState({
     startDate: monthStartIso(),
     endDate: todayIso(),
@@ -121,7 +122,11 @@ export default function MdDashboard() {
             <KpiCard label="Workers Present / Pending Approvals" value={`${k.WorkersPresentToday ?? 0} / ${k.PendingApprovals ?? 0}`} icon={Users} variant={(k.PendingApprovals ?? 0) > 0 ? 'warning' : 'teal'} onClick={() => navigate((k.PendingApprovals ?? 0) > 0 ? '/approvals' : '/labour')} />
           </div>
 
-          <DashboardAreaPlotSection />
+          <DashboardAreaPlotSection
+            ref={areaSectionRef}
+            startDate={filters.startDate}
+            endDate={filters.endDate}
+          />
 
           {/* ── 2. Machinery Status & Repairs Overview ── */}
           <div className="md-section-header">
@@ -258,13 +263,28 @@ export default function MdDashboard() {
           </div>
 
           <div className="grid-2 mb-4">
-            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/pan-data')}>
-              <div className="card-header"><span className="card-title">Area-wise &amp; Acre-wise Salt Production</span></div>
+            <div className="card">
+              <div className="card-header">
+                <span className="card-title">Area-wise &amp; Acre-wise Salt Production</span>
+                <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click Area for BI Chart &amp; Plots</span>
+              </div>
               <DataTable
                 rows={t.areaWiseProduction || []}
                 emptyMessage="No area production recorded."
                 columns={[
-                  { key: 'AreaLocation', label: 'Area' },
+                  {
+                    key: 'AreaLocation',
+                    label: 'Area',
+                    render: (r) => (
+                      <button
+                        type="button"
+                        className="dash-link-btn"
+                        onClick={() => areaSectionRef.current?.openArea(r.AreaLocation)}
+                      >
+                        {r.AreaLocation}
+                      </button>
+                    ),
+                  },
                   { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
                   { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 2) },
                   { key: 'ProductionPerAcre', label: 'Avg MT / Acre', align: 'right', render: (r) => formatNumber(r.ProductionPerAcre, 2) },
@@ -272,14 +292,41 @@ export default function MdDashboard() {
               />
             </div>
 
-            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/pan-data')}>
-              <div className="card-header"><span className="card-title">Section-wise (Plot-wise) Production</span></div>
+            <div className="card">
+              <div className="card-header">
+                <span className="card-title">Section-wise (Plot-wise) Production</span>
+                <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click Plot for Production Details</span>
+              </div>
               <DataTable
                 rows={t.sectionWiseProduction || []}
                 emptyMessage="No section production recorded."
                 columns={[
-                  { key: 'AreaLocation', label: 'Area' },
-                  { key: 'SectionName', label: 'Section / Plot' },
+                  {
+                    key: 'AreaLocation',
+                    label: 'Area',
+                    render: (r) => (
+                      <button
+                        type="button"
+                        className="dash-link-btn"
+                        onClick={() => areaSectionRef.current?.openArea(r.AreaLocation)}
+                      >
+                        {r.AreaLocation}
+                      </button>
+                    ),
+                  },
+                  {
+                    key: 'SectionName',
+                    label: 'Section / Plot',
+                    render: (r) => (
+                      <button
+                        type="button"
+                        className="dash-link-btn"
+                        onClick={() => areaSectionRef.current?.openPlot(r.AreaLocation, r.SectionName)}
+                      >
+                        {r.SectionName}
+                      </button>
+                    ),
+                  },
                   { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
                   { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 2) },
                 ]}

@@ -1889,3 +1889,44 @@
   line-height: 1.2;
   word-break: break-word;
 }
+
+.dash-area-tile.is-active {
+  border-color: var(--brand-navy);
+  background: rgba(15, 41, 66, 0.06);
+  box-shadow: var(--shadow-sm);
+}
+
+.bi-minmax-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-alt);
+}
+
+.bi-pill.is-min {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.bi-pill.is-max {
+  background: #f0fdfa;
+  border-color: #99f6e4;
+  color: #115e59;
+}
+
+.bi-pill.is-sel {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1e3a8a;
+}
