@@ -169,6 +169,8 @@ async function getOperationalRules(transaction = null) {
   `);
   const map = Object.fromEntries(res.recordset.map((r) => [r.SettingKey, r.SettingValue]));
   return {
+    densityMinBe: Number(map.DENSITY_MIN_BE ?? 3.0),
+    densityMaxBe: Number(map.DENSITY_MAX_BE ?? 29.0),
     reservoirDensityMin: Number(map.RESERVOIR_DENSITY_MIN_BE ?? 10.0),
     reservoirDensityMax: Number(map.RESERVOIR_DENSITY_MAX_BE ?? 16.0),
     reservoirWaterMin: Number(map.RESERVOIR_WATER_LEVEL_MIN_CM ?? 30.0),

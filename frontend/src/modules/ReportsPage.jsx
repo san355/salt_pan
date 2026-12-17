@@ -18,10 +18,12 @@ const REPORT_TYPES = [
   { id: 'machinery-maintenance', label: '7. Machinery Maintenance Report', roles: ['SUPERVISOR', 'MANAGER', 'MD'] },
   { id: 'stock', label: '8. Stock Report', roles: ['MANAGER', 'MD'] },
   { id: 'dispatch', label: '9. Dispatch Report', roles: ['MANAGER', 'MD'] },
-  { id: 'operating-expense', label: '10. Operating Expense Report', roles: ['MANAGER', 'MD'] },
-  { id: 'production-cost', label: '11. Production Cost Report', roles: ['MANAGER', 'MD'] },
-  { id: 'monthly-performance', label: '12. Monthly Performance Report', roles: ['MANAGER', 'MD'] },
-  { id: 'overall-management', label: '13. Overall Management Report (MD)', roles: ['MD'] },
+  { id: 'sales-invoices', label: '10. Sales Invoices & Receivables Report', roles: ['MANAGER', 'MD'] },
+  { id: 'product-weighments', label: '11. Product Weighbridge Report', roles: ['SUPERVISOR', 'MANAGER', 'MD'] },
+  { id: 'operating-expense', label: '12. Operating Expense Report', roles: ['MANAGER', 'MD'] },
+  { id: 'production-cost', label: '13. Production Cost Report', roles: ['MANAGER', 'MD'] },
+  { id: 'monthly-performance', label: '14. Monthly Performance Report', roles: ['MANAGER', 'MD'] },
+  { id: 'overall-management', label: '15. Overall Management Report (MD)', roles: ['MD'] },
 ];
 
 export default function ReportsPage() {

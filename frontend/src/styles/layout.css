@@ -122,12 +122,58 @@
 
 .sidebar-link.active svg { opacity: 1; }
 
+.sidebar-submenu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 16px;
+  margin-top: 2px;
+}
+
+.sidebar-sublink {
+  font-size: 13px;
+  padding: 7px 12px;
+  border-left: 2px solid rgba(255, 255, 255, 0.14);
+}
+
+.sidebar-chevron {
+  margin-left: auto;
+  transition: transform 0.18s ease;
+}
+
+.sidebar-chevron.is-open {
+  transform: rotate(180deg);
+}
+
 .sidebar-link svg {
   flex-shrink: 0;
   opacity: 0.7;
 }
 
 .sidebar-link.active svg { opacity: 1; }
+
+.sidebar-submenu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 16px;
+  margin-top: 2px;
+}
+
+.sidebar-sublink {
+  font-size: 13px;
+  padding: 7px 12px;
+  border-left: 2px solid rgba(255, 255, 255, 0.14);
+}
+
+.sidebar-chevron {
+  margin-left: auto;
+  transition: transform 0.18s ease;
+}
+
+.sidebar-chevron.is-open {
+  transform: rotate(180deg);
+}
 
 /* ── Main Area ───────────────────────────────────────────── */
 .erp-main {
@@ -168,7 +214,8 @@
 }
 
 .topbar-center-logo-img {
-  height: 60px;
+  height: 102px;
+  max-width: 360px;
   width: auto;
   object-fit: contain;
 }
@@ -225,7 +272,7 @@
 /* ── Content ─────────────────────────────────────────────── */
 .erp-content {
   flex: 1;
-  padding: 28px 20px 24px;
+  padding: 14px 16px 16px;
   max-width: 1600px;
   width: 100%;
   margin: 0 auto;
@@ -360,8 +407,8 @@
   .erp-main            { margin-left: 0 !important; }
   .mobile-menu-btn     { display: inline-flex; }
   .desktop-only        { display: none !important; }
-  .erp-topbar          { padding: 8px 14px; min-height: 82px; }
-  .topbar-center-logo-img { height: 46px; }
+  .erp-topbar          { padding: 8px 14px; min-height: 96px; }
+  .topbar-center-logo-img { height: 68px; max-width: 240px; }
   .erp-content         { padding: 22px 14px; }
 
   .sidebar-backdrop.open {
@@ -376,7 +423,8 @@
 
 @media (max-width: 768px) {
   .breadcrumbs         { display: none; }
-  .topbar-center-logo-img { height: 40px; }
+  .erp-topbar          { min-height: 86px; }
+  .topbar-center-logo-img { height: 58px; max-width: 200px; }
   .topbar-center-brand-text { font-size: 9.5px; }
   .topbar-user-btn     { padding: 4px 8px 4px 5px; }
   .popover-menu        { width: min(300px, calc(100vw - 24px)); }

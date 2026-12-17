@@ -16,10 +16,12 @@ import { formatPanLabel } from '../utils/panDisplay';
 export default function MachineryPage() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState('fleet');
 
   // New Machine Master & Supervisor Status Logs
   const [machines, setMachines] = useState([]);
+  const [machineTypes, setMachineTypes] = useState([]);
   const [machineSummary, setMachineSummary] = useState({
     totalMachineTypes: 0,
     totalFixedCount: 0,
@@ -28,6 +30,9 @@ export default function MachineryPage() {
     totalIssueNotWorking: 0,
     totalGivenForRepair: 0,
     totalRepairCost: 0,
+    dueMaintenanceCount: 0,
+    overdueMaintenanceCount: 0,
+    zeroSubstituteTypeCount: 0,
   });
   const [statusLogs, setStatusLogs] = useState([]);
   const [filterMachineId, setFilterMachineId] = useState('');
@@ -42,25 +47,48 @@ export default function MachineryPage() {
 
   // Modals
   const [addMachineModal, setAddMachineModal] = useState(false);
+  const [addTypeModal, setAddTypeModal] = useState(false);
+  const [editTypeTarget, setEditTypeTarget] = useState(null);
+  const [editTypeSubCount, setEditTypeSubCount] = useState('0');
+  const [maintainedTarget, setMaintainedTarget] = useState(null);
+  const [maintainedForm, setMaintainedForm] = useState({
+    maintainedDate: todayIso(),
+    repairCost: '0',
+    assignedTechnician: '',
+    remarks: '',
+  });
   const [statusModal, setStatusModal] = useState(false);
   const [maintModal, setMaintModal] = useState(false);
   const [bdModal, setBdModal] = useState(false);
   const [resolveTarget, setResolveTarget] = useState(null);
   const [resolveForm, setResolveForm] = useState({ actualDowntimeHours: '0', repairCost: '0', resolutionNotes: '' });
+  const [codeEditedManually, setCodeEditedManually] = useState(false);
 
   const [machineForm, setMachineForm] = useState({
-    machineName: '',
-    totalCount: '1',
     machineCode: '',
-    machineType: 'PUMP',
-    location: '',
-    remarks: '',
+    machineType: 'GENERAL',
+    machineName: '',
+    purchaseDate: todayIso(),
+    purchaseCost: '',
+    purchasedFrom: '',
+    maintenanceIntervalHours: '',
+    maintenanceIntervalDays: '',
+    lastMaintenanceDate: todayIso(),
   });
 
+  const [typeForm, setTypeForm] = useState({
+    typeName: '',
+    substituteCount: '0',
+    description: '',
+  });
+
+  const [statusTypeFilter, setStatusTypeFilter] = useState('');
   const [statusForm, setStatusForm] = useState({
     machineId: '',
     entryDate: todayIso(),
     saltpanId: '',
+    unitStatus: 'IN_USE',
+    operatingHoursLogged: '0',
     inUseCount: '0',
     notInUseCount: '0',
     issueNotWorkingCount: '0',
@@ -94,15 +122,13 @@ export default function MachineryPage() {
   });
 
   useEffect(() => {
-    Promise.all([
-      axiosClient.get('/equipment?limit=100'),
-      axiosClient.get('/saltpans?limit=100'),
-    ]).then(([eRes, pRes]) => {
-      setEquipment(eRes.data.data || []);
-      setSaltpans(pRes.data.data || []);
-    }).catch((error) => {
-      toast.error(getErrorMessage(error));
-    });
+    axiosClient.get('/saltpans?limit=100')
+      .then((pRes) => {
+        setSaltpans(pRes.data.data || []);
+      })
+      .catch((error) => {
+        toast.error(getErrorMessage(error));
+      });
   }, [toast]);
 
   useEffect(() => {
@@ -120,6 +146,7 @@ export default function MachineryPage() {
     ]).then(([mRes, sLogsRes, maintenanceResponse, breakdownsResponse, eqRes]) => {
       if (!active) return;
       setMachines(mRes.data.data || []);
+      setMachineTypes(mRes.data.machineTypes || []);
       if (mRes.data.summary) setMachineSummary(mRes.data.summary);
       setStatusLogs(sLogsRes.data.data || []);
       setMaintLogs(maintenanceResponse.data.data || []);
@@ -144,67 +171,190 @@ export default function MachineryPage() {
   const canEnterStatus = ['SUPERVISOR', 'MANAGER'].includes(user?.role);
 
   const openStatusModalForMachine = (machine = null) => {
+    const targetMachine = machine || machines[0] || null;
+    setStatusTypeFilter('');
+    let derivedUnit = 'IN_USE';
+    if (targetMachine) {
+      if ((targetMachine.LatestGivenForRepairCount || 0) > 0) derivedUnit = 'GIVEN_FOR_REPAIR';
+      else if ((targetMachine.LatestIssueNotWorkingCount || 0) > 0) derivedUnit = 'ISSUE';
+      else if ((targetMachine.LatestNotInUseCount || 0) > 0) derivedUnit = 'NOT_IN_USE';
+    }
     setStatusForm({
-      machineId: machine ? String(machine.MachineId) : (machines[0] ? String(machines[0].MachineId) : ''),
+      machineId: targetMachine ? String(targetMachine.MachineId) : '',
       entryDate: todayIso(),
       saltpanId: '',
-      inUseCount: machine ? String(machine.LatestInUseCount ?? 0) : '0',
-      notInUseCount: machine ? String(machine.LatestNotInUseCount ?? 0) : '0',
-      issueNotWorkingCount: machine ? String(machine.LatestIssueNotWorkingCount ?? 0) : '0',
-      issueDetails: machine?.LatestIssueDetails || '',
-      givenForRepairCount: machine ? String(machine.LatestGivenForRepairCount ?? 0) : '0',
+      unitStatus: derivedUnit,
+      operatingHoursLogged: '0',
+      inUseCount: targetMachine ? String(targetMachine.LatestInUseCount ?? (targetMachine.TotalCount === 1 ? 1 : 0)) : '0',
+      notInUseCount: targetMachine ? String(targetMachine.LatestNotInUseCount ?? 0) : '0',
+      issueNotWorkingCount: targetMachine ? String(targetMachine.LatestIssueNotWorkingCount ?? 0) : '0',
+      issueDetails: targetMachine?.LatestIssueDetails || '',
+      givenForRepairCount: targetMachine ? String(targetMachine.LatestGivenForRepairCount ?? 0) : '0',
       repairCost: '0',
-      repairStatus: machine?.LatestRepairStatus || 'NONE',
-      vendorOrTechnician: machine?.LatestVendorOrTechnician || '',
+      repairStatus: targetMachine?.LatestRepairStatus || 'NONE',
+      vendorOrTechnician: targetMachine?.LatestVendorOrTechnician || '',
       expectedReturnDate: '',
       remarks: '',
     });
     setStatusModal(true);
   };
 
+  const fetchNextMachineCode = async (dateStr, typeStr) => {
+    const year = (dateStr || todayIso()).slice(0, 4);
+    const slug = String(typeStr || 'general').trim().toLowerCase().replace(/[^a-z0-9]+/g, '') || 'general';
+    try {
+      const res = await axiosClient.get(`/machines/next-code?year=${year}&machineType=${encodeURIComponent(typeStr || 'GENERAL')}`);
+      const nextCode = res.data?.data?.machineCode || `SBM(${year}/${slug}/001)`;
+      setMachineForm((f) => ({ ...f, machineCode: nextCode }));
+    } catch {
+      setMachineForm((f) => ({ ...f, machineCode: `SBM(${year}/${slug}/001)` }));
+    }
+  };
+
+  const openAddMachineModal = () => {
+    const today = todayIso();
+    const defaultType = machineTypes[0]?.TypeCode || 'GENERAL';
+    const slug = String(defaultType).trim().toLowerCase().replace(/[^a-z0-9]+/g, '') || 'general';
+    setCodeEditedManually(false);
+    setMachineForm({
+      machineCode: `SBM(${today.slice(0, 4)}/${slug}/001)`,
+      machineType: defaultType,
+      machineName: '',
+      purchaseDate: today,
+      purchaseCost: '',
+      purchasedFrom: '',
+      maintenanceIntervalHours: '',
+      maintenanceIntervalDays: '',
+      lastMaintenanceDate: today,
+    });
+    setAddMachineModal(true);
+    fetchNextMachineCode(today, defaultType);
+  };
+
   const handleAddMachineSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       await axiosClient.post('/machines', {
-        machineName: machineForm.machineName,
-        totalCount: Number(machineForm.totalCount),
-        machineCode: machineForm.machineCode || null,
+        machineCode: machineForm.machineCode.trim(),
         machineType: machineForm.machineType || 'GENERAL',
-        location: machineForm.location || null,
-        remarks: machineForm.remarks || null,
+        machineName: machineForm.machineName.trim(),
+        purchaseDate: machineForm.purchaseDate,
+        purchaseCost: Number(machineForm.purchaseCost),
+        purchasedFrom: machineForm.purchasedFrom.trim(),
+        maintenanceIntervalHours: Number(machineForm.maintenanceIntervalHours),
+        maintenanceIntervalDays: Number(machineForm.maintenanceIntervalDays),
+        lastMaintenanceDate: machineForm.lastMaintenanceDate,
       });
-      toast.success('Machine added with fixed total count');
+      toast.success('Machine saved with schedule & alerts enabled');
       setAddMachineModal(false);
-      setMachineForm({
-        machineName: '',
-        totalCount: '1',
-        machineCode: '',
-        machineType: 'PUMP',
-        location: '',
-        remarks: '',
-      });
       refreshData();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddTypeSubmit = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    try {
+      await axiosClient.post('/machine-types', {
+        typeName: typeForm.typeName.trim(),
+        substituteCount: Number(typeForm.substituteCount || 0),
+        description: typeForm.description || null,
+      });
+      toast.success(
+        Number(typeForm.substituteCount || 0) === 0
+          ? 'Machine type added — MD notified because substitute count is 0'
+          : 'Machine type added'
+      );
+      setAddTypeModal(false);
+      setTypeForm({ typeName: '', substituteCount: '0', description: '' });
+      refreshData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdateTypeSubSubmit = async (e) => {
+    e.preventDefault();
+    if (saving || !editTypeTarget) return;
+    setSaving(true);
+    try {
+      await axiosClient.put(`/machine-types/${editTypeTarget.MachineTypeId}`, {
+        substituteCount: Number(editTypeSubCount || 0),
+      });
+      toast.success(
+        Number(editTypeSubCount || 0) === 0
+          ? `Updated ${editTypeTarget.TypeName} substitute count to 0 — MD notified`
+          : `Updated ${editTypeTarget.TypeName} substitute count`
+      );
+      setEditTypeTarget(null);
+      refreshData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMarkMaintainedSubmit = async (e) => {
+    e.preventDefault();
+    if (saving || !maintainedTarget) return;
+    setSaving(true);
+    try {
+      await axiosClient.post(`/machines/${maintainedTarget.MachineId}/mark-maintained`, {
+        maintainedDate: maintainedForm.maintainedDate,
+        repairCost: Number(maintainedForm.repairCost || 0),
+        assignedTechnician: maintainedForm.assignedTechnician || null,
+        remarks: maintainedForm.remarks || null,
+      });
+      toast.success('Machine marked maintained — updated for Supervisor, Manager & MD');
+      setMaintainedTarget(null);
+      setMaintainedForm({ maintainedDate: todayIso(), repairCost: '0', assignedTechnician: '', remarks: '' });
+      refreshData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleStatusLogSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
+      const isSingleUnit = (selectedMachine?.TotalCount || 1) === 1;
+      const inUseCount = isSingleUnit ? (statusForm.unitStatus === 'IN_USE' ? 1 : 0) : Number(statusForm.inUseCount || 0);
+      const notInUseCount = isSingleUnit ? (statusForm.unitStatus === 'NOT_IN_USE' ? 1 : 0) : Number(statusForm.notInUseCount || 0);
+      const issueNotWorkingCount = isSingleUnit
+        ? ((statusForm.unitStatus === 'ISSUE' || statusForm.unitStatus === 'GIVEN_FOR_REPAIR') ? 1 : 0)
+        : Number(statusForm.issueNotWorkingCount || 0);
+      const givenForRepairCount = isSingleUnit
+        ? (statusForm.unitStatus === 'GIVEN_FOR_REPAIR' ? 1 : 0)
+        : Number(statusForm.givenForRepairCount || 0);
+
       await axiosClient.post('/machine-status-logs', {
         machineId: Number(statusForm.machineId),
         entryDate: statusForm.entryDate,
         saltpanId: statusForm.saltpanId ? Number(statusForm.saltpanId) : null,
-        inUseCount: Number(statusForm.inUseCount || 0),
-        notInUseCount: Number(statusForm.notInUseCount || 0),
-        issueNotWorkingCount: Number(statusForm.issueNotWorkingCount || 0),
+        inUseCount,
+        notInUseCount,
+        issueNotWorkingCount,
         issueDetails: statusForm.issueDetails || null,
-        givenForRepairCount: Number(statusForm.givenForRepairCount || 0),
+        givenForRepairCount,
         repairCost: Number(statusForm.repairCost || 0),
         repairStatus: statusForm.repairStatus,
         vendorOrTechnician: statusForm.vendorOrTechnician || null,
         expectedReturnDate: statusForm.expectedReturnDate || null,
+        operatingHoursLogged: Number(statusForm.operatingHoursLogged || 0),
         remarks: statusForm.remarks || null,
       });
       toast.success('Machine status & repair details saved');
@@ -212,11 +362,15 @@ export default function MachineryPage() {
       refreshData();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleMaintSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       await axiosClient.post('/maintenance-logs', {
         ...mForm,
@@ -230,11 +384,15 @@ export default function MachineryPage() {
       refreshData();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleBdSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       await axiosClient.post('/breakdowns', {
         ...bForm,
@@ -247,11 +405,15 @@ export default function MachineryPage() {
       refreshData();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleResolveSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       await axiosClient.put(`/breakdowns/${resolveTarget.BreakdownId}`, {
         status: 'RESOLVED',
@@ -264,6 +426,8 @@ export default function MachineryPage() {
       refreshData();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -300,9 +464,14 @@ export default function MachineryPage() {
         actions={
           <div className="flex-gap">
             {canManage && (
-              <button type="button" className="btn btn-primary" onClick={() => setAddMachineModal(true)}>
-                <Plus size={15} /> Add Machine (Fixed Count)
-              </button>
+              <>
+                <button type="button" className="btn btn-primary" onClick={openAddMachineModal}>
+                  <Plus size={15} /> Add Machine
+                </button>
+                <button type="button" className="btn btn-outline" onClick={() => setAddTypeModal(true)}>
+                  <Plus size={15} /> Add Machine Type
+                </button>
+              </>
             )}
             {canEnterStatus && (
               <button
@@ -329,12 +498,35 @@ export default function MachineryPage() {
         }
       />
 
+      {(machineSummary.overdueMaintenanceCount > 0 || machineSummary.dueMaintenanceCount > 0) && (
+        <div className={`alert-banner ${machineSummary.overdueMaintenanceCount > 0 ? 'danger' : 'warning'} mb-3`}>
+          <AlertTriangle size={18} />
+          <span>
+            {machineSummary.overdueMaintenanceCount > 0
+              ? `${machineSummary.overdueMaintenanceCount} machine(s) have OVERDUE maintenance (MD, Manager & Supervisor alerted). `
+              : ''}
+            {machineSummary.dueMaintenanceCount > 0
+              ? `${machineSummary.dueMaintenanceCount} machine(s) are due for maintenance (Supervisor reminded).`
+              : ''}
+          </span>
+        </div>
+      )}
+
+      {machineSummary.zeroSubstituteTypeCount > 0 && (
+        <div className="alert-banner danger mb-3">
+          <AlertTriangle size={18} />
+          <span>
+            Zero Substitute Alert: {machineSummary.zeroSubstituteTypeCount} machine type(s) have 0 substitute machines available (MD notified).
+          </span>
+        </div>
+      )}
+
       {/* Easy-to-see Summary KPIs for MD, Manager, and Supervisor */}
       <div className="kpi-grid">
         <KpiCard
           label="Fixed Total Machines"
           value={formatNumber(machineSummary.totalFixedCount, 0)}
-          meta={`${machineSummary.totalMachineTypes} machine type(s)`}
+          meta={`${machineSummary.totalMachineTypes} machine record(s)`}
           icon={Settings2}
           variant="navy"
         />
@@ -362,11 +554,89 @@ export default function MachineryPage() {
           variant={machineSummary.totalGivenForRepair > 0 ? 'warning' : 'navy'}
         />
         <KpiCard
+          label="Maintenance Due / Overdue"
+          value={formatNumber((machineSummary.overdueMaintenanceCount || 0) + (machineSummary.dueMaintenanceCount || 0), 0)}
+          meta={`Overdue: ${machineSummary.overdueMaintenanceCount || 0} • Due: ${machineSummary.dueMaintenanceCount || 0}`}
+          icon={AlertTriangle}
+          variant={machineSummary.overdueMaintenanceCount > 0 ? 'danger' : (machineSummary.dueMaintenanceCount > 0 ? 'warning' : 'teal')}
+        />
+        <KpiCard
           label="Total Repair Cost"
           value={formatCurrency(machineSummary.totalRepairCost)}
           icon={IndianRupee}
           variant="navy"
         />
+      </div>
+
+      {/* Substitute Machines Count Cards for All Machine Types */}
+      <div className="card mb-4">
+        <div className="card-header">
+          <span className="card-title">Substitute Machines Count by Machine Type (All Types)</span>
+          {canManage && (
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => setAddTypeModal(true)}>
+              <Plus size={14} /> Add Machine Type
+            </button>
+          )}
+        </div>
+        {machineTypes.length === 0 ? (
+          <div className="state-box-sm" style={{ padding: 16 }}>
+            No machine types configured yet. Click &quot;Add Machine Type&quot; to add machine types and track substitute counts.
+          </div>
+        ) : (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+              gap: 12,
+              padding: 14,
+            }}
+          >
+            {machineTypes.map((mt) => {
+              const isZero = Number(mt.SubstituteCount || 0) === 0;
+              return (
+                <div
+                  key={mt.MachineTypeId}
+                  style={{
+                    border: `1.5px solid ${isZero ? '#ef4444' : 'var(--color-border)'}`,
+                    borderRadius: 'var(--radius-lg)',
+                    padding: 12,
+                    background: isZero ? '#fef2f2' : 'var(--color-surface-alt)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <strong style={{ fontSize: 14.5 }}>{mt.TypeName}</strong>
+                    <span className={`status-badge ${isZero ? 'badge-danger' : 'badge-success'}`}>
+                      Substitutes: {mt.SubstituteCount}
+                    </span>
+                  </div>
+                  <div className="text-muted" style={{ fontSize: 12.5 }}>
+                    Machines of type: <strong>{mt.MachineCount ?? 0}</strong>
+                  </div>
+                  {isZero && (
+                    <div style={{ fontSize: 12, fontWeight: 600, color: '#b91c1c' }}>
+                      0 substitute machines — MD notified
+                    </div>
+                  )}
+                  {canManage && (
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => {
+                        setEditTypeTarget(mt);
+                        setEditTypeSubCount(String(mt.SubstituteCount ?? 0));
+                      }}
+                    >
+                      Update Substitute Count
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="tab-bar">
@@ -451,7 +721,27 @@ export default function MachineryPage() {
                       </div>
                     </div>
 
-                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', borderTop: '1px solid var(--color-border)', paddingTop: 8 }}>
+                    <div style={{ fontSize: 12.5, color: 'var(--color-text-muted)', borderTop: '1px solid var(--color-border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      <div>
+                        <strong>Purchase:</strong>{' '}
+                        {m.PurchaseDate ? formatDate(m.PurchaseDate) : '-'}
+                        {m.PurchaseCost !== null && m.PurchaseCost !== undefined ? ` • ${formatCurrency(m.PurchaseCost)}` : ''}
+                        {m.PurchasedFrom ? ` • From: ${m.PurchasedFrom}` : ''}
+                      </div>
+                      <div>
+                        <strong>Maint. Cycle:</strong>{' '}
+                        {m.MaintenanceIntervalHours ?? '-'} hrs / {m.MaintenanceIntervalDays ?? '-'} days
+                        {' • '}
+                        <strong>Last:</strong> {m.LastMaintenanceDate ? formatDate(m.LastMaintenanceDate) : '-'}
+                        {m.NextMaintenanceDueDate ? ` • Due: ${formatDate(m.NextMaintenanceDueDate)}` : ''}
+                      </div>
+                      <div>
+                        <strong>Maint. Status:</strong>{' '}
+                        <span className={`status-badge ${m.MaintenanceStatus === 'OVERDUE' ? 'badge-danger' : m.MaintenanceStatus === 'DUE_SOON' ? 'badge-warning' : 'badge-success'}`}>
+                          {m.MaintenanceStatus === 'OVERDUE' ? 'OVERDUE' : m.MaintenanceStatus === 'DUE_SOON' ? 'DUE SOON' : 'UP TO DATE'}
+                        </span>
+                        {m.LastMaintainedByName ? ` (${m.LastMaintainedByName})` : ''}
+                      </div>
                       <div><strong>Repair Cost:</strong> {formatCurrency(m.CumulativeRepairCost)} {Number(m.LatestRepairCost || 0) > 0 ? `(Latest: ${formatCurrency(m.LatestRepairCost)})` : ''}</div>
                       <div><strong>Issue / Repair:</strong> {m.LatestIssueDetails || 'No active issues'}</div>
                       {(m.LatestVendorOrTechnician || (m.LatestRepairStatus && m.LatestRepairStatus !== 'NONE')) && (
@@ -461,19 +751,31 @@ export default function MachineryPage() {
                         </div>
                       )}
                       <div>
-                        <strong>Last Updated:</strong>{' '}
+                        <strong>Last Status Log:</strong>{' '}
                         {m.LatestEntryDate ? `${formatDate(m.LatestEntryDate)} (${m.LatestEnteredByName || '-'})` : 'Pending entry'}
                       </div>
                     </div>
 
                     {canEnterStatus && (
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => openStatusModalForMachine(m)}
-                      >
-                        <ClipboardEdit size={13} /> Update Count &amp; Details
-                      </button>
+                      <div className="flex-gap">
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => openStatusModalForMachine(m)}
+                        >
+                          <ClipboardEdit size={13} /> Update Count
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-teal btn-sm"
+                          onClick={() => {
+                            setMaintainedTarget(m);
+                            setMaintainedForm({ maintainedDate: todayIso(), repairCost: '0', assignedTechnician: '', remarks: '' });
+                          }}
+                        >
+                          <CheckCircle2 size={13} /> Mark Maintained
+                        </button>
+                      </div>
                     )}
                   </div>
                 ))}
@@ -505,6 +807,31 @@ export default function MachineryPage() {
                     <div style={{ fontWeight: 700 }}>{r.MachineName}</div>
                     <div className="text-muted" style={{ fontSize: 11.5 }}>
                       {r.MachineCode} · {r.MachineType}{r.Location ? ` · ${r.Location}` : ''}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                key: 'PurchaseInfo',
+                label: 'Bought Info',
+                render: (r) => (
+                  <div style={{ fontSize: 12 }}>
+                    <div>{r.PurchaseDate ? formatDate(r.PurchaseDate) : '-'} {r.PurchaseCost !== null && r.PurchaseCost !== undefined ? `• ${formatCurrency(r.PurchaseCost)}` : ''}</div>
+                    <div className="text-muted">{r.PurchasedFrom || '-'}</div>
+                  </div>
+                ),
+              },
+              {
+                key: 'MaintenanceSchedule',
+                label: 'Maint. Schedule & Status',
+                render: (r) => (
+                  <div style={{ fontSize: 12 }}>
+                    <div>{r.MaintenanceIntervalHours ?? '-'}h / {r.MaintenanceIntervalDays ?? '-'}d • Last: {r.LastMaintenanceDate ? formatDate(r.LastMaintenanceDate) : '-'}</div>
+                    <div>
+                      <span className={`status-badge ${r.MaintenanceStatus === 'OVERDUE' ? 'badge-danger' : r.MaintenanceStatus === 'DUE_SOON' ? 'badge-warning' : 'badge-success'}`}>
+                        {r.MaintenanceStatus === 'OVERDUE' ? 'OVERDUE' : r.MaintenanceStatus === 'DUE_SOON' ? 'DUE SOON' : 'UP TO DATE'}
+                      </span>
+                      {r.NextMaintenanceDueDate ? ` Due ${formatDate(r.NextMaintenanceDueDate)}` : ''}
                     </div>
                   </div>
                 ),
@@ -608,13 +935,25 @@ export default function MachineryPage() {
                     key: 'actions',
                     label: 'Action',
                     render: (r) => (
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-sm"
-                        onClick={() => openStatusModalForMachine(r)}
-                      >
-                        <ClipboardEdit size={13} /> Update Status
-                      </button>
+                      <div className="flex-gap">
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => openStatusModalForMachine(r)}
+                        >
+                          <ClipboardEdit size={13} /> Update Status
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-teal btn-sm"
+                          onClick={() => {
+                            setMaintainedTarget(r);
+                            setMaintainedForm({ maintainedDate: todayIso(), repairCost: '0', assignedTechnician: '', remarks: '' });
+                          }}
+                        >
+                          <CheckCircle2 size={13} /> Maintained
+                        </button>
+                      </div>
                     ),
                   }]
                 : []),
@@ -764,6 +1103,7 @@ export default function MachineryPage() {
               { key: 'EquipmentCode', label: 'Code' },
               { key: 'EquipmentType', label: 'Type' },
               { key: 'EquipmentName', label: 'Equipment Name' },
+              { key: 'TotalCount', label: 'Fixed Total', align: 'center', render: (r) => r.TotalCount ?? '-' },
               { key: 'Location', label: 'Location' },
               { key: 'PanNumber', label: 'Saltpan / Reservoir', render: (r) => r.PanNumber || r.ReservoirName || 'General' },
               { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
@@ -772,14 +1112,46 @@ export default function MachineryPage() {
         </div>
       )}
 
-      {/* Manager Modal: Add Machine Name & Fixed Total Count */}
+      {/* Manager Modal: Add Machine (Per-Type SBM(year/type/001) Code + Purchase & Maintenance Fields) */}
       {canManage && (
-        <Modal isOpen={addMachineModal} onClose={() => setAddMachineModal(false)} title="Add Machine (Fixed Total Count)">
+        <Modal isOpen={addMachineModal} onClose={() => setAddMachineModal(false)} title="Add Machine Details">
           <form onSubmit={handleAddMachineSubmit}>
-            <div className="alert-banner info mb-3" style={{ fontSize: 12.5 }}>
-              Total count is saved as a fixed master value visible to MD and Supervisors.
-            </div>
             <div className="form-grid">
+              <div className="form-group">
+                <label className="form-label">Machine Type *</label>
+                <select
+                  className="form-control"
+                  required
+                  value={machineForm.machineType}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    setCodeEditedManually(false);
+                    setMachineForm((f) => ({ ...f, machineType: nextType }));
+                    fetchNextMachineCode(machineForm.purchaseDate, nextType);
+                  }}
+                >
+                  {machineTypes.length === 0 ? (
+                    <option value="GENERAL">General</option>
+                  ) : (
+                    machineTypes.map((mt) => (
+                      <option key={mt.MachineTypeId} value={mt.TypeCode}>{mt.TypeName}</option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Machine Code * (e.g., SBM(2026/pump/001))</label>
+                <input
+                  className="form-control"
+                  required
+                  placeholder="SBM(2026/pump/001)"
+                  value={machineForm.machineCode}
+                  onChange={(e) => {
+                    setCodeEditedManually(true);
+                    setMachineForm({ ...machineForm, machineCode: e.target.value });
+                  }}
+                />
+              </div>
               <div className="form-group">
                 <label className="form-label">Machine Name *</label>
                 <input
@@ -791,83 +1163,275 @@ export default function MachineryPage() {
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Fixed Total Count *</label>
+                <label className="form-label">Date It Was Bought *</label>
+                <input
+                  type="date"
+                  className="form-control"
+                  required
+                  value={machineForm.purchaseDate}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    setMachineForm((f) => ({ ...f, purchaseDate: nextDate }));
+                    if (!codeEditedManually && nextDate) {
+                      fetchNextMachineCode(nextDate, machineForm.machineType);
+                    }
+                  }}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Cost of Machine (₹) *</label>
                 <input
                   type="number"
-                  min="1"
+                  min="0"
+                  step="0.01"
+                  className="form-control"
+                  required
+                  placeholder="e.g., 45000"
+                  value={machineForm.purchaseCost}
+                  onChange={(e) => setMachineForm({ ...machineForm, purchaseCost: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">From Who It Was Bought *</label>
+                <input
+                  className="form-control"
+                  required
+                  placeholder="Supplier / Vendor Name"
+                  value={machineForm.purchasedFrom}
+                  onChange={(e) => setMachineForm({ ...machineForm, purchasedFrom: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Hours Maintenance (Interval hrs) *</label>
+                <input
+                  type="number"
+                  min="0"
                   step="1"
                   className="form-control"
                   required
-                  value={machineForm.totalCount}
-                  onChange={(e) => setMachineForm({ ...machineForm, totalCount: e.target.value })}
+                  placeholder="e.g., 250"
+                  value={machineForm.maintenanceIntervalHours}
+                  onChange={(e) => setMachineForm({ ...machineForm, maintenanceIntervalHours: e.target.value })}
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Machine Type</label>
-                <select
-                  className="form-control"
-                  value={machineForm.machineType}
-                  onChange={(e) => setMachineForm({ ...machineForm, machineType: e.target.value })}
-                >
-                  <option value="PUMP">Pump</option>
-                  <option value="MOTOR">Motor</option>
-                  <option value="HARVESTER">Harvester</option>
-                  <option value="CONVEYOR">Conveyor</option>
-                  <option value="GENERATOR">Generator</option>
-                  <option value="TRACTOR">Tractor / Loader</option>
-                  <option value="GENERAL">General / Other</option>
-                </select>
-              </div>
-              <div className="form-group">
-                <label className="form-label">Location / Site</label>
+                <label className="form-label">Days Maintenance (Interval days) *</label>
                 <input
+                  type="number"
+                  min="0"
+                  step="1"
                   className="form-control"
-                  placeholder="e.g., Thoothukudi / All Sites"
-                  value={machineForm.location}
-                  onChange={(e) => setMachineForm({ ...machineForm, location: e.target.value })}
+                  required
+                  placeholder="e.g., 30"
+                  value={machineForm.maintenanceIntervalDays}
+                  onChange={(e) => setMachineForm({ ...machineForm, maintenanceIntervalDays: e.target.value })}
                 />
               </div>
               <div className="form-group">
-                <label className="form-label">Machine Code (Optional)</label>
+                <label className="form-label">Last Maintenance Date *</label>
                 <input
+                  type="date"
                   className="form-control"
-                  placeholder="Auto-generated if blank"
-                  value={machineForm.machineCode}
-                  onChange={(e) => setMachineForm({ ...machineForm, machineCode: e.target.value })}
-                />
-              </div>
-              <div className="form-group full">
-                <label className="form-label">Remarks / Specifications</label>
-                <textarea
-                  rows={2}
-                  className="form-control"
-                  value={machineForm.remarks}
-                  onChange={(e) => setMachineForm({ ...machineForm, remarks: e.target.value })}
+                  required
+                  value={machineForm.lastMaintenanceDate}
+                  onChange={(e) => setMachineForm({ ...machineForm, lastMaintenanceDate: e.target.value })}
                 />
               </div>
             </div>
             <div className="flex-gap mt-4" style={{ justifyContent: 'flex-end' }}>
               <button type="button" className="btn btn-outline" onClick={() => setAddMachineModal(false)}>Cancel</button>
-              <button type="submit" className="btn btn-primary">Save Fixed Machine</button>
+              <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Machine'}</button>
             </div>
           </form>
         </Modal>
       )}
 
-      {/* Supervisor / Manager Modal: Enter Machine Usage, Issues, Given for Repair & Repair Cost */}
+      {/* Manager Modal: Add Machine Type (Separate Button / Form) */}
+      {canManage && (
+        <Modal isOpen={addTypeModal} onClose={() => setAddTypeModal(false)} title="Add Machine Type" narrow>
+          <form onSubmit={handleAddTypeSubmit}>
+            <div className="form-group mb-3">
+              <label className="form-label">Machine Type Name *</label>
+              <input
+                className="form-control"
+                required
+                placeholder="e.g., Brine Pump, Harvester, Generator"
+                value={typeForm.typeName}
+                onChange={(e) => setTypeForm({ ...typeForm, typeName: e.target.value })}
+              />
+            </div>
+            <div className="form-group mb-3">
+              <label className="form-label">Substitute Machines Count *</label>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                className="form-control"
+                required
+                value={typeForm.substituteCount}
+                onChange={(e) => setTypeForm({ ...typeForm, substituteCount: e.target.value })}
+              />
+              {Number(typeForm.substituteCount || 0) === 0 && (
+                <div className="text-sm mt-1" style={{ color: '#b91c1c' }}>
+                  Count is 0 — MD will be notified automatically.
+                </div>
+              )}
+            </div>
+            <div className="form-group mb-4">
+              <label className="form-label">Description (Optional)</label>
+              <textarea
+                rows={2}
+                className="form-control"
+                value={typeForm.description}
+                onChange={(e) => setTypeForm({ ...typeForm, description: e.target.value })}
+              />
+            </div>
+            <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-outline" onClick={() => setAddTypeModal(false)}>Cancel</button>
+              <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Machine Type'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Manager Modal: Update Substitute Count for a Machine Type */}
+      {canManage && (
+        <Modal
+          isOpen={Boolean(editTypeTarget)}
+          onClose={() => setEditTypeTarget(null)}
+          title={`Update Substitutes — ${editTypeTarget?.TypeName}`}
+          narrow
+        >
+          <form onSubmit={handleUpdateTypeSubSubmit}>
+            <div className="form-group mb-4">
+              <label className="form-label">Substitute Machines Count *</label>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                className="form-control"
+                required
+                value={editTypeSubCount}
+                onChange={(e) => setEditTypeSubCount(e.target.value)}
+              />
+              {Number(editTypeSubCount || 0) === 0 && (
+                <div className="text-sm mt-1" style={{ color: '#b91c1c' }}>
+                  Setting substitute count to 0 will immediately notify the MD.
+                </div>
+              )}
+            </div>
+            <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-outline" onClick={() => setEditTypeTarget(null)}>Cancel</button>
+              <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Updating...' : 'Save Count'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Supervisor / Manager Modal: Mark Machine Maintained (Updates for Supervisor, Manager & MD) */}
+      {canEnterStatus && (
+        <Modal
+          isOpen={Boolean(maintainedTarget)}
+          onClose={() => setMaintainedTarget(null)}
+          title={`Mark Maintained — ${maintainedTarget?.MachineName} (${maintainedTarget?.MachineCode})`}
+          narrow
+        >
+          <form onSubmit={handleMarkMaintainedSubmit}>
+            <div className="form-group mb-3">
+              <label className="form-label">Maintained Date *</label>
+              <input
+                type="date"
+                className="form-control"
+                required
+                value={maintainedForm.maintainedDate}
+                onChange={(e) => setMaintainedForm({ ...maintainedForm, maintainedDate: e.target.value })}
+              />
+            </div>
+            <div className="form-group mb-3">
+              <label className="form-label">Technician / Vendor</label>
+              <input
+                className="form-control"
+                placeholder="Optional"
+                value={maintainedForm.assignedTechnician}
+                onChange={(e) => setMaintainedForm({ ...maintainedForm, assignedTechnician: e.target.value })}
+              />
+            </div>
+            <div className="form-group mb-3">
+              <label className="form-label">Service / Repair Cost (₹)</label>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                className="form-control"
+                value={maintainedForm.repairCost}
+                onChange={(e) => setMaintainedForm({ ...maintainedForm, repairCost: e.target.value })}
+              />
+            </div>
+            <div className="form-group mb-4">
+              <label className="form-label">Maintenance Notes</label>
+              <textarea
+                rows={2}
+                className="form-control"
+                placeholder="Oil changed, bearings checked, etc."
+                value={maintainedForm.remarks}
+                onChange={(e) => setMaintainedForm({ ...maintainedForm, remarks: e.target.value })}
+              />
+            </div>
+            <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-outline" onClick={() => setMaintainedTarget(null)}>Cancel</button>
+              <button type="submit" className="btn btn-teal" disabled={saving}>{saving ? 'Updating...' : 'Confirm Maintained'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Supervisor / Manager Modal: Machine Issues & Status (Linked to Manager Machine Master Details) */}
       {canEnterStatus && (
         <Modal isOpen={statusModal} onClose={() => setStatusModal(false)} title="Enter Machine Usage, Issues & Repair Details">
           <form onSubmit={handleStatusLogSubmit}>
             {selectedMachine && (
-              <div className="alert-banner info mb-3" style={{ fontSize: 12.5 }}>
-                <strong>{selectedMachine.MachineName}</strong> — Fixed Total Count: <strong>{selectedMachine.TotalCount}</strong>
-                {' · '}
-                Entered (In Use + Not In Use + Issue/Not Working): <strong>{enteredCountSum}</strong> / {selectedMachine.TotalCount}
+              <div className="alert-banner info mb-3" style={{ fontSize: 12.5, display: 'block' }}>
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                  {selectedMachine.MachineCode} — {selectedMachine.MachineName} ({selectedMachine.MachineType})
+                </div>
+                <div>
+                  Bought: <strong>{selectedMachine.PurchaseDate ? formatDate(selectedMachine.PurchaseDate) : '-'}</strong>
+                  {selectedMachine.PurchasedFrom ? ` · Vendor: ${selectedMachine.PurchasedFrom}` : ''}
+                  {selectedMachine.PurchaseCost != null ? ` · Cost: ${formatCurrency(selectedMachine.PurchaseCost)}` : ''}
+                </div>
+                <div>
+                  Maint. Target: <strong>{selectedMachine.MaintenanceIntervalHours ?? '-'} hrs</strong> (Logged: {formatNumber(selectedMachine.OperatingHoursSinceMaint || 0, 1)} hrs) / <strong>{selectedMachine.MaintenanceIntervalDays ?? '-'} days</strong>
+                  {' · '}Last Maint: <strong>{selectedMachine.LastMaintenanceDate ? formatDate(selectedMachine.LastMaintenanceDate) : '-'}</strong>
+                  {selectedMachine.NextMaintenanceDueDate ? ` · Due: ${formatDate(selectedMachine.NextMaintenanceDueDate)}` : ''}
+                </div>
+                {(selectedMachine.TotalCount || 1) > 1 && (
+                  <div style={{ marginTop: 4 }}>
+                    Fixed Total Count: <strong>{selectedMachine.TotalCount}</strong> · Entered: <strong>{enteredCountSum}</strong> / {selectedMachine.TotalCount}
+                  </div>
+                )}
               </div>
             )}
             <div className="form-grid">
               <div className="form-group">
-                <label className="form-label">Machine *</label>
+                <label className="form-label">Filter by Machine Type</label>
+                <select
+                  className="form-control"
+                  value={statusTypeFilter}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    setStatusTypeFilter(nextType);
+                    const firstMatch = machines.find((m) => !nextType || String(m.MachineType).toUpperCase() === nextType.toUpperCase());
+                    if (firstMatch) setStatusForm((f) => ({ ...f, machineId: String(firstMatch.MachineId) }));
+                  }}
+                >
+                  <option value="">All Machine Types</option>
+                  {machineTypes.map((mt) => (
+                    <option key={mt.MachineTypeId} value={mt.TypeCode}>{mt.TypeName}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Machine (Code &amp; Name) *</label>
                 <select
                   className="form-control"
                   required
@@ -875,11 +1439,13 @@ export default function MachineryPage() {
                   onChange={(e) => setStatusForm({ ...statusForm, machineId: e.target.value })}
                 >
                   <option value="">Select Machine</option>
-                  {machines.map((m) => (
-                    <option key={m.MachineId} value={m.MachineId}>
-                      {m.MachineName} (Fixed Total: {m.TotalCount})
-                    </option>
-                  ))}
+                  {machines
+                    .filter((m) => !statusTypeFilter || String(m.MachineType).toUpperCase() === statusTypeFilter.toUpperCase())
+                    .map((m) => (
+                      <option key={m.MachineId} value={m.MachineId}>
+                        {m.MachineCode} — {m.MachineName} ({m.MachineType})
+                      </option>
+                    ))}
                 </select>
               </div>
               <div className="form-group">
@@ -890,6 +1456,18 @@ export default function MachineryPage() {
                   required
                   value={statusForm.entryDate}
                   onChange={(e) => setStatusForm({ ...statusForm, entryDate: e.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Operating Hours Logged</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  className="form-control"
+                  placeholder="Hours run today"
+                  value={statusForm.operatingHoursLogged}
+                  onChange={(e) => setStatusForm({ ...statusForm, operatingHoursLogged: e.target.value })}
                 />
               </div>
               <div className="form-group">
@@ -905,54 +1483,80 @@ export default function MachineryPage() {
                   ))}
                 </select>
               </div>
-              <div className="form-group">
-                <label className="form-label">Machines In Use *</label>
-                <input
-                  type="number"
-                  min="0"
-                  max={selectedMachine?.TotalCount ?? undefined}
-                  className="form-control"
-                  required
-                  value={statusForm.inUseCount}
-                  onChange={(e) => setStatusForm({ ...statusForm, inUseCount: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Machines Not In Use *</label>
-                <input
-                  type="number"
-                  min="0"
-                  max={selectedMachine?.TotalCount ?? undefined}
-                  className="form-control"
-                  required
-                  value={statusForm.notInUseCount}
-                  onChange={(e) => setStatusForm({ ...statusForm, notInUseCount: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Issue & Not Working Count *</label>
-                <input
-                  type="number"
-                  min="0"
-                  max={selectedMachine?.TotalCount ?? undefined}
-                  className="form-control"
-                  required
-                  value={statusForm.issueNotWorkingCount}
-                  onChange={(e) => setStatusForm({ ...statusForm, issueNotWorkingCount: e.target.value })}
-                />
-              </div>
-              <div className="form-group">
-                <label className="form-label">Given to be Repaired Count *</label>
-                <input
-                  type="number"
-                  min="0"
-                  max={selectedMachine?.TotalCount ?? undefined}
-                  className="form-control"
-                  required
-                  value={statusForm.givenForRepairCount}
-                  onChange={(e) => setStatusForm({ ...statusForm, givenForRepairCount: e.target.value })}
-                />
-              </div>
+              {(selectedMachine?.TotalCount || 1) === 1 ? (
+                <div className="form-group">
+                  <label className="form-label">Machine Operational Status *</label>
+                  <select
+                    className="form-control"
+                    required
+                    value={statusForm.unitStatus}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStatusForm((f) => ({
+                        ...f,
+                        unitStatus: val,
+                        repairStatus: val === 'GIVEN_FOR_REPAIR' ? 'IN_REPAIR' : f.repairStatus,
+                      }));
+                    }}
+                  >
+                    <option value="IN_USE">Working / In Use</option>
+                    <option value="NOT_IN_USE">Not In Use / Idle</option>
+                    <option value="ISSUE">Has Issue / Not Working</option>
+                    <option value="GIVEN_FOR_REPAIR">Given to be Repaired</option>
+                  </select>
+                </div>
+              ) : (
+                <>
+                  <div className="form-group">
+                    <label className="form-label">Machines In Use * (Max {selectedMachine?.TotalCount})</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max={selectedMachine?.TotalCount ?? undefined}
+                      className="form-control"
+                      required
+                      value={statusForm.inUseCount}
+                      onChange={(e) => setStatusForm({ ...statusForm, inUseCount: e.target.value })}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Machines Not In Use *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max={selectedMachine?.TotalCount ?? undefined}
+                      className="form-control"
+                      required
+                      value={statusForm.notInUseCount}
+                      onChange={(e) => setStatusForm({ ...statusForm, notInUseCount: e.target.value })}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Issue &amp; Not Working Count *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max={selectedMachine?.TotalCount ?? undefined}
+                      className="form-control"
+                      required
+                      value={statusForm.issueNotWorkingCount}
+                      onChange={(e) => setStatusForm({ ...statusForm, issueNotWorkingCount: e.target.value })}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Given to be Repaired Count *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max={selectedMachine?.TotalCount ?? undefined}
+                      className="form-control"
+                      required
+                      value={statusForm.givenForRepairCount}
+                      onChange={(e) => setStatusForm({ ...statusForm, givenForRepairCount: e.target.value })}
+                    />
+                  </div>
+                </>
+              )}
               <div className="form-group">
                 <label className="form-label">Repair Cost Given (₹)</label>
                 <input
@@ -997,12 +1601,12 @@ export default function MachineryPage() {
               </div>
               <div className="form-group full">
                 <label className="form-label">
-                  Machine Issues {Number(statusForm.issueNotWorkingCount || 0) > 0 ? '*' : '(Optional)'}
+                  Machine Issues {((selectedMachine?.TotalCount || 1) === 1 ? (statusForm.unitStatus === 'ISSUE' || statusForm.unitStatus === 'GIVEN_FOR_REPAIR') : Number(statusForm.issueNotWorkingCount || 0) > 0) ? '*' : '(Optional)'}
                 </label>
                 <textarea
                   rows={2}
                   className="form-control"
-                  required={Number(statusForm.issueNotWorkingCount || 0) > 0}
+                  required={(selectedMachine?.TotalCount || 1) === 1 ? (statusForm.unitStatus === 'ISSUE' || statusForm.unitStatus === 'GIVEN_FOR_REPAIR') : Number(statusForm.issueNotWorkingCount || 0) > 0}
                   placeholder="Describe the exact machine issue(s)..."
                   value={statusForm.issueDetails}
                   onChange={(e) => setStatusForm({ ...statusForm, issueDetails: e.target.value })}
@@ -1021,7 +1625,7 @@ export default function MachineryPage() {
             </div>
             <div className="flex-gap mt-4" style={{ justifyContent: 'flex-end' }}>
               <button type="button" className="btn btn-outline" onClick={() => setStatusModal(false)}>Cancel</button>
-              <button type="submit" className="btn btn-primary">Submit Machine Status</button>
+              <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Submitting...' : 'Submit Machine Status'}</button>
             </div>
           </form>
         </Modal>
@@ -1071,7 +1675,7 @@ export default function MachineryPage() {
           </div>
           <div className="flex-gap mt-4" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-outline" onClick={() => setMaintModal(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Request</button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Request'}</button>
           </div>
         </form>
       </Modal>}
@@ -1117,7 +1721,7 @@ export default function MachineryPage() {
           </div>
           <div className="flex-gap mt-4" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-outline" onClick={() => setBdModal(false)}>Cancel</button>
-            <button type="submit" className="btn btn-danger">Report Breakdown</button>
+            <button type="submit" className="btn btn-danger" disabled={saving}>{saving ? 'Reporting...' : 'Report Breakdown'}</button>
           </div>
         </form>
       </Modal>}
@@ -1138,7 +1742,7 @@ export default function MachineryPage() {
           </div>
           <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-outline" onClick={() => setResolveTarget(null)}>Cancel</button>
-            <button type="submit" className="btn btn-success">Confirm Resolved</button>
+            <button type="submit" className="btn btn-success" disabled={saving}>{saving ? 'Confirming...' : 'Confirm Resolved'}</button>
           </div>
         </form>
       </Modal>}

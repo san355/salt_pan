@@ -43,6 +43,9 @@ export default function SupervisorDashboard() {
             <button type="button" className="btn btn-outline" onClick={() => navigate('/plot-entries')}>
               <Bell size={15} /> Alerts &amp; Reminder
             </button>
+            <button type="button" className="btn btn-primary" onClick={() => navigate('/labour?tab=permissions')}>
+              <Plus size={15} /> Request Worker Permission
+            </button>
           </>
         }
       />

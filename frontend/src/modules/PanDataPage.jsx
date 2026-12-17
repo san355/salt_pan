@@ -31,11 +31,15 @@ export default function PanDataPage() {
 
   // Visual Grid filter & selected tile popup (all roles)
   const [selectedAreaView, setSelectedAreaView] = useState('');
+  const [selectedPlotId, setSelectedPlotId] = useState(null);
   const [selectedPan, setSelectedPan] = useState(null);
   const [panRecords, setPanRecords] = useState([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
 
-  // Manager dimension, lines & water level target form
+  // Manager dimension, lines & GPS one-time setup with Edit toggle + Pan Name alter
+  const [editingGps, setEditingGps] = useState(false);
+  const [editingDim, setEditingDim] = useState(false);
+  const [alterPanName, setAlterPanName] = useState('');
   const [dimForm, setDimForm] = useState({
     panWidthM: '',
     panHeightM: '',
@@ -48,23 +52,21 @@ export default function PanDataPage() {
   const [gpsState, setGpsState] = useState({ latitude: '', longitude: '', accuracyM: '', status: 'Not registered', capturing: false });
 
   // Supervisor entry form inside tile popup + Camera + Photo GPS Viewer
+  const [entryMode, setEntryMode] = useState('DAILY');
   const [editingEntryId, setEditingEntryId] = useState(null);
+  const [editingIntervalEntryId, setEditingIntervalEntryId] = useState(null);
   const [cameraField, setCameraField] = useState(null);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const [photoViewer, setPhotoViewer] = useState(null);
   const [supForm, setSupForm] = useState({
     entryDate: new Date().toISOString().slice(0, 10),
-    panWidthM: '',
-    panHeightM: '',
     completedVerticalLines: '',
     completedHorizontalLines: '',
     waterLevelCm: '',
-    waterInflowKL: '',
     harvestedSaltMT: '',
     gypsumMT: '',
     currentDegree: '',
-    temperatureC: '',
     densityPhotoUrl: '',
     temperaturePhotoUrl: '',
     densityPhotoLat: null,
@@ -74,6 +76,12 @@ export default function PanDataPage() {
     waterSupplyDone: false,
     waterSuppliedDate: '',
     remarks: '',
+  });
+  const [intervalForm, setIntervalForm] = useState({
+    entryDate: new Date().toISOString().slice(0, 10),
+    panHeightM: '',
+    panWidthM: '',
+    temperatureC: '',
   });
 
   const [deleteTarget, setDeleteTarget] = useState(null);
@@ -97,9 +105,15 @@ export default function PanDataPage() {
         }
         setPlotPansMap(map);
         setSelectedAreaView((prev) => {
-          if (prev) return prev;
+          if (prev && list.some((p) => p.LocationCode === prev)) return prev;
           const firstArea = list.find((p) => p.LocationCode)?.LocationCode;
           return firstArea || '';
+        });
+        setSelectedPlotId((prev) => {
+          if (prev && list.some((p) => Number(p.PlotId) === Number(prev))) return prev;
+          const firstArea = list.find((p) => p.LocationCode)?.LocationCode;
+          const firstPlot = list.find((p) => p.LocationCode === firstArea) || list[0];
+          return firstPlot ? firstPlot.PlotId : null;
         });
       })
       .catch((err) => {
@@ -159,9 +173,14 @@ export default function PanDataPage() {
     }
   };
 
-  const openPanPopup = async (pan) => {
+  const openPanPopup = async (pan, initialMode = 'DAILY') => {
     setSelectedPan(pan);
+    setEntryMode(initialMode);
     setEditingEntryId(null);
+    setEditingIntervalEntryId(null);
+    setEditingGps(pan.Latitude == null || pan.Longitude == null);
+    setEditingDim(!(pan.PanWidthM && pan.PanHeightM));
+    setAlterPanName(pan.PanName || '');
     setDimForm({
       panWidthM: pan.PanWidthM ?? '',
       panHeightM: pan.PanHeightM ?? '',
@@ -180,16 +199,12 @@ export default function PanDataPage() {
     });
     setSupForm({
       entryDate: new Date().toISOString().slice(0, 10),
-      panWidthM: pan.SupWidthM ?? '',
-      panHeightM: pan.SupHeightM ?? '',
       completedVerticalLines: pan.SupVertLines ?? '',
       completedHorizontalLines: pan.SupHorizLines ?? '',
-      waterLevelCm: pan.LatestWaterLevelCm ?? '',
-      waterInflowKL: pan.LatestWaterInflowKL ?? '',
+      waterLevelCm: pan.LatestWaterLevelCm ?? pan.LatestWaterDepth ?? '',
       harvestedSaltMT: pan.LatestSaltMT ?? '',
       gypsumMT: pan.LatestGypsumMT ?? '',
       currentDegree: pan.LatestDensity ?? '',
-      temperatureC: pan.LatestTemp ?? '',
       densityPhotoUrl: pan.DensityPhotoUrl || '',
       temperaturePhotoUrl: pan.TemperaturePhotoUrl || '',
       densityPhotoLat: pan.DensityPhotoLat ?? null,
@@ -198,7 +213,13 @@ export default function PanDataPage() {
       temperaturePhotoLng: pan.TemperaturePhotoLng ?? null,
       waterSupplyDone: Boolean(pan.WaterSupplyDone),
       waterSuppliedDate: pan.WaterSuppliedDate ? String(pan.WaterSuppliedDate).slice(0, 10) : '',
-      remarks: '',
+      remarks: pan.LatestRemarks || '',
+    });
+    setIntervalForm({
+      entryDate: new Date().toISOString().slice(0, 10),
+      panHeightM: pan.SupHeightM ?? '',
+      panWidthM: pan.SupWidthM ?? '',
+      temperatureC: pan.LatestTemp ?? '',
     });
     setRecordsLoading(true);
     try {
@@ -222,8 +243,8 @@ export default function PanDataPage() {
         panHeightM: Number(dimForm.panHeightM),
         verticalLines: isTheppam || dimForm.verticalLines === '' ? null : Number(dimForm.verticalLines),
         horizontalLines: isTheppam || dimForm.horizontalLines === '' ? null : Number(dimForm.horizontalLines),
-        waterLevelMinCm: dimForm.waterLevelMinCm === '' ? null : Number(dimForm.waterLevelMinCm),
-        waterLevelMaxCm: dimForm.waterLevelMaxCm === '' ? null : Number(dimForm.waterLevelMaxCm),
+        waterLevelMinCm: null,
+        waterLevelMaxCm: null,
         applyToPlot: dimForm.applyToPlot,
       });
       toastRef.current.success('Manager targets saved');
@@ -238,27 +259,25 @@ export default function PanDataPage() {
 
   const handleSaveSupervisorEntry = async (e) => {
     e.preventDefault();
-    if (!selectedPan || !isSupervisor) return;
+    if (!selectedPan || !isSupervisor || saving) return;
     const isTheppam = selectedPan.PanCategory === 'THEPPAM';
     setSaving(true);
     try {
       const res = await axiosClient.post('/pan-operations/entries', {
         entries: [{
           panEntryId: editingEntryId || undefined,
+          entryType: 'DAILY',
           saltpanId: selectedPan.SaltpanId,
           entryDate: supForm.entryDate,
           panCategory: selectedPan.PanCategory || 'PATTHY',
-          panWidthM: supForm.panWidthM === '' ? null : Number(supForm.panWidthM),
-          panHeightM: supForm.panHeightM === '' ? null : Number(supForm.panHeightM),
           completedVerticalLines: isTheppam || supForm.completedVerticalLines === '' ? null : Number(supForm.completedVerticalLines),
           completedHorizontalLines: isTheppam || supForm.completedHorizontalLines === '' ? null : Number(supForm.completedHorizontalLines),
           waterLevelCm: supForm.waterLevelCm === '' ? null : Number(supForm.waterLevelCm),
-          waterInflowKL: supForm.waterInflowKL === '' ? null : Number(supForm.waterInflowKL),
+          waterDepth: supForm.waterLevelCm === '' ? null : Number(supForm.waterLevelCm),
           harvestedSaltMT: supForm.harvestedSaltMT === '' ? null : Number(supForm.harvestedSaltMT),
           gypsumMT: supForm.gypsumMT === '' ? null : Number(supForm.gypsumMT),
           currentDegree: supForm.currentDegree === '' ? null : Number(supForm.currentDegree),
           brineDensity: supForm.currentDegree === '' ? null : Number(supForm.currentDegree),
-          temperatureC: supForm.temperatureC === '' ? null : Number(supForm.temperatureC),
           densityPhotoUrl: supForm.densityPhotoUrl || null,
           temperaturePhotoUrl: supForm.temperaturePhotoUrl || null,
           densityPhotoLat: supForm.densityPhotoLat ?? null,
@@ -273,10 +292,37 @@ export default function PanDataPage() {
       });
       const vStatus = res.data?.data?.[0]?.validationStatus;
       if (!isSupervisor && vStatus && vStatus !== 'NORMAL' && vStatus !== 'WITHIN RANGE') {
-        toastRef.current.error(`Entry saved with status "${vStatus}"`);
+        toastRef.current.error(`Daily entry saved with status "${vStatus}"`);
       } else {
         toastRef.current.success('Daily pan entry saved!');
       }
+      setSelectedPan(null);
+      await loadData();
+    } catch (err) {
+      toastRef.current.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveIntervalEntry = async (e) => {
+    e.preventDefault();
+    if (!selectedPan || !isSupervisor || saving) return;
+    setSaving(true);
+    try {
+      await axiosClient.post('/pan-operations/entries', {
+        entries: [{
+          panEntryId: editingIntervalEntryId || undefined,
+          entryType: 'INTERVAL',
+          saltpanId: selectedPan.SaltpanId,
+          entryDate: intervalForm.entryDate,
+          panCategory: selectedPan.PanCategory || 'PATTHY',
+          panHeightM: intervalForm.panHeightM === '' ? null : Number(intervalForm.panHeightM),
+          panWidthM: intervalForm.panWidthM === '' ? null : Number(intervalForm.panWidthM),
+          temperatureC: intervalForm.temperatureC === '' ? null : Number(intervalForm.temperatureC),
+        }],
+      });
+      toastRef.current.success('7-day Interval entry saved! Next reminder set for 7 days.');
       setSelectedPan(null);
       await loadData();
     } catch (err) {
@@ -458,94 +504,98 @@ export default function PanDataPage() {
     }
   };
 
-  const areas = [...new Set(plots.map((p) => p.LocationCode).filter(Boolean))];
-  const visiblePlots = plots.filter((p) => !selectedAreaView || selectedAreaView === '__ALL__' || p.LocationCode === selectedAreaView);
+  const extractPanSeq = (pan) => {
+    const name = String(pan?.PanName || pan?.PanNumber || '');
+    const m = name.match(/(\d+)\s*$/);
+    return m ? parseInt(m[1], 10) : Number(pan?.SaltpanId || 0);
+  };
+
+  const sortAscending = (list) => (
+    [...list].sort((a, b) => extractPanSeq(a) - extractPanSeq(b) || Number(a.SaltpanId || 0) - Number(b.SaltpanId || 0))
+  );
+
+  const areaSummaries = (() => {
+    const map = {};
+    for (const pl of plots) {
+      const code = pl.LocationCode || 'General';
+      if (!map[code]) {
+        map[code] = {
+          areaCode: code,
+          areaName: pl.LocationName || code,
+          plots: [],
+          invalidCount: 0,
+          unapprovedCount: 0,
+          maintCount: 0,
+          warningAlertCount: 0,
+          hasRedPlot: false,
+          hasYellowPlot: false,
+        };
+      }
+      const g = map[code];
+      g.plots.push(pl);
+      g.invalidCount += Number(pl.InvalidCount || 0);
+      g.unapprovedCount += Number(pl.UnapprovedCount || 0);
+      g.maintCount += Number(pl.MaintenanceIssueCount || 0);
+      g.warningAlertCount += Number(pl.WarningAlertCount || 0);
+      if (pl.PlotHealthStatus === 'RED') g.hasRedPlot = true;
+      if (pl.PlotHealthStatus === 'YELLOW') g.hasYellowPlot = true;
+    }
+    return Object.values(map).map((a) => {
+      const areaHealthStatus = (a.hasRedPlot || a.invalidCount > 0)
+        ? 'RED'
+        : (a.hasYellowPlot || a.unapprovedCount > 0 || a.maintCount > 0 || a.warningAlertCount > 0)
+          ? 'YELLOW'
+          : 'GREEN';
+      const reasons = [];
+      if (a.invalidCount > 0 || a.hasRedPlot) reasons.push(`Invalidation (${a.invalidCount || 1})`);
+      else if (areaHealthStatus === 'YELLOW') {
+        if (a.unapprovedCount > 0) reasons.push(`Unapproved (${a.unapprovedCount})`);
+        if (a.maintCount > 0) reasons.push(`Maint. (${a.maintCount})`);
+        if (a.warningAlertCount > 0) reasons.push(`Warnings (${a.warningAlertCount})`);
+      } else {
+        reasons.push('All OK');
+      }
+      return { ...a, areaHealthStatus, areaStatusReason: reasons.join(' · ') };
+    });
+  })();
+
+  const activeAreaCode = selectedAreaView || areaSummaries[0]?.areaCode || '';
+  const areaPlots = plots.filter((p) => p.LocationCode === activeAreaCode);
+  const activePlot = areaPlots.find((p) => Number(p.PlotId) === Number(selectedPlotId)) || areaPlots[0] || null;
 
   const isTheppamPan = selectedPan?.PanCategory === 'THEPPAM';
-
   const showValidationColors = !isSupervisor;
 
+<<<<<<< HEAD
+  const renderAnimatedPanCell = (pan, idx, isPatthy) => {
+    const shortCode = isPatthy ? `P${idx + 1}` : `T${idx + 1}`;
+    const fullName = pan.PanName || pan.PanNumber;
+=======
   const renderTile = (pan, idx, isPatthy) => {
     const hasDim = pan.PanWidthM && pan.PanHeightM;
-    const hasWaterTarget = pan.WaterLevelMinCm != null || pan.WaterLevelMaxCm != null;
+>>>>>>> 0edff7be1f1957e11724c9518fc508ed46beb417
     const hasEntry = Boolean(pan.LatestEntryId);
     const isAlert = pan.LatestValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(pan.LatestValidationStatus);
-    const wNum = Number(isSupervisor ? (pan.SupWidthM ?? 0) : (pan.SupWidthM ?? pan.PanWidthM ?? 0));
-    const hNum = Number(isSupervisor ? (pan.SupHeightM ?? 0) : (pan.SupHeightM ?? pan.PanHeightM ?? 0));
-    const dynamicWidth = wNum > 0 ? Math.max(92, Math.min(165, Math.round(78 + wNum * 0.9))) : 102;
-    const dynamicHeight = hNum > 0 ? Math.max(54, Math.min(105, Math.round(46 + hNum * 0.45))) : 58;
-
-    const tileBorder = showValidationColors && hasEntry
-      ? (isAlert ? '2px solid #dc2626' : '2px solid #16a34a')
-      : (hasEntry ? '1.5px solid #0f2942' : (!isSupervisor && hasDim ? '1.5px solid #cbd5e1' : '1.5px dashed #cbd5e1'));
-    const tileBg = showValidationColors && hasEntry
-      ? (isAlert ? '#fef2f2' : '#f0fdf4')
-      : '#ffffff';
+    const healthClass = showValidationColors
+      ? (isAlert || !hasEntry
+        ? 'vp-cell-invalid'
+        : (!isPatthy ? 'vp-cell-theppam' : 'vp-cell-patthy'))
+      : (!isPatthy ? 'vp-cell-theppam' : 'vp-cell-patthy');
+    const healthLabel = showValidationColors
+      ? (isAlert ? 'Notice' : (!hasEntry ? 'Notice (No Daily Entry)' : 'Submitted / OK'))
+      : (hasEntry ? 'Entered' : 'Pending Entry');
 
     return (
       <button
         key={pan.SaltpanId}
         type="button"
         onClick={() => openPanPopup(pan)}
-        title={`${pan.PanNumber} — ${pan.PanName}`}
-        style={{
-          width: dynamicWidth,
-          minHeight: dynamicHeight,
-          textAlign: 'left',
-          padding: '5px 7px',
-          borderRadius: 7,
-          border: tileBorder,
-          background: tileBg,
-          boxShadow: '0 1px 2px rgba(15, 23, 42, 0.05)',
-          cursor: 'pointer',
-          display: 'flex',
-          flexDirection: 'column',
-          justifyContent: 'space-between',
-          gap: 2,
-          transition: 'all 0.15s ease',
-        }}
+        className={`vp-cell ${healthClass}`}
+        title={`${fullName} (${healthLabel}) — Click to ${isSupervisor ? 'enter details' : 'view / configure'}`}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: 2 }}>
-          <span style={{ fontSize: 10, fontWeight: 700, color: isPatthy ? '#b45309' : '#0f766e', whiteSpace: 'nowrap' }}>
-            {isPatthy ? `P#${idx + 1}` : `T#${idx + 1}`}
-          </span>
-          <div style={{ display: 'flex', gap: 2 }}>
-            {hasEntry && (!showValidationColors ? (
-              <span style={{ fontSize: 8, fontWeight: 700, padding: '1px 4px', borderRadius: 999, background: '#e2e8f0', color: '#0f172a' }}>
-                Done
-              </span>
-            ) : isAlert ? (
-              <span style={{ fontSize: 8, fontWeight: 800, padding: '1px 4px', borderRadius: 999, background: '#fee2e2', color: '#991b1b', border: '1px solid #dc2626' }}>
-                X
-              </span>
-            ) : (
-              <span style={{ fontSize: 8, fontWeight: 800, padding: '1px 4px', borderRadius: 999, background: '#dcfce7', color: '#166534', border: '1px solid #16a34a' }}>
-                OK
-              </span>
-            ))}
-          </div>
-        </div>
-        <div style={{ fontSize: 8.5, color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%' }}>
-          {pan.WaterSupplyDone ? `W:Done` : 'W:No'}{pan.Latitude != null ? ' · GPS' : ''}
-        </div>
-        {isPatthy && pan.ExpectedHarvestDate && (() => {
-          const harvStr = String(pan.ExpectedHarvestDate).slice(0, 10);
-          const todayStr = new Date().toISOString().slice(0, 10);
-          const isHarvestDay = harvStr === todayStr;
-          return isHarvestDay ? (
-            <div style={{ fontSize: 8, fontWeight: 700, color: '#b45309' }}>HARVEST!</div>
-          ) : null;
-        })()}
-        {!isSupervisor && hasDim && (
-          <div style={{ fontSize: 8.5, fontWeight: 600, color: '#0f172a', whiteSpace: 'nowrap' }}>
-            {pan.PanWidthM}×{pan.PanHeightM}m
-          </div>
-        )}
-        {hasEntry && (
-          <div style={{ fontSize: 8.5, color: '#334155', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%' }}>
-            {pan.LatestDensity ?? '-'}°Bé · {pan.LatestSaltMT ?? 0}MT
-          </div>
-        )}
+        <span className="vp-cell-code">
+          {shortCode}{hasEntry ? ' ✓' : ''}
+        </span>
       </button>
     );
   };
@@ -588,32 +638,58 @@ export default function PanDataPage() {
 
       {isSupervisor && (() => {
         const todayStr = new Date().toISOString().slice(0, 10);
-        const dueHarvestPans = Object.values(plotPansMap)
-          .flat()
-          .filter((p) => {
-            if (p.PanCategory !== 'PATTHY' || !p.WaterSupplyDone || !p.ExpectedHarvestDate) return false;
-            return String(p.ExpectedHarvestDate).slice(0, 10) === todayStr;
-          });
-        if (dueHarvestPans.length === 0) return null;
+        const allAssignedPans = Object.values(plotPansMap).flat();
+        const dueHarvestPans = allAssignedPans.filter((p) => {
+          if (p.PanCategory !== 'PATTHY' || !p.WaterSupplyDone || !p.ExpectedHarvestDate) return false;
+          return String(p.ExpectedHarvestDate).slice(0, 10) === todayStr;
+        });
+        const dueIntervalPans = allAssignedPans.filter((p) => {
+          if (!p.LastIntervalEntryDate || !p.NextIntervalDueDate) return true;
+          return String(p.NextIntervalDueDate).slice(0, 10) <= todayStr;
+        });
         return (
-          <div className="card" style={{ padding: 14, background: '#fffbeb', border: '1.5px solid #f59e0b' }}>
-            <div style={{ fontWeight: 700, fontSize: 13, color: '#92400e', marginBottom: 6 }}>
-              15-Day Salt Harvest Reminder Today ({dueHarvestPans.length} Patthy Pan{dueHarvestPans.length > 1 ? 's' : ''} Ready for Harvest Today)
-            </div>
-            <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
-              {dueHarvestPans.map((p) => (
-                <button
-                  key={p.SaltpanId}
-                  type="button"
-                  onClick={() => openPanPopup(p)}
-                  className="btn btn-sm"
-                  style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', fontSize: 11 }}
-                >
-                  {p.Location} · {p.PanNumber} (Harvest: {String(p.ExpectedHarvestDate).slice(0, 10)})
-                </button>
-              ))}
-            </div>
-          </div>
+          <>
+            {dueHarvestPans.length > 0 && (
+              <div className="card" style={{ padding: 14, background: '#fffbeb', border: '1.5px solid #f59e0b' }}>
+                <div style={{ fontWeight: 700, fontSize: 13, color: '#92400e', marginBottom: 6 }}>
+                  15-Day Salt Harvest Reminder Today ({dueHarvestPans.length} Patthy Pan{dueHarvestPans.length > 1 ? 's' : ''} Ready for Harvest Today)
+                </div>
+                <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                  {dueHarvestPans.map((p) => (
+                    <button
+                      key={p.SaltpanId}
+                      type="button"
+                      onClick={() => openPanPopup(p, 'DAILY')}
+                      className="btn btn-sm"
+                      style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', fontSize: 11 }}
+                    >
+                      {p.Location} · {p.PanNumber} (Harvest: {String(p.ExpectedHarvestDate).slice(0, 10)})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {dueIntervalPans.length > 0 && (
+              <div className="card" style={{ padding: 14, background: '#eff6ff', border: '1.5px solid #3b82f6' }}>
+                <div style={{ fontWeight: 700, fontSize: 13, color: '#1e40af', marginBottom: 6 }}>
+                  7-Day Interval Entry Reminder ({dueIntervalPans.length} Pan{dueIntervalPans.length > 1 ? 's' : ''} due for Length, Width &amp; Temperature)
+                </div>
+                <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                  {dueIntervalPans.slice(0, 12).map((p) => (
+                    <button
+                      key={p.SaltpanId}
+                      type="button"
+                      onClick={() => openPanPopup(p, 'INTERVAL')}
+                      className="btn btn-sm"
+                      style={{ background: '#dbeafe', color: '#1e40af', border: '1px solid #60a5fa', fontSize: 11 }}
+                    >
+                      {p.Location} · {p.PanNumber} ({p.NextIntervalDueDate ? `Due: ${String(p.NextIntervalDueDate).slice(0, 10)}` : 'Interval Pending'})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </>
         );
       })()}
 
@@ -678,22 +754,9 @@ export default function PanDataPage() {
         </form>
       )}
 
-      {areas.length > 0 && (
-        <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
-          {areas.map((a) => (
-            <button key={a} type="button" className={`btn btn-sm ${selectedAreaView === a ? 'btn-primary' : 'btn-outline'}`} onClick={() => setSelectedAreaView(a)}>
-              {a}
-            </button>
-          ))}
-          <button type="button" className={`btn btn-sm ${selectedAreaView === '__ALL__' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setSelectedAreaView('__ALL__')}>
-            All Areas ({plots.length} Plots)
-          </button>
-        </div>
-      )}
-
       {loading ? (
         <div className="card" style={{ padding: 32, textAlign: 'center' }}>Loading visual pan grids...</div>
-      ) : visiblePlots.length === 0 ? (
+      ) : plots.length === 0 ? (
         <div className="card" style={{ padding: 36, textAlign: 'center', color: '#64748b' }}>
           <Grid size={36} style={{ margin: '0 auto 10px', opacity: 0.5 }} />
           <div style={{ fontWeight: 600 }}>No Pan Data Available</div>
@@ -704,65 +767,212 @@ export default function PanDataPage() {
           </div>
         </div>
       ) : (
-        visiblePlots.map((plot) => {
-          const allPans = plotPansMap[plot.PlotId] || [];
-          const patthyPans = allPans.filter((p) => p.PanCategory === 'PATTHY');
-          const theppamPans = allPans.filter((p) => p.PanCategory === 'THEPPAM');
-
-          return (
-            <div key={plot.PlotId} className="card" style={{ padding: 18 }}>
-              <div className="flex-gap" style={{ justifyContent: 'space-between', marginBottom: 14, borderBottom: '1px solid #e2e8f0', paddingBottom: 10 }}>
-                <div>
-                  <span style={{ fontSize: 12, fontWeight: 700, color: '#0d9488', textTransform: 'uppercase' }}>{plot.LocationCode}</span>
-                  <h3 style={{ margin: '2px 0 0', fontSize: 17, fontWeight: 700 }}>
-                    <Layers size={16} style={{ display: 'inline', marginRight: 6 }} />
-                    {plot.PlotName}
-                  </h3>
-                </div>
-                <div className="flex-gap">
-                  <span style={{ fontSize: 12, background: '#fef3c7', color: '#92400e', padding: '4px 10px', borderRadius: 8, fontWeight: 600 }}>
-                    Patthy: {patthyPans.length}
-                  </span>
-                  <span style={{ fontSize: 12, background: '#ccfbf1', color: '#115e59', padding: '4px 10px', borderRadius: 8, fontWeight: 600 }}>
-                    Theppam: {theppamPans.length}
-                  </span>
-                  {isManager && (
-                    <>
-                      <button type="button" className="btn btn-outline btn-sm" onClick={() => setActiveAreaForSetup(plot.LocationCode)}>
-                        <Plus size={13} /> Add More Plots
-                      </button>
-                      <button type="button" className="btn btn-danger btn-sm" onClick={() => setDeleteTarget(plot)}>
-                        <Trash2 size={13} /> Delete
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {theppamPans.length > 0 && (
-                <div style={{ marginBottom: 10 }}>
-                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#0f766e', marginBottom: 6 }}>
-                    1. THEPPAM GRID ({theppamPans.length})
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {theppamPans.map((pan, i) => renderTile(pan, i, false))}
-                  </div>
-                </div>
-              )}
-
-              {patthyPans.length > 0 && (
-                <div>
-                  <div style={{ fontSize: 11.5, fontWeight: 700, color: '#b45309', marginBottom: 6 }}>
-                    2. PATTHY GRID ({patthyPans.length})
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {patthyPans.map((pan, i) => renderTile(pan, i, true))}
-                  </div>
+        <div className="space-y-4">
+          {/* 1. All Areas Strip (matching Reference Layout) */}
+          <div className="card">
+            <div className="card-header" style={{ padding: '8px 12px' }}>
+              <span className="card-title"><Layers size={15} /> All Areas</span>
+              {showValidationColors && (
+                <div className="area-legend-inline">
+                  <span className="plot-legend-item is-green"><i /> OK</span>
+                  <span className="plot-legend-item is-yellow"><i /> Warning</span>
+                  <span className="plot-legend-item is-red"><i /> Invalid</span>
                 </div>
               )}
             </div>
-          );
-        })
+            <div className="card-body" style={{ padding: '8px 10px' }}>
+              <div className="dash-area-grid">
+                {areaSummaries.map((a) => {
+                  const areaDisplayName = a.areaName && a.areaName !== a.areaCode
+                    ? `${a.areaCode} — ${a.areaName}`
+                    : a.areaCode;
+                  const areaHealthClass = showValidationColors
+                    ? (a.areaHealthStatus === 'RED'
+                      ? 'area-red'
+                      : a.areaHealthStatus === 'YELLOW'
+                        ? 'area-yellow'
+                        : 'area-green')
+                    : '';
+                  return (
+                    <button
+                      key={a.areaCode}
+                      type="button"
+                      className={`dash-area-tile dash-area-name-tile ${areaHealthClass} ${activeAreaCode === a.areaCode ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setSelectedAreaView(a.areaCode);
+                        const firstPlot = a.plots[0];
+                        setSelectedPlotId(firstPlot ? firstPlot.PlotId : null);
+                      }}
+                      title={showValidationColors ? `${areaDisplayName}: ${a.areaStatusReason}` : areaDisplayName}
+                    >
+                      <span className="dash-area-code">{areaDisplayName}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* 2. Selected Area Plots Card (Matching Reference Pic) */}
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title"><MapPin size={15} /> {activeAreaCode} — Plots ({areaPlots.length})</span>
+              {isManager && activeAreaCode && (
+                <button type="button" className="btn btn-outline btn-sm" onClick={() => setActiveAreaForSetup(activeAreaCode)}>
+                  <Plus size={13} /> Add More Plots
+                </button>
+              )}
+            </div>
+            <div className="card-body space-y-3">
+              {showValidationColors && (
+                <div className="plot-legend-strip">
+                  <span className="plot-legend-item is-green"><i /> All OK</span>
+                  <span className="plot-legend-item is-yellow"><i /> Warning (Manager Unapproved / Machinery Maint.)</span>
+                  <span className="plot-legend-item is-red"><i /> Supervisor Invalidation</span>
+                </div>
+              )}
+
+              <div className="dash-plot-grid">
+                {areaPlots.map((pl) => {
+                  const statusClass = showValidationColors
+                    ? (pl.PlotHealthStatus === 'RED'
+                      ? 'plot-red'
+                      : pl.PlotHealthStatus === 'YELLOW'
+                        ? 'plot-yellow'
+                        : 'plot-green')
+                    : '';
+                  const isPlotSelected = Number(activePlot?.PlotId) === Number(pl.PlotId);
+                  return (
+                    <button
+                      key={pl.PlotId}
+                      type="button"
+                      className={`dash-plot-tile ${statusClass} ${isPlotSelected ? 'is-active' : ''}`}
+                      onClick={() => setSelectedPlotId(pl.PlotId)}
+                      title={showValidationColors ? (pl.StatusReason || 'All OK') : `Open ${pl.PlotName} grid`}
+                    >
+                      <div className="dash-area-tile-top">
+                        <span className="dash-plot-name">{pl.PlotName}</span>
+                        {showValidationColors ? (
+                          <span className={`plot-status-pill ${statusClass}`}>
+                            {pl.PlotHealthStatus === 'RED'
+                              ? 'Invalid'
+                              : pl.PlotHealthStatus === 'YELLOW'
+                                ? 'Warning'
+                                : 'OK'}
+                          </span>
+                        ) : (
+                          <span className="dash-area-badge">P:{pl.PatthyCount ?? 0} · T:{pl.TheppamCount ?? 0}</span>
+                        )}
+                      </div>
+                      <div className="plot-status-reason">
+                        {showValidationColors
+                          ? (pl.StatusReason || 'All OK')
+                          : `Click to enter daily readings (${(pl.PatthyCount ?? 0) + (pl.TheppamCount ?? 0)} pans)`}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Selected Plot Animated Virtual Grid (Entry by Supervisor / View & Configure by Manager & MD) */}
+          {activePlot && (() => {
+            const allPans = plotPansMap[activePlot.PlotId] || [];
+            const theppamPans = sortAscending(allPans.filter((p) => p.PanCategory === 'THEPPAM'));
+            const patthyPans = sortAscending(allPans.filter((p) => p.PanCategory !== 'THEPPAM'));
+            const tRows = Math.ceil(theppamPans.length / 4);
+            const pRows = Math.ceil(patthyPans.length / 4);
+            const totalRows = Math.max(1, tRows + pRows);
+            const targetPx = Math.max(18, Math.min(34, Math.floor(420 / totalRows)));
+            const fontPx = targetPx < 22 ? 10.5 : 12;
+
+            return (
+              <div className="card">
+                <div className="card-header">
+                  <div>
+                    <span className="card-title">
+                      <Grid size={15} /> {activePlot.LocationCode} — {activePlot.PlotName} (Animated Saltpan Grid)
+                    </span>
+                    <div style={{ fontSize: 12, color: 'var(--color-text-muted)', marginTop: 2 }}>
+                      {isSupervisor
+                        ? 'Click any Theppam (T) or Patthy (P) cell to submit / update daily measurements and camera GPS photos.'
+                        : 'Click any Theppam (T) or Patthy (P) cell to view Supervisor records, photos & GPS, or set Manager targets.'}
+                    </div>
+                  </div>
+                  <div className="flex-gap">
+                    {isManager && (
+                      <button type="button" className="btn btn-danger btn-sm" onClick={() => setDeleteTarget(activePlot)}>
+                        <Trash2 size={13} /> Delete Plot
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="card-body">
+                  {allPans.length === 0 ? (
+                    <div className="state-box-sm">No Theppam or Patthy pans found for this plot.</div>
+                  ) : (
+                    <div>
+                      <div className="vp-top-meta">
+                        <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                          {theppamPans.length > 0 && (
+                            <span className="vp-meta-tag is-theppam">THEPPAM: T1–T{theppamPans.length}</span>
+                          )}
+                          {patthyPans.length > 0 && (
+                            <span className="vp-meta-tag is-patthy">PATTHY: P1–P{patthyPans.length}</span>
+                          )}
+                        </div>
+                        <div className="area-legend-inline">
+                          {showValidationColors ? (
+                            <>
+                              <span className="plot-legend-item is-green"><i /> OK / Submitted</span>
+                              <span className="plot-legend-item is-red"><i /> Invalid</span>
+                            </>
+                          ) : (
+                            <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>
+                              ✓ indicates entry submitted
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div
+                        className="vp-basin"
+                        style={{
+                          '--vp-cell-h': `min(${targetPx}px, calc((100vh - 220px) / ${totalRows}))`,
+                          '--vp-cell-font': `${fontPx}px`,
+                        }}
+                      >
+                        {theppamPans.length > 0 && (
+                          <div className="vp-zone vp-zone-theppam">
+                            <div className="vp-grid-4">
+                              {theppamPans.map((pan, i) => renderAnimatedPanCell(pan, i, false))}
+                              {Array.from({ length: (4 - (theppamPans.length % 4)) % 4 }).map((_, idx) => (
+                                <div key={`t-pad-${idx}`} className="vp-cell vp-cell-empty is-theppam" />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {patthyPans.length > 0 && (
+                          <div className={`vp-zone vp-zone-patthy ${theppamPans.length > 0 ? 'has-merged-seam' : ''}`}>
+                            <div className="vp-grid-4">
+                              {patthyPans.map((pan, i) => renderAnimatedPanCell(pan, i, true))}
+                              {Array.from({ length: (4 - (patthyPans.length % 4)) % 4 }).map((_, idx) => (
+                                <div key={`p-pad-${idx}`} className="vp-cell vp-cell-empty is-patthy" />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
       )}
 
       {/* Popup Modal on Tile Click (All Roles) */}
@@ -782,7 +992,6 @@ export default function PanDataPage() {
                   {' · '}Vertical Lines: <strong>{selectedPan?.VerticalLines ?? '—'}</strong> · Horizontal Lines: <strong>{selectedPan?.HorizontalLines ?? '—'}</strong>
                 </>
               )}
-              {' · '}Water Level Target: <strong>{selectedPan?.WaterLevelMinCm ?? '—'} – {selectedPan?.WaterLevelMaxCm ?? '—'} cm</strong>
             </div>
           )}
 
@@ -828,27 +1037,67 @@ export default function PanDataPage() {
               </div>
             )}
             {canRegisterGps && (
-              <div className="flex-gap">
-                <button type="button" className="btn btn-outline btn-sm" disabled={gpsState.capturing || saving} onClick={handleCaptureGps}>
-                  <MapPin size={13} /> {gpsState.capturing ? 'Capturing GPS...' : 'Capture Current GPS Location'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={!gpsState.latitude || !gpsState.longitude || gpsState.status === 'Registered' || saving}
-                  onClick={handleRegisterGps}
-                >
-                  {gpsState.status === 'Registered' ? 'Already Registered' : 'Register Location'}
-                </button>
-              </div>
+              editingGps ? (
+                <div className="flex-gap">
+                  <button type="button" className="btn btn-outline btn-sm" disabled={gpsState.capturing || saving} onClick={handleCaptureGps}>
+                    <MapPin size={13} /> {gpsState.capturing ? 'Capturing GPS...' : 'Capture Current GPS Location'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={!gpsState.latitude || !gpsState.longitude || saving}
+                    onClick={async () => { await handleRegisterGps(); setEditingGps(false); }}
+                  >
+                    Register Location
+                  </button>
+                  {selectedPan?.Latitude != null && (
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingGps(false)}>Cancel</button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex-gap">
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingGps(true)}>
+                    <Edit3 size={13} /> Edit GPS
+                  </button>
+                </div>
+              )
             )}
           </div>
 
-          {/* Manager Form */}
+          {/* Alter Pan Name (Manager & MD) */}
+          {canRegisterGps && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!alterPanName.trim() || saving) return;
+                setSaving(true);
+                try {
+                  await axiosClient.put(`/location-plots/pan-name/${selectedPan.SaltpanId}`, { panName: alterPanName.trim() });
+                  toastRef.current.success('Pan name updated');
+                  setSelectedPan(null);
+                  await loadData();
+                } catch (err) {
+                  toastRef.current.error(getErrorMessage(err));
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              style={{ padding: 10, border: '1px solid #cbd5e1', borderRadius: 8, display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}
+            >
+              <div className="form-group" style={{ flex: 1, minWidth: 200 }}>
+                <label className="form-label">Alter {isTheppamPan ? 'Theppam' : 'Patthy'} Name</label>
+                <input className="form-control" required value={alterPanName} onChange={(e) => setAlterPanName(e.target.value)} />
+              </div>
+              <button type="submit" className="btn btn-outline btn-sm" disabled={saving}>Save Name</button>
+            </form>
+          )}
+
+          {/* Manager Form (One-time set, then Edit button) */}
           {isManager && (
-            <form onSubmit={handleSaveDimensions} style={{ padding: 12, border: '1px solid #cbd5e1', borderRadius: 8 }}>
+            editingDim ? (
+              <form onSubmit={handleSaveDimensions} style={{ padding: 12, border: '1px solid #cbd5e1', borderRadius: 8 }}>
               <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10 }}>
-                Manager — Set Width, Height{isTheppamPan ? '' : ', Line Counts'} &amp; Water Level Target
+                Manager — Set Width, Height{isTheppamPan ? '' : ' & Line Counts'}
               </div>
               <div className="form-grid mb-3">
                 <div className="form-group">
@@ -871,169 +1120,226 @@ export default function PanDataPage() {
                     </div>
                   </>
                 )}
-                <div className="form-group">
-                  <label className="form-label">Target Water Level Min (cm) *</label>
-                  <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 10" value={dimForm.waterLevelMinCm} onChange={(e) => setDimForm({ ...dimForm, waterLevelMinCm: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Target Water Level Max (cm) *</label>
-                  <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 25" value={dimForm.waterLevelMaxCm} onChange={(e) => setDimForm({ ...dimForm, waterLevelMaxCm: e.target.value })} />
-                </div>
               </div>
               <div className="flex-gap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
                   <input type="checkbox" checked={dimForm.applyToPlot} onChange={(e) => setDimForm({ ...dimForm, applyToPlot: e.target.checked })} />
                   Apply to all {selectedPan?.PanCategory} in this Plot
                 </label>
-                <button type="submit" className="btn btn-teal btn-sm" disabled={saving}>{saving ? 'Saving...' : 'Save Target'}</button>
+                <div className="flex-gap">
+                  {selectedPan?.PanWidthM && selectedPan?.PanHeightM && (
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingDim(false)}>Cancel</button>
+                  )}
+                  <button type="submit" className="btn btn-teal btn-sm" disabled={saving}>{saving ? 'Saving...' : 'Save Target'}</button>
+                </div>
               </div>
             </form>
+            ) : (
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingDim(true)}>
+                  <Edit3 size={13} /> Edit Width / Height{isTheppamPan ? '' : ' / Lines'}
+                </button>
+              </div>
+            )
           )}
 
-          {/* Supervisor Entry Form (Supports Edit for today's submitted entry) */}
-          {isSupervisor && (selectedPan?.LatestEntryId && !editingEntryId ? (
-            <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: 13, color: '#334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-              <div>
-                <strong>Today&apos;s Daily Pan Report Submitted</strong> — Click Edit to update today&apos;s readings.
+          {/* Supervisor Entry Section: Daily Entry vs 7-Day Interval Entry */}
+          {isSupervisor && (
+            <div className="space-y-3">
+              <div className="flex-gap" style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: 8 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${entryMode === 'DAILY' ? 'btn-teal' : 'btn-outline'}`}
+                  onClick={() => setEntryMode('DAILY')}
+                >
+                  1. Daily Entry
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${entryMode === 'INTERVAL' ? 'btn-primary' : 'btn-outline'}`}
+                  onClick={() => setEntryMode('INTERVAL')}
+                >
+                  2. Interval Entry (Once in 7 Days)
+                </button>
               </div>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingEntryId(selectedPan.LatestEntryId)}>
-                <Edit3 size={13} /> Edit Entry
-              </button>
+
+              {entryMode === 'DAILY' && (selectedPan?.LatestEntryId && !editingEntryId ? (
+                <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #cbd5e1', fontSize: 13, color: '#334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                  <div>
+                    <strong>Today&apos;s Daily Entry Submitted</strong> — Click Edit to update today&apos;s daily readings.
+                  </div>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingEntryId(selectedPan.LatestEntryId)}>
+                    <Edit3 size={13} /> Edit Daily Entry
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSaveSupervisorEntry} style={{ padding: 12, border: '1px solid #0d9488', borderRadius: 8 }}>
+                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10, color: '#0f766e' }}>
+                    Daily Entry — Readings &amp; Photo Evidence
+                  </div>
+                  <div className="form-grid mb-3">
+                    <div className="form-group">
+                      <label className="form-label">Entry Date *</label>
+                      <input type="date" required className="form-control" value={supForm.entryDate} onChange={(e) => setSupForm({ ...supForm, entryDate: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Salt Production (MT)</label>
+                      <input type="number" step="0.01" min="0" className="form-control" value={supForm.harvestedSaltMT} onChange={(e) => setSupForm({ ...supForm, harvestedSaltMT: e.target.value })} />
+                    </div>
+                    {!isTheppamPan && (
+                      <>
+                        <div className="form-group">
+                          <label className="form-label">Horizontal Lines</label>
+                          <input type="number" min="0" className="form-control" value={supForm.completedHorizontalLines} onChange={(e) => setSupForm({ ...supForm, completedHorizontalLines: e.target.value })} />
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label">Vertical Lines</label>
+                          <input type="number" min="0" className="form-control" value={supForm.completedVerticalLines} onChange={(e) => setSupForm({ ...supForm, completedVerticalLines: e.target.value })} />
+                        </div>
+                      </>
+                    )}
+                    <div className="form-group">
+                      <label className="form-label">Water Depth (cm) *</label>
+                      <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 15" value={supForm.waterLevelCm} onChange={(e) => setSupForm({ ...supForm, waterLevelCm: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Whether Water Is Supplied *</label>
+                      <select
+                        className="form-control"
+                        value={supForm.waterSupplyDone ? 'YES' : 'NO'}
+                        onChange={(e) => setSupForm({ ...supForm, waterSupplyDone: e.target.value === 'YES' })}
+                      >
+                        <option value="NO">No</option>
+                        <option value="YES">Yes (Water Supplied)</option>
+                      </select>
+                    </div>
+                    {supForm.waterSupplyDone && (
+                      <div className="form-group">
+                        <label className="form-label">Water Supplied Date *</label>
+                        <input
+                          type="date"
+                          className="form-control"
+                          required
+                          value={supForm.waterSuppliedDate}
+                          onChange={(e) => setSupForm({ ...supForm, waterSuppliedDate: e.target.value })}
+                        />
+                      </div>
+                    )}
+                    <div className="form-group">
+                      <label className="form-label">Gypsum Collected (MT)</label>
+                      <input type="number" step="0.01" min="0" className="form-control" value={supForm.gypsumMT} onChange={(e) => setSupForm({ ...supForm, gypsumMT: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Brine Density (°Bé) *</label>
+                      <input type="number" step="0.1" required className="form-control" value={supForm.currentDegree} onChange={(e) => setSupForm({ ...supForm, currentDegree: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Photo 1 (Density Evidence) *</label>
+                      <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => openCamera('densityPhotoUrl')}>
+                          <Camera size={13} /> Open Camera
+                        </button>
+                        <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
+                          Upload Photo
+                          <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'densityPhotoUrl')} />
+                        </label>
+                      </div>
+                      {supForm.densityPhotoUrl && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                          <img src={supForm.densityPhotoUrl} alt="Density preview" style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
+                          <span style={{ fontSize: 11, color: '#0369a1' }}>
+                            Uploaded {supForm.densityPhotoLat != null ? `(${supForm.densityPhotoLat}, ${supForm.densityPhotoLng})` : ''}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Photo 2 (Site / Temperature Evidence) *</label>
+                      <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => openCamera('temperaturePhotoUrl')}>
+                          <Camera size={13} /> Open Camera
+                        </button>
+                        <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
+                          Upload Photo
+                          <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'temperaturePhotoUrl')} />
+                        </label>
+                      </div>
+                      {supForm.temperaturePhotoUrl && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                          <img src={supForm.temperaturePhotoUrl} alt="Site photo preview" style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
+                          <span style={{ fontSize: 11, color: '#0369a1' }}>
+                            Uploaded {supForm.temperaturePhotoLat != null ? `(${supForm.temperaturePhotoLat}, ${supForm.temperaturePhotoLng})` : ''}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    {selectedPan?.PanCategory === 'PATTHY' && supForm.waterSupplyDone && supForm.waterSuppliedDate && (() => {
+                      const d = new Date(supForm.waterSuppliedDate);
+                      d.setUTCDate(d.getUTCDate() + 15);
+                      const harvStr = d.toISOString().slice(0, 10);
+                      return (
+                        <div className="form-group full" style={{ padding: '8px 12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: 8, fontSize: 12, color: '#92400e' }}>
+                          <strong>15-Day Salt Harvest Reminder Date:</strong> {harvStr} (15 days after {supForm.waterSuppliedDate})
+                        </div>
+                      );
+                    })()}
+                    <div className="form-group full">
+                      <label className="form-label">Remarks</label>
+                      <input className="form-control" value={supForm.remarks} onChange={(e) => setSupForm({ ...supForm, remarks: e.target.value })} />
+                    </div>
+                  </div>
+                  <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+                    <button type="submit" className="btn btn-teal" disabled={saving}>{saving ? 'Submitting...' : 'Submit Daily Entry'}</button>
+                  </div>
+                </form>
+              ))}
+
+              {entryMode === 'INTERVAL' && (selectedPan?.TodayIntervalEntryId && !editingIntervalEntryId ? (
+                <div style={{ padding: 12, borderRadius: 8, background: '#eff6ff', border: '1px solid #93c5fd', fontSize: 13, color: '#1e3a8a', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                  <div>
+                    <strong>Today&apos;s Interval Entry Submitted</strong> — Next 7-day reminder due: {selectedPan?.NextIntervalDueDate ? String(selectedPan.NextIntervalDueDate).slice(0, 10) : 'In 7 days'}.
+                  </div>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingIntervalEntryId(selectedPan.TodayIntervalEntryId)}>
+                    <Edit3 size={13} /> Edit Interval Entry
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSaveIntervalEntry} style={{ padding: 12, border: '1px solid #2563eb', borderRadius: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 700, fontSize: 13, color: '#1d4ed8' }}>
+                      Interval Entry (Once in 7 Days) — Dimensions &amp; Temperature
+                    </span>
+                    <span style={{ fontSize: 11.5, color: '#475569' }}>
+                      {selectedPan?.LastIntervalEntryDate
+                        ? `Last: ${String(selectedPan.LastIntervalEntryDate).slice(0, 10)} · Next Due: ${String(selectedPan.NextIntervalDueDate || '').slice(0, 10)}`
+                        : 'Reminded once every 7 days'}
+                    </span>
+                  </div>
+                  <div className="form-grid mb-3">
+                    <div className="form-group">
+                      <label className="form-label">Entry Date *</label>
+                      <input type="date" required className="form-control" value={intervalForm.entryDate} onChange={(e) => setIntervalForm({ ...intervalForm, entryDate: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Length (m) *</label>
+                      <input type="number" step="0.01" min="0.1" required className="form-control" value={intervalForm.panHeightM} onChange={(e) => setIntervalForm({ ...intervalForm, panHeightM: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Width (m) *</label>
+                      <input type="number" step="0.01" min="0.1" required className="form-control" value={intervalForm.panWidthM} onChange={(e) => setIntervalForm({ ...intervalForm, panWidthM: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Temperature (°C) *</label>
+                      <input type="number" step="0.1" required className="form-control" value={intervalForm.temperatureC} onChange={(e) => setIntervalForm({ ...intervalForm, temperatureC: e.target.value })} />
+                    </div>
+                  </div>
+                  <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+                    <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Submitting...' : 'Submit Interval Entry'}</button>
+                  </div>
+                </form>
+              ))}
             </div>
-          ) : (
-            <form onSubmit={handleSaveSupervisorEntry} style={{ padding: 12, border: '1px solid #0d9488', borderRadius: 8 }}>
-              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10, color: '#0f766e' }}>Supervisor — Enter Daily Pan Readings &amp; Photo Evidence</div>
-              <div className="form-grid mb-3">
-                <div className="form-group">
-                  <label className="form-label">Entry Date *</label>
-                  <input type="date" required className="form-control" value={supForm.entryDate} onChange={(e) => setSupForm({ ...supForm, entryDate: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Salt Production (MT)</label>
-                  <input type="number" step="0.01" min="0" className="form-control" value={supForm.harvestedSaltMT} onChange={(e) => setSupForm({ ...supForm, harvestedSaltMT: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Gypsum (MT)</label>
-                  <input type="number" step="0.01" min="0" className="form-control" value={supForm.gypsumMT} onChange={(e) => setSupForm({ ...supForm, gypsumMT: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Width (m) *</label>
-                  <input type="number" step="0.01" min="0.1" required className="form-control" value={supForm.panWidthM} onChange={(e) => setSupForm({ ...supForm, panWidthM: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Height (m) *</label>
-                  <input type="number" step="0.01" min="0.1" required className="form-control" value={supForm.panHeightM} onChange={(e) => setSupForm({ ...supForm, panHeightM: e.target.value })} />
-                </div>
-                {!isTheppamPan && (
-                  <>
-                    <div className="form-group">
-                      <label className="form-label">Vertical Lines</label>
-                      <input type="number" min="0" className="form-control" value={supForm.completedVerticalLines} onChange={(e) => setSupForm({ ...supForm, completedVerticalLines: e.target.value })} />
-                    </div>
-                    <div className="form-group">
-                      <label className="form-label">Horizontal Lines</label>
-                      <input type="number" min="0" className="form-control" value={supForm.completedHorizontalLines} onChange={(e) => setSupForm({ ...supForm, completedHorizontalLines: e.target.value })} />
-                    </div>
-                  </>
-                )}
-                <div className="form-group">
-                  <label className="form-label">Water Level (cm) *</label>
-                  <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 15" value={supForm.waterLevelCm} onChange={(e) => setSupForm({ ...supForm, waterLevelCm: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Water Supplied (KL)</label>
-                  <input type="number" step="0.1" min="0" className="form-control" placeholder="e.g. 120" value={supForm.waterInflowKL} onChange={(e) => setSupForm({ ...supForm, waterInflowKL: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Brine Density (°Bé) *</label>
-                  <input type="number" step="0.1" required className="form-control" value={supForm.currentDegree} onChange={(e) => setSupForm({ ...supForm, currentDegree: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Density Camera Photo *</label>
-                  <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => openCamera('densityPhotoUrl')}>
-                      <Camera size={13} /> Open Camera
-                    </button>
-                    <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
-                      Upload Photo
-                      <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'densityPhotoUrl')} />
-                    </label>
-                  </div>
-                  {supForm.densityPhotoUrl && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                      <img src={supForm.densityPhotoUrl} alt="Density preview" style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
-                      <span style={{ fontSize: 11, color: '#0369a1' }}>
-                        Uploaded {supForm.densityPhotoLat != null ? `(${supForm.densityPhotoLat}, ${supForm.densityPhotoLng})` : ''}
-                      </span>
-                    </div>
-                  )}
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Temperature (°C) *</label>
-                  <input type="number" step="0.1" required className="form-control" value={supForm.temperatureC} onChange={(e) => setSupForm({ ...supForm, temperatureC: e.target.value })} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Temperature Camera Photo *</label>
-                  <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => openCamera('temperaturePhotoUrl')}>
-                      <Camera size={13} /> Open Camera
-                    </button>
-                    <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
-                      Upload Photo
-                      <input type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'temperaturePhotoUrl')} />
-                    </label>
-                  </div>
-                  {supForm.temperaturePhotoUrl && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                      <img src={supForm.temperaturePhotoUrl} alt="Temperature preview" style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
-                      <span style={{ fontSize: 11, color: '#0369a1' }}>
-                        Uploaded {supForm.temperaturePhotoLat != null ? `(${supForm.temperaturePhotoLat}, ${supForm.temperaturePhotoLng})` : ''}
-                      </span>
-                    </div>
-                  )}
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Water Supply Done? *</label>
-                  <select
-                    className="form-control"
-                    value={supForm.waterSupplyDone ? 'YES' : 'NO'}
-                    onChange={(e) => setSupForm({ ...supForm, waterSupplyDone: e.target.value === 'YES' })}
-                  >
-                    <option value="NO">No</option>
-                    <option value="YES">Yes (Water Supplied)</option>
-                  </select>
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Water Supplied Date {supForm.waterSupplyDone ? '*' : ''}</label>
-                  <input
-                    type="date"
-                    className="form-control"
-                    required={supForm.waterSupplyDone}
-                    disabled={!supForm.waterSupplyDone}
-                    value={supForm.waterSuppliedDate}
-                    onChange={(e) => setSupForm({ ...supForm, waterSuppliedDate: e.target.value })}
-                  />
-                </div>
-                {selectedPan?.PanCategory === 'PATTHY' && supForm.waterSupplyDone && supForm.waterSuppliedDate && (() => {
-                  const d = new Date(supForm.waterSuppliedDate);
-                  d.setUTCDate(d.getUTCDate() + 15);
-                  const harvStr = d.toISOString().slice(0, 10);
-                  return (
-                    <div className="form-group full" style={{ padding: '8px 12px', background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: 8, fontSize: 12, color: '#92400e' }}>
-                      <strong>15-Day Salt Harvest Reminder Date:</strong> {harvStr} (15 days after {supForm.waterSuppliedDate})
-                    </div>
-                  );
-                })()}
-                <div className="form-group full">
-                  <label className="form-label">Remarks</label>
-                  <input className="form-control" value={supForm.remarks} onChange={(e) => setSupForm({ ...supForm, remarks: e.target.value })} />
-                </div>
-              </div>
-              <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
-                <button type="submit" className="btn btn-teal" disabled={saving}>{saving ? 'Submitting...' : 'Submit & Validate Entry'}</button>
-              </div>
-            </form>
-          ))}
+          )}
 
           {/* All Data Records & Photo Evidence (Visible to All Roles) */}
           <div>
@@ -1048,9 +1354,10 @@ export default function PanDataPage() {
                   <thead>
                     <tr>
                       <th>Date</th>
-                      <th>W × H</th>
+                      <th>Type</th>
+                      <th>L × W</th>
                       {!isTheppamPan && <th>V / H Lines</th>}
-                      <th>Water (cm / KL)</th>
+                      <th>Water Depth</th>
                       <th>Salt (MT)</th>
                       <th>Gypsum (MT)</th>
                       <th>Density &amp; Photo</th>
@@ -1067,9 +1374,14 @@ export default function PanDataPage() {
                           style={showValidationColors ? { background: recAlert ? '#fef2f2' : '#f0fdf4' } : undefined}
                         >
                           <td>{String(rec.EntryDate).slice(0, 10)}</td>
-                          <td>{rec.PanWidthM ?? '-'} × {rec.PanHeightM ?? '-'}</td>
+                          <td>
+                            <span className={`status-badge ${rec.EntryType === 'INTERVAL' ? 'badge-info' : 'badge-neutral'}`} style={{ fontSize: 10 }}>
+                              {rec.EntryType || 'DAILY'}
+                            </span>
+                          </td>
+                          <td>{rec.PanHeightM ?? '-'} × {rec.PanWidthM ?? '-'}</td>
                           {!isTheppamPan && <td>{rec.CompletedVerticalLines ?? '-'} / {rec.CompletedHorizontalLines ?? '-'}</td>}
-                          <td>{rec.WaterLevelCm ?? '-'} cm{rec.WaterInflowKL != null ? ` / ${rec.WaterInflowKL} KL` : ''}</td>
+                          <td>{rec.WaterDepth ?? rec.WaterLevelCm ?? '-'} cm</td>
                           <td>{rec.HarvestedSaltMT ?? '-'}</td>
                           <td>{rec.GypsumCollectedMT ?? '-'}</td>
                           <td>

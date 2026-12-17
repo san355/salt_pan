@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Edit3, Plus, Trash2 } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -10,33 +9,6 @@ import PageHeader from '../components/PageHeader';
 import StatusBadge from '../components/StatusBadge';
 import { formatDate, formatNumber, todayIso } from '../utils/formatters';
 
-const emptyForm = (entryDate, plot) => {
-  const savedToday = Boolean(plot.HasEntryForSelectedDate);
-  return {
-    plotId: plot.PlotId,
-    entryDate,
-    patthyCount: savedToday ? String(plot.PatthyCount ?? '') : '',
-    theppamCount: savedToday ? String(plot.TheppamCount ?? '') : '',
-    panHeightM: savedToday ? String(plot.PanHeightM ?? plot.MasterPanHeightM ?? 100) : String(plot.MasterPanHeightM ?? 100),
-    panWidthM: savedToday ? String(plot.PanWidthM ?? plot.MasterPanWidthM ?? 40) : String(plot.MasterPanWidthM ?? 40),
-    verticalLineWorkerCount: savedToday ? String(plot.VerticalLineWorkerCount ?? '') : '',
-    horizontalLineWorkerCount: savedToday ? String(plot.HorizontalLineWorkerCount ?? '') : '',
-    patthyTemperatureC: savedToday ? String(plot.PatthyTemperatureC ?? '') : '',
-    theppamTemperatureC: savedToday ? String(plot.TheppamTemperatureC ?? '') : '',
-    waterFlowStatus: savedToday && plot.WaterFlowStatus !== null && plot.WaterFlowStatus !== undefined
-      ? plot.WaterFlowStatus ? 'FLOWING' : 'NOT_FLOWING'
-      : '',
-    harvestCompleted: savedToday ? Boolean(plot.HarvestCompleted) : false,
-    brineLevelCm: savedToday ? String(plot.BrineLevelCm ?? '') : '',
-    brineDensityBe: savedToday ? String(plot.BrineDensityBe ?? '') : '',
-    temperatureC: savedToday ? String(plot.TemperatureC ?? '') : '',
-    panCondition: savedToday ? plot.PanCondition : 'GOOD',
-    saltProductionMT: savedToday ? String(plot.SaltProductionMT ?? 0) : '0',
-    gypsumCollectedMT: savedToday ? String(plot.GypsumCollectedMT ?? 0) : '0',
-    remarks: savedToday ? plot.EntryRemarks || '' : '',
-  };
-};
-
 const showValue = (value, digits = 0) => (
   value === null || value === undefined || value === '' ? '—' : formatNumber(value, digits)
 );
@@ -46,15 +18,14 @@ export default function PlotWiseEntriesPage() {
   const { toast } = useToast();
   const toastRef = useRef(toast);
   const isSupervisor = user?.role === 'SUPERVISOR';
-  const [entryDate, setEntryDate] = useState(todayIso());
+  const [entryDate] = useState(todayIso());
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [plots, setPlots] = useState([]);
-  const [locations, setLocations] = useState([]);
   const [alerts, setAlerts] = useState([]);
+  const [reminders, setReminders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [formOpen, setFormOpen] = useState(false);
-  const [entryMode, setEntryMode] = useState('PATTHY'); // 'PATTHY' | 'THEPPAM'
-  const [entryTab, setEntryTab] = useState('all'); // 'all' | 'patthy' | 'theppam'
+  const [entryMode] = useState('PATTHY'); // 'PATTHY' | 'THEPPAM'
   const [form, setForm] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -64,21 +35,32 @@ export default function PlotWiseEntriesPage() {
   useEffect(() => {
     let active = true;
     const alertRequest = axiosClient.get('/location-plots/invalid-alerts');
+    const reminderRequest = isSupervisor
+      ? axiosClient.get('/dashboard/supervisor').catch(() => ({ data: { data: { alertReminders: [] } } }))
+      : axiosClient.get('/notifications?limit=50').catch(() => ({ data: { data: [] } }));
     const dataRequest = isSupervisor
-      ? Promise.all([axiosClient.get(`/location-plots?date=${entryDate}`), alertRequest])
-      : Promise.all([alertRequest]);
+      ? Promise.all([axiosClient.get(`/location-plots?date=${entryDate}`), alertRequest, reminderRequest])
+      : Promise.all([alertRequest, reminderRequest]);
 
     dataRequest
       .then((responses) => {
         if (!active) return;
         if (isSupervisor) {
           setPlots(responses[0].data.data.plots || []);
-          setLocations(responses[0].data.data.locations || []);
           setAlerts(responses[1].data.data || []);
+          setReminders(responses[2].data?.data?.alertReminders || []);
         } else {
           setAlerts(responses[0].data.data || []);
+          const notifs = responses[1].data?.data || [];
+          setReminders(notifs.map((n) => ({
+            Key: `NTF-${n.NotificationId}`,
+            Category: n.NotificationType || 'Reminder',
+            Title: n.Title,
+            Message: n.Message,
+            Severity: n.NotificationType?.includes('CRITICAL') ? 'CRITICAL' : 'INFO',
+            Date: n.CreatedAt,
+          })));
           setPlots([]);
-          setLocations([]);
         }
       })
       .catch((error) => {
@@ -94,12 +76,6 @@ export default function PlotWiseEntriesPage() {
   const refreshData = () => {
     setLoading(true);
     setRefreshVersion((version) => version + 1);
-  };
-
-  const openEntry = (plot, mode = 'PATTHY') => {
-    setEntryMode(mode);
-    setForm(emptyForm(entryDate, plot));
-    setFormOpen(true);
   };
 
   const saveEntry = async (event) => {
@@ -155,62 +131,6 @@ export default function PlotWiseEntriesPage() {
     }
   };
 
-  const entryColumns = [
-    { key: 'LocationCode', label: 'Location' },
-    { key: 'PlotName', label: 'Plot' },
-    {
-      key: 'PatthyCount',
-      label: 'Patthy / expected',
-      render: (row) => `${showValue(row.PatthyCount)} / ${showValue(row.MasterPatthyCount)}`,
-    },
-    {
-      key: 'TheppamCount',
-      label: 'Theppam / expected',
-      render: (row) => `${showValue(row.TheppamCount)} / ${showValue(row.MasterTheppamCount)}${row.TheppamHasStar ? '*' : ''}`,
-    },
-    { key: 'PanHeightM', label: 'Height (m)', render: (row) => showValue(row.PanHeightM, 2) },
-    { key: 'PanWidthM', label: 'Width (m)', render: (row) => showValue(row.PanWidthM, 2) },
-    { key: 'VerticalLineWorkerCount', label: 'Vertical workers', render: (row) => showValue(row.VerticalLineWorkerCount) },
-    { key: 'HorizontalLineWorkerCount', label: 'Horizontal workers', render: (row) => showValue(row.HorizontalLineWorkerCount) },
-    { key: 'PatthyTemperatureC', label: 'Patthy temp (°C)', render: (row) => showValue(row.PatthyTemperatureC, 1) },
-    { key: 'TheppamTemperatureC', label: 'Theppam temp (°C)', render: (row) => showValue(row.TheppamTemperatureC, 1) },
-    { key: 'BrineDensityBe', label: 'Density (°Bé)', render: (row) => row.HasEntryForSelectedDate ? showValue(row.BrineDensityBe, 2) : '—' },
-    { key: 'BrineLevelCm', label: 'Brine (cm)', render: (row) => row.HasEntryForSelectedDate ? showValue(row.BrineLevelCm, 2) : '—' },
-    { key: 'WaterFlowStatus', label: 'Water flow', render: (row) => row.WaterFlowStatus === null || row.WaterFlowStatus === undefined ? '—' : row.WaterFlowStatus ? 'Flowing' : 'Not flowing' },
-    {
-      key: 'entryStatus',
-      label: 'Entry status',
-      render: (row) => row.HasEntryForSelectedDate
-        ? <StatusBadge status={row.IsInvalidData ? 'HIGH' : 'ACTIVE'} />
-        : <span className="text-muted">Not entered</span>,
-    },
-    {
-      key: 'actions',
-      label: 'Actions',
-      render: (row) => (
-        <div className="flex-gap">
-          {(entryTab === 'all' || entryTab === 'patthy') && (
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => openEntry(row, 'PATTHY')}>
-              {row.HasEntryForSelectedDate ? <Edit3 size={13} /> : <Plus size={13} />}
-              {row.HasEntryForSelectedDate ? 'Edit Patthy' : 'Patthy Entry'}
-            </button>
-          )}
-          {(entryTab === 'all' || entryTab === 'theppam') && row.HasTheppamData && (
-            <button type="button" className="btn btn-teal btn-sm" onClick={() => openEntry(row, 'THEPPAM')}>
-              {row.HasEntryForSelectedDate ? <Edit3 size={13} /> : <Plus size={13} />}
-              {row.HasEntryForSelectedDate ? 'Edit Theppam' : 'Theppam Entry'}
-            </button>
-          )}
-          {row.HasEntryForSelectedDate && row.PlotEntryId && (
-            <button type="button" className="btn btn-danger btn-sm" onClick={() => setDeleteTarget(row)}>
-              <Trash2 size={13} /> Delete
-            </button>
-          )}
-        </div>
-      ),
-    },
-  ];
-
   const alertColumns = [
     { key: 'EntryDate', label: 'Date', render: (row) => formatDate(row.EntryDate) },
     { key: 'LocationCode', label: 'Location' },
@@ -230,11 +150,34 @@ export default function PlotWiseEntriesPage() {
     <div>
       <PageHeader
         title="Alerts &amp; Reminder"
-        subtitle="View pan validation alerts, count mismatches, and 15-day Patthy salt harvest reminders."
+        subtitle="View all maintenance reminders, 7-day interval reminders, 15-day Patthy harvest reminders, pan validation alerts, and plot mismatches."
       />
 
+      <div className="card mb-4">
+        <div className="card-header">
+          <span className="card-title">Active Alerts &amp; Reminders ({reminders.length})</span>
+        </div>
+        <DataTable
+          keyField="Key"
+          loading={loading}
+          rows={reminders}
+          columns={[
+            { key: 'Date', label: 'Date', render: (r) => (r.Date ? formatDate(r.Date) : '-') },
+            { key: 'Category', label: 'Category' },
+            { key: 'Title', label: 'Title' },
+            { key: 'Message', label: 'Details' },
+            {
+              key: 'Severity',
+              label: 'Level',
+              render: (r) => <StatusBadge status={r.Severity === 'CRITICAL' ? 'BREAKDOWN' : (r.Severity === 'WARNING' ? 'UNDER_MAINTENANCE' : 'ACTIVE')} />,
+            },
+          ]}
+          emptyMessage="No active alerts or reminders."
+        />
+      </div>
+
       <div className="card">
-        <div className="card-header"><span className="card-title">Alerts &amp; Reminders for Supervisor, Manager &amp; MD</span></div>
+        <div className="card-header"><span className="card-title">Plot Count &amp; Validation Alerts ({alerts.length})</span></div>
         <DataTable
           keyField="PlotEntryId"
           loading={loading}

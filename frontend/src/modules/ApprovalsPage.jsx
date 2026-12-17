@@ -7,14 +7,18 @@ import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
-import { formatDateTime } from '../utils/formatters';
+import { formatDate, formatDateTime } from '../utils/formatters';
 
 export default function ApprovalsPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const [rows, setRows] = useState([]);
+  const [permRequests, setPermRequests] = useState([]);
   const [statusFilter, setStatusFilter] = useState('SUBMITTED');
   const [loading, setLoading] = useState(true);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [reviewingPermId, setReviewingPermId] = useState(null);
+  const [permRemarks, setPermRemarks] = useState({});
 
   const [detail, setDetail] = useState(null);
   const [rejectModal, setRejectModal] = useState(null);
@@ -23,20 +27,45 @@ export default function ApprovalsPage() {
   const canDecide = user?.role === 'MANAGER';
   const canAuthorizeCorrection = user?.role === 'MANAGER';
 
-  const loadRows = useCallback(async () => {
-    setLoading(true);
+  const loadRows = useCallback(() => setRefreshTick((t) => t + 1), []);
+
+  useEffect(() => {
+    let active = true;
+    const q = statusFilter ? `?status=${statusFilter}&limit=50` : '?limit=50';
+    Promise.all([
+      axiosClient.get(`/approvals${q}`),
+      axiosClient.get('/labour/permission-requests?limit=50').catch(() => ({ data: { data: [] } })),
+    ])
+      .then(([appRes, permRes]) => {
+        if (!active) return;
+        setRows(appRes.data.data || []);
+        setPermRequests(permRes.data.data || []);
+      })
+      .catch((err) => {
+        if (active) toast.error(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [statusFilter, refreshTick, toast]);
+
+  const handlePermissionDecision = async (reqRow, action) => {
+    if (reviewingPermId) return;
+    setReviewingPermId(reqRow.RequestId);
     try {
-      const q = statusFilter ? `?status=${statusFilter}&limit=50` : '?limit=50';
-      const res = await axiosClient.get(`/approvals${q}`);
-      setRows(res.data.data || []);
+      await axiosClient.post(`/labour/permission-requests/${reqRow.RequestId}/review`, {
+        action,
+        managerRemarks: permRemarks[reqRow.RequestId] || '',
+      });
+      toast.success(`Worker permission request ${action.toLowerCase()}`);
+      loadRows();
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
-      setLoading(false);
+      setReviewingPermId(null);
     }
-  }, [statusFilter, toast]);
-
-  useEffect(() => { loadRows(); }, [loadRows]);
+  };
 
   const openDetail = async (id) => {
     try {
@@ -92,6 +121,74 @@ export default function ApprovalsPage() {
         title="Approvals & Controlled Corrections"
         subtitle="Managers verify production, approve or reject reports, and authorize corrections with an audit trail."
       />
+
+      <div className="card mb-4">
+        <div className="card-header">
+          <span className="card-title">Supervisor Worker Permission Requests</span>
+          <span className="text-muted text-sm">
+            Pending Manager Approval: {permRequests.filter((p) => p.Status === 'PENDING').length}
+          </span>
+        </div>
+        <DataTable
+          keyField="RequestId"
+          loading={loading}
+          rows={permRequests}
+          emptyMessage="No supervisor worker permission requests found."
+          columns={[
+            { key: 'RequestDate', label: 'Date', render: (r) => formatDate(r.RequestDate) },
+            { key: 'RequestedByName', label: 'Supervisor' },
+            { key: 'AreaLocation', label: 'Area / Pan', render: (r) => `${r.AreaLocation || r.Location || '-'}${r.PanNumber ? ` • ${r.PanNumber}` : ''}` },
+            { key: 'RequestedWorkersCount', label: 'Workers Needed', align: 'right', render: (r) => <strong>{r.RequestedWorkersCount}</strong> },
+            { key: 'Reason', label: 'Reason' },
+            {
+              key: 'ProofPhotoUrl',
+              label: 'Photo Proof',
+              render: (r) => r.ProofPhotoUrl
+                ? <a href={r.ProofPhotoUrl} target="_blank" rel="noreferrer" className="btn btn-outline btn-sm">View Photo</a>
+                : '-',
+            },
+            { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
+            {
+              key: 'ManagerRemarks',
+              label: 'Remarks',
+              render: (r) => canDecide && r.Status === 'PENDING' ? (
+                <input
+                  type="text"
+                  className="form-control"
+                  style={{ minWidth: 140 }}
+                  placeholder="Optional remark"
+                  value={permRemarks[r.RequestId] || ''}
+                  onChange={(e) => setPermRemarks((m) => ({ ...m, [r.RequestId]: e.target.value }))}
+                />
+              ) : (r.ManagerRemarks || '-'),
+            },
+            {
+              key: 'permActions',
+              label: 'Actions',
+              render: (r) => canDecide && r.Status === 'PENDING' ? (
+                <div className="flex-gap">
+                  <button
+                    type="button"
+                    className="btn btn-success btn-sm"
+                    disabled={reviewingPermId === r.RequestId}
+                    onClick={() => handlePermissionDecision(r, 'APPROVED')}
+                  >
+                    <Check size={13} /> Approve
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={reviewingPermId === r.RequestId}
+                    onClick={() => handlePermissionDecision(r, 'REJECTED')}
+                  >
+                    <X size={13} /> Reject
+                  </button>
+                </div>
+              ) : (r.ReviewedByName ? `Reviewed by ${r.ReviewedByName}` : '-'),
+            },
+          ]}
+        />
+      </div>
 
       <div className="filter-bar">
         <div className="form-group">

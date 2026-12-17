@@ -641,10 +641,11 @@ async function listEquipment(req, res, next) {
     const whereSql = conds.join(' AND ');
     const countRes = await executeQuery(`SELECT COUNT(*) AS Total FROM dbo.Equipment e WHERE ${whereSql}`, params);
     const rowsRes = await executeQuery(
-      `SELECT e.*, s.PanNumber, s.PanName, r.ReservoirName
+      `SELECT e.*, s.PanNumber, s.PanName, r.ReservoirName, m.MachineId, m.TotalCount
        FROM dbo.Equipment e
        LEFT JOIN dbo.Saltpans s ON s.SaltpanId = e.SaltpanId
        LEFT JOIN dbo.Reservoirs r ON r.ReservoirId = e.ReservoirId
+       LEFT JOIN dbo.Machines m ON m.MachineCode = e.EquipmentCode AND m.IsActive = 1
        WHERE ${whereSql}
        ORDER BY e.EquipmentCode
        OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY`,

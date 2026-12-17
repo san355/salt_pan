@@ -8,14 +8,23 @@ const {
   maintenanceSchema,
   breakdownSchema,
   machineCreateSchema,
+  machineTypeSchema,
+  markMachineMaintainedSchema,
   machineStatusLogSchema,
 } = require('../validations/operationsValidation');
 
 router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'));
 
-// Fixed Machine Master (Manager creates, MD/Supervisor/Manager view)
+// Machine Types & Substitute Counts (Manager adds/updates, all roles view)
+router.get('/machine-types', ctrl.listMachineTypes);
+router.post('/machine-types', requireRoles('MANAGER'), validate(machineTypeSchema), ctrl.createMachineType);
+router.put('/machine-types/:id', requireRoles('MANAGER'), ctrl.updateMachineType);
+
+// Fixed Machine Master & Purchase / Maintenance Schedules
+router.get('/machines/next-code', requireRoles('MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getNextMachineCode);
 router.get('/machines', ctrl.listMachines);
-router.post('/machines', requireRoles('MANAGER'), validate(machineCreateSchema), ctrl.createMachine);
+router.post('/machines', requireRoles('MANAGER', 'MD', 'PA', 'ADMIN'), validate(machineCreateSchema), ctrl.createMachine);
+router.post('/machines/:id/mark-maintained', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), validate(markMachineMaintainedSchema), ctrl.markMachineMaintained);
 
 // Supervisor Daily Machine Usage, Issues & Repair Logs (Supervisor creates, MD/Manager/Supervisor view)
 router.get('/machine-status-logs', ctrl.listMachineStatusLogs);

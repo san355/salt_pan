@@ -1,6 +1,8 @@
 const { executeQuery, withTransaction, sql } = require('../config/db');
 const ApiError = require('../utils/apiError');
 const { logAudit } = require('../utils/auditLogger');
+const { createNotification } = require('../utils/notificationHelper');
+const { syncDailySalaryLedger, getRecentSalaryLedger } = require('../services/salaryLedgerService');
 const { parsePagination, paginatedResponse } = require('../utils/queryPagination');
 const { getSaltpanScopeFilter, hasSaltpanAccess } = require('../middleware/rbac');
 const { calculateWage } = require('../utils/calculations');
@@ -133,6 +135,7 @@ async function markAttendance(req, res, next) {
       return results;
     });
 
+    await syncDailySalaryLedger(attendanceDate);
     res.status(201).json({ success: true, data: inserted });
   } catch (err) {
     next(err);
@@ -449,6 +452,7 @@ async function recordOrUpdateAbsence(req, res, next) {
       return row;
     });
 
+    await syncDailySalaryLedger(attendanceDate);
     res.status(201).json({ success: true, data: saved, message: 'Employee absence updated' });
   } catch (err) {
     next(err);
@@ -482,6 +486,308 @@ async function getAreaSupervisors(req, res, next) {
   }
 }
 
+// ============================================================================
+// WORKER PERMISSION REQUESTS (Supervisor seeks Manager permission with photo & reason)
+// ============================================================================
+async function listWorkerPermissionRequests(req, res, next) {
+  try {
+    const status = (req.query.status || '').trim() || null;
+    const conds = ['1=1'];
+    const params = [];
+    if (req.user.role === 'SUPERVISOR') {
+      conds.push('w.RequestedBy = @UserId');
+      params.push({ name: 'UserId', type: sql.Int, value: req.user.userId });
+    }
+    if (status) {
+      conds.push('w.Status = @Status');
+      params.push({ name: 'Status', type: sql.NVarChar(30), value: status });
+    }
+    const r = await executeQuery(
+      `SELECT TOP 100 w.*,
+              s.PanNumber, s.PanName, COALESCE(w.Location, s.Location) AS AreaLocation,
+              ru.FullName AS RequestedByName,
+              rv.FullName AS ReviewedByName
+       FROM dbo.WorkerPermissionRequests w
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = w.SaltpanId
+       INNER JOIN dbo.Users ru ON ru.UserId = w.RequestedBy
+       LEFT JOIN dbo.Users rv ON rv.UserId = w.ReviewedBy
+       WHERE ${conds.join(' AND ')}
+       ORDER BY CASE WHEN w.Status = 'PENDING' THEN 0 ELSE 1 END, w.RequestDate DESC, w.RequestId DESC`,
+      params
+    );
+    res.json({ success: true, data: r.recordset });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createWorkerPermissionRequest(req, res, next) {
+  try {
+    const {
+      requestDate,
+      saltpanId = null,
+      location = null,
+      requestedWorkersCount,
+      reason,
+      proofPhotoUrl,
+    } = req.body;
+
+    const workersNeeded = parseInt(requestedWorkersCount, 10);
+    if (!Number.isInteger(workersNeeded) || workersNeeded < 1) {
+      throw new ApiError(400, 'Please enter the number of workers needed (at least 1)');
+    }
+    if (!reason || String(reason).trim().length < 3) {
+      throw new ApiError(400, 'Please enter the reason for requesting workers');
+    }
+    if (!proofPhotoUrl || !String(proofPhotoUrl).trim()) {
+      throw new ApiError(400, 'Photo proof is required when requesting Manager permission');
+    }
+
+    const rDate = requestDate || new Date().toISOString().slice(0, 10);
+    const sid = saltpanId ? Number(saltpanId) : null;
+    if (sid && !hasSaltpanAccess(req.user, sid)) {
+      throw new ApiError(403, 'You do not have access to the selected saltpan');
+    }
+
+    const created = await withTransaction(async (tx, s) => {
+      const dup = await new s.Request(tx)
+        .input('RequestedBy', s.Int, req.user.userId)
+        .input('RequestDate', s.Date, rDate)
+        .input('SaltpanId', s.Int, sid || 0)
+        .input('Count', s.Int, workersNeeded)
+        .input('Reason', s.NVarChar(1000), String(reason).trim().toLowerCase())
+        .query(`
+          SELECT TOP 1 RequestId FROM dbo.WorkerPermissionRequests
+          WHERE RequestedBy = @RequestedBy
+            AND RequestDate = @RequestDate
+            AND ISNULL(SaltpanId, 0) = @SaltpanId
+            AND RequestedWorkersCount = @Count
+            AND LOWER(LTRIM(RTRIM(Reason))) = @Reason
+            AND Status = 'PENDING'
+        `);
+      if (dup.recordset[0]) {
+        throw new ApiError(409, 'Duplicate entry blocked: Identical worker permission request is already pending Manager approval');
+      }
+
+      const ins = await new s.Request(tx)
+        .input('RequestDate', s.Date, rDate)
+        .input('SaltpanId', s.Int, sid)
+        .input('Location', s.NVarChar(150), location ? String(location).trim() : null)
+        .input('RequestedWorkersCount', s.Int, workersNeeded)
+        .input('Reason', s.NVarChar(1000), String(reason).trim())
+        .input('ProofPhotoUrl', s.NVarChar(500), String(proofPhotoUrl).trim())
+        .input('RequestedBy', s.Int, req.user.userId)
+        .query(`
+          INSERT INTO dbo.WorkerPermissionRequests
+            (RequestDate, SaltpanId, Location, RequestedWorkersCount, Reason, ProofPhotoUrl, Status, RequestedBy)
+          OUTPUT INSERTED.*
+          VALUES
+            (@RequestDate, @SaltpanId, @Location, @RequestedWorkersCount, @Reason, @ProofPhotoUrl, 'PENDING', @RequestedBy)
+        `);
+
+      const row = ins.recordset[0];
+      const msg = `${req.user.fullName || req.user.username} requested permission for ${workersNeeded} workers on ${rDate}. Reason: ${String(reason).trim()}`;
+      for (const roleTarget of ['MANAGER', 'MD']) {
+        await createNotification({
+          transaction: tx,
+          roleTarget,
+          title: `Worker Permission Needed (${workersNeeded} Workers)`,
+          message: msg,
+          notificationType: 'WORKER_PERMISSION',
+          relatedModule: 'WorkerPermissionRequests',
+          relatedRecordId: row.RequestId,
+        });
+      }
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'CREATE',
+        module: 'WorkerPermissionRequests',
+        recordId: row.RequestId,
+        newValue: row,
+        ipAddress: req.clientIp,
+      });
+      return row;
+    });
+
+    res.status(201).json({ success: true, data: created, message: 'Permission request sent to Manager with photo proof' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function reviewWorkerPermissionRequest(req, res, next) {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const { action, managerRemarks = null } = req.body;
+    if (!['APPROVED', 'REJECTED'].includes(action)) {
+      throw new ApiError(400, 'Action must be APPROVED or REJECTED');
+    }
+
+    const updated = await withTransaction(async (tx, s) => {
+      const prevRes = await new s.Request(tx)
+        .input('Id', s.Int, id)
+        .query(`SELECT * FROM dbo.WorkerPermissionRequests WITH (UPDLOCK) WHERE RequestId = @Id`);
+      const prev = prevRes.recordset[0];
+      if (!prev) throw new ApiError(404, 'Worker permission request not found');
+      if (prev.Status !== 'PENDING') {
+        throw new ApiError(400, `Request has already been ${prev.Status.toLowerCase()}`);
+      }
+
+      const upd = await new s.Request(tx)
+        .input('Id', s.Int, id)
+        .input('Status', s.NVarChar(30), action)
+        .input('ReviewedBy', s.Int, req.user.userId)
+        .input('ManagerRemarks', s.NVarChar(500), managerRemarks ? String(managerRemarks).trim() : null)
+        .query(`
+          UPDATE dbo.WorkerPermissionRequests
+          SET Status = @Status, ReviewedBy = @ReviewedBy, ReviewedAt = SYSUTCDATETIME(),
+              ManagerRemarks = @ManagerRemarks, UpdatedAt = SYSUTCDATETIME()
+          OUTPUT INSERTED.*
+          WHERE RequestId = @Id
+        `);
+
+      await createNotification({
+        transaction: tx,
+        userId: prev.RequestedBy,
+        title: `Worker Permission ${action} (${prev.RequestedWorkersCount} Workers)`,
+        message: managerRemarks
+          ? `Manager ${action.toLowerCase()} your request for ${prev.RequestedWorkersCount} workers: ${managerRemarks}`
+          : `Manager ${action.toLowerCase()} your request for ${prev.RequestedWorkersCount} workers.`,
+        notificationType: 'WORKER_PERMISSION_DECISION',
+        relatedModule: 'WorkerPermissionRequests',
+        relatedRecordId: id,
+      });
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action,
+        module: 'WorkerPermissionRequests',
+        recordId: id,
+        previousValue: prev,
+        newValue: upd.recordset[0],
+        ipAddress: req.clientIp,
+      });
+
+      return upd.recordset[0];
+    });
+
+    res.json({ success: true, data: updated, message: `Worker permission ${action.toLowerCase()}` });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ============================================================================
+// WORKER SALARY PAYMENTS & DAILY AUTO-UPDATED SALARY LEDGER
+// ============================================================================
+async function getSalaryLedgerSummary(req, res, next) {
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    const summary = await syncDailySalaryLedger(today);
+    const [ledgerRows, paymentsRes] = await Promise.all([
+      getRecentSalaryLedger(30),
+      executeQuery(`
+        SELECT TOP 50 p.*, e.EmployeeCode, e.Name AS EmployeeName, s.PanNumber, u.FullName AS PaidByName
+        FROM dbo.WorkerSalaryPayments p
+        LEFT JOIN dbo.Employees e ON e.EmployeeId = p.EmployeeId
+        LEFT JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId
+        INNER JOIN dbo.Users u ON u.UserId = p.PaidBy
+        ORDER BY p.PaymentDate DESC, p.PaymentId DESC
+      `),
+    ]);
+    res.json({
+      success: true,
+      data: {
+        summary,
+        dailyLedger: ledgerRows,
+        payments: paymentsRes.recordset,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function recordSalaryPayment(req, res, next) {
+  try {
+    const {
+      paymentDate,
+      employeeId = null,
+      saltpanId = null,
+      location = null,
+      amountPaid,
+      paymentMethod = 'CASH',
+      referenceNumber = null,
+      remarks = null,
+    } = req.body;
+
+    const amount = Number(amountPaid);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new ApiError(400, 'Amount paid must be greater than 0');
+    }
+    const pDate = paymentDate || new Date().toISOString().slice(0, 10);
+
+    const created = await withTransaction(async (tx, s) => {
+      const dup = await new s.Request(tx)
+        .input('PaymentDate', s.Date, pDate)
+        .input('EmployeeId', s.Int, employeeId ? Number(employeeId) : 0)
+        .input('AmountPaid', s.Decimal(14, 2), amount)
+        .input('Ref', s.NVarChar(80), (referenceNumber || '').trim().toLowerCase())
+        .query(`
+          SELECT TOP 1 PaymentId FROM dbo.WorkerSalaryPayments
+          WHERE PaymentDate = @PaymentDate
+            AND ISNULL(EmployeeId, 0) = @EmployeeId
+            AND AmountPaid = @AmountPaid
+            AND LOWER(LTRIM(RTRIM(ISNULL(ReferenceNumber, '')))) = @Ref
+        `);
+      if (dup.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Identical salary payment of ₹${amount} already recorded on ${pDate}`);
+      }
+
+      const ins = await new s.Request(tx)
+        .input('PaymentDate', s.Date, pDate)
+        .input('EmployeeId', s.Int, employeeId ? Number(employeeId) : null)
+        .input('SaltpanId', s.Int, saltpanId ? Number(saltpanId) : null)
+        .input('Location', s.NVarChar(150), location ? String(location).trim() : null)
+        .input('AmountPaid', s.Decimal(14, 2), amount)
+        .input('PaymentMethod', s.NVarChar(30), paymentMethod)
+        .input('ReferenceNumber', s.NVarChar(80), referenceNumber ? String(referenceNumber).trim() : null)
+        .input('Remarks', s.NVarChar(400), remarks ? String(remarks).trim() : null)
+        .input('PaidBy', s.Int, req.user.userId)
+        .query(`
+          INSERT INTO dbo.WorkerSalaryPayments
+            (PaymentDate, EmployeeId, SaltpanId, Location, AmountPaid, PaymentMethod, ReferenceNumber, Remarks, PaidBy)
+          OUTPUT INSERTED.*
+          VALUES
+            (@PaymentDate, @EmployeeId, @SaltpanId, @Location, @AmountPaid, @PaymentMethod, @ReferenceNumber, @Remarks, @PaidBy)
+        `);
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'CREATE',
+        module: 'WorkerSalaryPayments',
+        recordId: ins.recordset[0].PaymentId,
+        newValue: ins.recordset[0],
+        ipAddress: req.clientIp,
+      });
+
+      return ins.recordset[0];
+    });
+
+    const summary = await syncDailySalaryLedger();
+    res.status(201).json({ success: true, data: { payment: created, summary }, message: 'Salary payment recorded and daily balance updated' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listAttendance,
   markAttendance,
@@ -491,4 +797,9 @@ module.exports = {
   getAbsenceSummary,
   recordOrUpdateAbsence,
   getAreaSupervisors,
+  listWorkerPermissionRequests,
+  createWorkerPermissionRequest,
+  reviewWorkerPermissionRequest,
+  getSalaryLedgerSummary,
+  recordSalaryPayment,
 };

@@ -1,22 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, Users } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { Check, Plus, ShieldAlert, Users, Wallet, X } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
+import KpiCard from '../components/KpiCard';
 import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
-import { formatCurrency, formatDate, formatNumber, todayIso } from '../utils/formatters';
+import { formatCurrency, formatDate, formatDateTime, formatNumber, todayIso } from '../utils/formatters';
 import { formatPanLabel } from '../utils/panDisplay';
 
 export default function LabourPage() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
   const canWrite = user?.role === 'SUPERVISOR';
   const canManageEmployees = ['MANAGER', 'MD', 'ADMIN'].includes(user?.role);
-  const [tab, setTab] = useState('attendance');
+  const canReviewPermissions = user?.role === 'MANAGER';
+  const canPaySalary = ['MANAGER', 'MD'].includes(user?.role);
+  const initialTab = searchParams.get('tab') || 'attendance';
+  const tab = searchParams.get('tab') || initialTab;
   const [areaFilter, setAreaFilter] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [empModal, setEmpModal] = useState(false);
   const [empForm, setEmpForm] = useState({
     employeeCode: '',
@@ -46,6 +54,41 @@ export default function LabourPage() {
   const [employees, setEmployees] = useState([]);
   const [saltpans, setSaltpans] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [permissionRequests, setPermissionRequests] = useState([]);
+  const [permModal, setPermModal] = useState(false);
+  const [permForm, setPermForm] = useState({
+    requestDate: todayIso(),
+    saltpanId: '',
+    location: '',
+    requestedWorkersCount: '',
+    reason: '',
+    proofPhotoUrl: '',
+  });
+  const [permRemarks, setPermRemarks] = useState({});
+  const [salaryLedger, setSalaryLedger] = useState({
+    summary: {
+      ledgerDate: todayIso(),
+      oldBalance: 0,
+      todayWagesEarned: 0,
+      todaySalarySent: 0,
+      newBalance: 0,
+      totalCumulativeWages: 0,
+      totalCumulativeSalarySent: 0,
+    },
+    dailyLedger: [],
+    payments: [],
+  });
+  const [payModal, setPayModal] = useState(false);
+  const [payForm, setPayForm] = useState({
+    paymentDate: todayIso(),
+    amountPaid: '',
+    paymentMethod: 'BANK_TRANSFER',
+    employeeId: '',
+    saltpanId: '',
+    referenceNumber: '',
+    remarks: '',
+  });
 
   const [year, setYear] = useState(new Date().getFullYear());
   const [month, setMonth] = useState(new Date().getMonth() + 1);
@@ -91,40 +134,158 @@ export default function LabourPage() {
     }).catch(() => {});
   }, [loadEmployees]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(() => setRefreshTick((t) => t + 1), []);
+
+  useEffect(() => {
+    let active = true;
+    const requests = [
+      axiosClient.get('/attendance?limit=50'),
+      axiosClient.get('/work-allocations?limit=50'),
+      axiosClient.get(`/wages/monthly?year=${year}&month=${month}`),
+      axiosClient.get(`/attendance/absence-summary?year=${year}&month=${month}`),
+      axiosClient.get('/labour/permission-requests?limit=50').catch(() => ({ data: { data: [] } })),
+      axiosClient.get('/wages/salary-ledger?limit=30').catch(() => ({ data: { data: null } })),
+    ];
+    if (!canWrite) {
+      requests.push(axiosClient.get('/labour/area-supervisors'));
+    }
+    Promise.all(requests)
+      .then(([aRes, alRes, wRes, abRes, permRes, ledgerRes, supRes]) => {
+        if (!active) return;
+        setAttendance(aRes.data.data || []);
+        setAllocations(alRes.data.data || []);
+        setWageSummary(wRes.data.data || { totalWages: 0, employees: [] });
+        setAbsenceData(abRes.data.data || { totalAbsences: 0, panSummary: [], records: [] });
+        setPermissionRequests(permRes.data.data || []);
+        if (ledgerRes.data?.data) setSalaryLedger(ledgerRes.data.data);
+        if (supRes) setAreaSupervisors(supRes.data.data || []);
+      })
+      .catch((err) => {
+        if (active) toast.error(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [year, month, canWrite, refreshTick, toast]);
+
+  const switchTab = (nextTab) => {
+    setSearchParams({ tab: nextTab });
+  };
+
+  const handleProofPhotoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingPhoto(true);
+    const fd = new FormData();
+    fd.append('photo', file);
     try {
-      const requests = [
-        axiosClient.get('/attendance?limit=50'),
-        axiosClient.get('/work-allocations?limit=50'),
-        axiosClient.get(`/wages/monthly?year=${year}&month=${month}`),
-        axiosClient.get(`/attendance/absence-summary?year=${year}&month=${month}`),
-      ];
-      if (!canWrite) {
-        requests.push(axiosClient.get('/labour/area-supervisors'));
-      }
-      const [aRes, alRes, wRes, abRes, supRes] = await Promise.all(requests);
-      setAttendance(aRes.data.data || []);
-      setAllocations(alRes.data.data || []);
-      setWageSummary(wRes.data.data || { totalWages: 0, employees: [] });
-      setAbsenceData(abRes.data.data || { totalAbsences: 0, panSummary: [], records: [] });
-      if (supRes) setAreaSupervisors(supRes.data.data || []);
+      const up = await axiosClient.post('/pan-operations/upload-photo', fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setPermForm((f) => ({ ...f, proofPhotoUrl: up.data?.data?.url || '' }));
+      toast.success('Proof photo uploaded');
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
-      setLoading(false);
+      setUploadingPhoto(false);
     }
-  }, [year, month, toast]);
+  };
 
-  useEffect(() => { loadData(); }, [loadData]);
+  const handlePermissionSubmit = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    if (!permForm.proofPhotoUrl) {
+      toast.error('Please upload a photo as proof before submitting');
+      return;
+    }
+    setSaving(true);
+    try {
+      await axiosClient.post('/labour/permission-requests', {
+        requestDate: permForm.requestDate,
+        saltpanId: permForm.saltpanId ? Number(permForm.saltpanId) : null,
+        location: permForm.location || null,
+        requestedWorkersCount: Number(permForm.requestedWorkersCount),
+        reason: permForm.reason,
+        proofPhotoUrl: permForm.proofPhotoUrl,
+      });
+      toast.success('Permission request submitted and Manager notified');
+      setPermModal(false);
+      setPermForm({
+        requestDate: todayIso(),
+        saltpanId: '',
+        location: '',
+        requestedWorkersCount: '',
+        reason: '',
+        proofPhotoUrl: '',
+      });
+      loadData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePermissionReview = async (row, action) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await axiosClient.post(`/labour/permission-requests/${row.RequestId}/review`, {
+        action,
+        managerRemarks: permRemarks[row.RequestId] || '',
+      });
+      toast.success(`Permission request ${action.toLowerCase()}`);
+      loadData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSalaryPaymentSubmit = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    try {
+      await axiosClient.post('/wages/payments', {
+        paymentDate: payForm.paymentDate,
+        amountPaid: Number(payForm.amountPaid),
+        paymentMethod: payForm.paymentMethod,
+        employeeId: payForm.employeeId ? Number(payForm.employeeId) : null,
+        saltpanId: payForm.saltpanId ? Number(payForm.saltpanId) : null,
+        referenceNumber: payForm.referenceNumber || null,
+        remarks: payForm.remarks || null,
+      });
+      toast.success('Salary payment recorded and pending balance updated');
+      setPayModal(false);
+      setPayForm({
+        paymentDate: todayIso(),
+        amountPaid: '',
+        paymentMethod: 'BANK_TRANSFER',
+        employeeId: '',
+        saltpanId: '',
+        referenceNumber: '',
+        remarks: '',
+      });
+      loadData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleAttendanceSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
     const selected = attRows.filter((r) => r.selected);
     if (!selected.length) {
       toast.error('Select at least one employee');
       return;
     }
+    setSaving(true);
     try {
       await axiosClient.post('/attendance', {
         attendanceDate: attDate,
@@ -141,11 +302,15 @@ export default function LabourPage() {
       loadData();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleAllocSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       await axiosClient.post('/work-allocations', {
         ...allocForm,
@@ -157,11 +322,15 @@ export default function LabourPage() {
       loadData();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleAddEmployee = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       await axiosClient.post('/employees', {
         ...empForm,
@@ -186,11 +355,15 @@ export default function LabourPage() {
       loadEmployees();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleAbsenceSubmit = async (e) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
     try {
       await axiosClient.post('/attendance/absence', {
         ...absenceForm,
@@ -203,6 +376,8 @@ export default function LabourPage() {
       loadData();
     } catch (err) {
       toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -220,8 +395,16 @@ export default function LabourPage() {
                 <Plus size={15} /> Add Employee
               </button>
             )}
+            {canPaySalary && (
+              <button type="button" className="btn btn-teal" onClick={() => setPayModal(true)}>
+                <Wallet size={15} /> Record Salary Sent
+              </button>
+            )}
             {canWrite && (
               <>
+                <button type="button" className="btn btn-primary" onClick={() => setPermModal(true)}>
+                  <ShieldAlert size={15} /> Request Worker Permission
+                </button>
                 <button type="button" className="btn btn-outline" onClick={() => setAbsenceModal(true)}>
                   <Plus size={15} /> Update Absence
                 </button>
@@ -238,15 +421,80 @@ export default function LabourPage() {
       />
 
       <div className="tab-bar">
-        <button type="button" className={`tab-btn ${tab === 'attendance' ? 'active' : ''}`} onClick={() => setTab('attendance')}>Daily Attendance</button>
-        <button type="button" className={`tab-btn ${tab === 'absences' ? 'active' : ''}`} onClick={() => setTab('absences')}>Absences ({absenceData.totalAbsences})</button>
-        <button type="button" className={`tab-btn ${tab === 'employees' ? 'active' : ''}`} onClick={() => setTab('employees')}>Workers (Area-wise)</button>
+        <button type="button" className={`tab-btn ${tab === 'attendance' ? 'active' : ''}`} onClick={() => switchTab('attendance')}>Daily Attendance</button>
+        <button type="button" className={`tab-btn ${tab === 'permissions' ? 'active' : ''}`} onClick={() => switchTab('permissions')}>
+          Worker Permissions ({permissionRequests.filter((p) => p.Status === 'PENDING').length})
+        </button>
+        <button type="button" className={`tab-btn ${tab === 'absences' ? 'active' : ''}`} onClick={() => switchTab('absences')}>Absences ({absenceData.totalAbsences})</button>
+        <button type="button" className={`tab-btn ${tab === 'employees' ? 'active' : ''}`} onClick={() => switchTab('employees')}>Workers (Area-wise)</button>
         {canManageEmployees && (
-          <button type="button" className={`tab-btn ${tab === 'supervisors' ? 'active' : ''}`} onClick={() => setTab('supervisors')}>Area-wise Supervisors</button>
+          <button type="button" className={`tab-btn ${tab === 'supervisors' ? 'active' : ''}`} onClick={() => switchTab('supervisors')}>Area-wise Supervisors</button>
         )}
-        <button type="button" className={`tab-btn ${tab === 'allocations' ? 'active' : ''}`} onClick={() => setTab('allocations')}>Work Allocations</button>
-        <button type="button" className={`tab-btn ${tab === 'wages' ? 'active' : ''}`} onClick={() => setTab('wages')}>Monthly Wage Report</button>
+        <button type="button" className={`tab-btn ${tab === 'allocations' ? 'active' : ''}`} onClick={() => switchTab('allocations')}>Work Allocations</button>
+        <button type="button" className={`tab-btn ${tab === 'wages' ? 'active' : ''}`} onClick={() => switchTab('wages')}>Salary &amp; Wage Ledger</button>
       </div>
+
+      {tab === 'permissions' && (
+        <div className="card">
+          <div className="card-header">
+            <span className="card-title">Supervisor Worker Permission Requests (With Photo Proof &amp; Reason)</span>
+            {canWrite && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setPermModal(true)}>
+                <Plus size={14} /> New Permission Request
+              </button>
+            )}
+          </div>
+          <DataTable
+            keyField="RequestId"
+            loading={loading}
+            rows={permissionRequests}
+            emptyMessage="No worker permission requests submitted yet."
+            columns={[
+              { key: 'RequestDate', label: 'Date', render: (r) => formatDate(r.RequestDate) },
+              { key: 'RequestedByName', label: 'Supervisor' },
+              { key: 'AreaLocation', label: 'Area / Saltpan', render: (r) => `${r.AreaLocation || r.Location || '-'}${r.PanNumber ? ` • ${r.PanNumber}` : ''}` },
+              { key: 'RequestedWorkersCount', label: 'Workers Needed', align: 'right', render: (r) => <strong>{r.RequestedWorkersCount}</strong> },
+              { key: 'Reason', label: 'Reason' },
+              {
+                key: 'ProofPhotoUrl',
+                label: 'Photo Proof',
+                render: (r) => r.ProofPhotoUrl
+                  ? <a href={r.ProofPhotoUrl} target="_blank" rel="noreferrer" className="btn btn-outline btn-sm">View Photo</a>
+                  : '-',
+              },
+              { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
+              {
+                key: 'ManagerRemarks',
+                label: 'Manager Remarks',
+                render: (r) => canReviewPermissions && r.Status === 'PENDING' ? (
+                  <input
+                    type="text"
+                    className="form-control"
+                    style={{ minWidth: 140 }}
+                    placeholder="Optional remark"
+                    value={permRemarks[r.RequestId] || ''}
+                    onChange={(e) => setPermRemarks((m) => ({ ...m, [r.RequestId]: e.target.value }))}
+                  />
+                ) : (r.ManagerRemarks || '-'),
+              },
+              ...(canReviewPermissions ? [{
+                key: 'actions',
+                label: 'Manager Action',
+                render: (r) => r.Status === 'PENDING' ? (
+                  <div className="flex-gap">
+                    <button type="button" className="btn btn-success btn-sm" disabled={saving} onClick={() => handlePermissionReview(r, 'APPROVED')}>
+                      <Check size={13} /> Approve
+                    </button>
+                    <button type="button" className="btn btn-danger btn-sm" disabled={saving} onClick={() => handlePermissionReview(r, 'REJECTED')}>
+                      <X size={13} /> Reject
+                    </button>
+                  </div>
+                ) : (r.ReviewedByName || '-'),
+              }] : []),
+            ]}
+          />
+        </div>
+      )}
 
       {tab === 'attendance' && (
         <div className="card">
@@ -436,6 +684,83 @@ export default function LabourPage() {
 
       {tab === 'wages' && (
         <div className="space-y-4">
+          <div className="kpi-grid">
+            <KpiCard
+              icon={Wallet}
+              label="Old Pending Balance"
+              value={formatCurrency(salaryLedger.summary?.oldBalance)}
+              sub={`Opening balance (${formatDate(salaryLedger.summary?.ledgerDate)})`}
+              tone="amber"
+            />
+            <KpiCard
+              icon={Users}
+              label="Today's Wages Earned"
+              value={formatCurrency(salaryLedger.summary?.todayWagesEarned)}
+              sub={`Cumulative Wages: ${formatCurrency(salaryLedger.summary?.totalCumulativeWages)}`}
+              tone="blue"
+            />
+            <KpiCard
+              icon={Wallet}
+              label="Salary Sent (Today)"
+              value={formatCurrency(salaryLedger.summary?.todaySalarySent)}
+              sub={`Total Sent: ${formatCurrency(salaryLedger.summary?.totalCumulativeSalarySent)}`}
+              tone="teal"
+            />
+            <KpiCard
+              icon={Wallet}
+              label="New Pending Balance"
+              value={formatCurrency(salaryLedger.summary?.newBalance)}
+              sub="Auto-updated daily (Old + Earned - Sent)"
+              tone="rose"
+            />
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title">Daily Auto-Updated Salary Ledger (Old Balance → New Balance)</span>
+              {canPaySalary && (
+                <button type="button" className="btn btn-teal btn-sm" onClick={() => setPayModal(true)}>
+                  <Plus size={14} /> Record Salary Sent
+                </button>
+              )}
+            </div>
+            <DataTable
+              keyField="LedgerId"
+              loading={loading}
+              rows={salaryLedger.dailyLedger || []}
+              emptyMessage="No daily salary ledger snapshots yet."
+              columns={[
+                { key: 'LedgerDate', label: 'Date', render: (r) => formatDate(r.LedgerDate) },
+                { key: 'OldPendingBalance', label: 'Old Balance', align: 'right', render: (r) => formatCurrency(r.OldPendingBalance) },
+                { key: 'TodayWagesEarned', label: 'Wages Earned', align: 'right', render: (r) => formatCurrency(r.TodayWagesEarned) },
+                { key: 'TodaySalarySent', label: 'Salary Sent', align: 'right', render: (r) => formatCurrency(r.TodaySalarySent) },
+                { key: 'NewPendingBalance', label: 'New Balance', align: 'right', render: (r) => <strong>{formatCurrency(r.NewPendingBalance)}</strong> },
+                { key: 'UpdatedAt', label: 'Last Auto-Updated', render: (r) => formatDateTime(r.UpdatedAt) },
+              ]}
+            />
+          </div>
+
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title">Salary Payments Sent History</span>
+            </div>
+            <DataTable
+              keyField="PaymentId"
+              loading={loading}
+              rows={salaryLedger.payments || []}
+              emptyMessage="No salary payments recorded yet."
+              columns={[
+                { key: 'PaymentDate', label: 'Payment Date', render: (r) => formatDate(r.PaymentDate) },
+                { key: 'AmountPaid', label: 'Amount Sent', align: 'right', render: (r) => <strong>{formatCurrency(r.AmountPaid)}</strong> },
+                { key: 'PaymentMethod', label: 'Method' },
+                { key: 'EmployeeName', label: 'Worker / Scope', render: (r) => r.EmployeeName ? `${r.EmployeeCode} — ${r.EmployeeName}` : (r.Location || 'All Workers Batch') },
+                { key: 'ReferenceNumber', label: 'Reference', render: (r) => r.ReferenceNumber || '-' },
+                { key: 'PaidByName', label: 'Sent By', render: (r) => r.PaidByName || '-' },
+                { key: 'Remarks', label: 'Remarks', render: (r) => r.Remarks || '-' },
+              ]}
+            />
+          </div>
+
           {!canWrite && (wageSummary.areaSummary || []).length > 0 && (
             <div className="card">
               <div className="card-header">
@@ -546,7 +871,7 @@ export default function LabourPage() {
           </div>
           <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-outline" onClick={() => setEmpModal(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Employee</button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Employee'}</button>
           </div>
         </form>
       </Modal>}
@@ -639,7 +964,7 @@ export default function LabourPage() {
 
           <div className="flex-gap mt-4" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-outline" onClick={() => setAttModal(false)}>Cancel</button>
-            <button type="submit" className="btn btn-teal">Save Attendance</button>
+            <button type="submit" className="btn btn-teal" disabled={saving}>{saving ? 'Saving...' : 'Save Attendance'}</button>
           </div>
         </form>
       </Modal>}
@@ -679,7 +1004,7 @@ export default function LabourPage() {
           </div>
           <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-outline" onClick={() => setAbsenceModal(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Absence</button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Absence'}</button>
           </div>
         </form>
       </Modal>}
@@ -714,7 +1039,99 @@ export default function LabourPage() {
           </div>
           <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-outline" onClick={() => setAllocModal(false)}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save Allocation</button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : 'Save Allocation'}</button>
+          </div>
+        </form>
+      </Modal>}
+
+      {canWrite && <Modal isOpen={permModal} onClose={() => setPermModal(false)} title="Request Worker Permission (Manager Approval)" narrow>
+        <form onSubmit={handlePermissionSubmit}>
+          <div className="form-group mb-3">
+            <label className="form-label">Date *</label>
+            <input type="date" className="form-control" required value={permForm.requestDate} onChange={(e) => setPermForm({ ...permForm, requestDate: e.target.value })} />
+          </div>
+          <div className="form-group mb-3">
+            <label className="form-label">Saltpan (Optional)</label>
+            <select
+              className="form-control"
+              value={permForm.saltpanId}
+              onChange={(e) => {
+                const pan = saltpans.find((p) => String(p.SaltpanId) === e.target.value);
+                setPermForm({ ...permForm, saltpanId: e.target.value, location: pan?.Location || permForm.location });
+              }}
+            >
+              <option value="">All / Area-level</option>
+              {saltpans.map((p) => <option key={p.SaltpanId} value={p.SaltpanId}>{formatPanLabel(p)}</option>)}
+            </select>
+          </div>
+          <div className="form-group mb-3">
+            <label className="form-label">Area / Location</label>
+            <input className="form-control" placeholder="Area name" value={permForm.location} onChange={(e) => setPermForm({ ...permForm, location: e.target.value })} />
+          </div>
+          <div className="form-group mb-3">
+            <label className="form-label">Number of Workers Needed *</label>
+            <input type="number" min="1" className="form-control" required placeholder="e.g. 50" value={permForm.requestedWorkersCount} onChange={(e) => setPermForm({ ...permForm, requestedWorkersCount: e.target.value })} />
+          </div>
+          <div className="form-group mb-3">
+            <label className="form-label">Reason for Permission *</label>
+            <textarea rows={3} className="form-control" required placeholder="Explain why extra workers are needed..." value={permForm.reason} onChange={(e) => setPermForm({ ...permForm, reason: e.target.value })} />
+          </div>
+          <div className="form-group mb-4">
+            <label className="form-label">Site Photo Proof *</label>
+            <input type="file" accept="image/*" className="form-control" onChange={handleProofPhotoUpload} disabled={uploadingPhoto} />
+            {uploadingPhoto && <div className="text-muted text-sm mt-1">Uploading photo...</div>}
+            {permForm.proofPhotoUrl && (
+              <div className="mt-2">
+                <img src={permForm.proofPhotoUrl} alt="Proof preview" style={{ maxHeight: 120, borderRadius: 8, border: '1px solid var(--border)' }} />
+              </div>
+            )}
+          </div>
+          <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-outline" onClick={() => setPermModal(false)}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={saving || uploadingPhoto}>
+              {saving ? 'Submitting...' : 'Submit Permission Request'}
+            </button>
+          </div>
+        </form>
+      </Modal>}
+
+      {canPaySalary && <Modal isOpen={payModal} onClose={() => setPayModal(false)} title="Record Salary Payment Sent" narrow>
+        <form onSubmit={handleSalaryPaymentSubmit}>
+          <div className="form-group mb-3">
+            <label className="form-label">Payment Date *</label>
+            <input type="date" className="form-control" required value={payForm.paymentDate} onChange={(e) => setPayForm({ ...payForm, paymentDate: e.target.value })} />
+          </div>
+          <div className="form-group mb-3">
+            <label className="form-label">Amount Sent (₹) *</label>
+            <input type="number" min="0.01" step="0.01" className="form-control" required placeholder="e.g. 25000" value={payForm.amountPaid} onChange={(e) => setPayForm({ ...payForm, amountPaid: e.target.value })} />
+          </div>
+          <div className="form-group mb-3">
+            <label className="form-label">Payment Method</label>
+            <select className="form-control" value={payForm.paymentMethod} onChange={(e) => setPayForm({ ...payForm, paymentMethod: e.target.value })}>
+              <option value="BANK_TRANSFER">Bank Transfer</option>
+              <option value="CASH">Cash</option>
+              <option value="UPI">UPI</option>
+              <option value="CHEQUE">Cheque</option>
+            </select>
+          </div>
+          <div className="form-group mb-3">
+            <label className="form-label">Worker (Optional — leave blank for batch payout)</label>
+            <select className="form-control" value={payForm.employeeId} onChange={(e) => setPayForm({ ...payForm, employeeId: e.target.value })}>
+              <option value="">All Workers / Batch Salary Sent</option>
+              {employees.map((em) => <option key={em.EmployeeId} value={em.EmployeeId}>{em.EmployeeCode} — {em.Name}</option>)}
+            </select>
+          </div>
+          <div className="form-group mb-3">
+            <label className="form-label">Reference Number</label>
+            <input className="form-control" placeholder="UTR / Voucher #" value={payForm.referenceNumber} onChange={(e) => setPayForm({ ...payForm, referenceNumber: e.target.value })} />
+          </div>
+          <div className="form-group mb-4">
+            <label className="form-label">Remarks</label>
+            <textarea rows={2} className="form-control" value={payForm.remarks} onChange={(e) => setPayForm({ ...payForm, remarks: e.target.value })} />
+          </div>
+          <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-outline" onClick={() => setPayModal(false)}>Cancel</button>
+            <button type="submit" className="btn btn-teal" disabled={saving}>{saving ? 'Recording...' : 'Record Salary Sent'}</button>
           </div>
         </form>
       </Modal>}

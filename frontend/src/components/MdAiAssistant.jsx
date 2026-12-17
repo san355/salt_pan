@@ -7,16 +7,16 @@ import axiosClient, { getErrorMessage } from '../api/axiosClient';
 
 const DEFAULT_SUGGESTIONS = {
   en: [
-    'Executive overview for this month',
-    'Total salt production and target',
-    'Operating expenses and cost per MT',
-    'Current closing stock',
+    'What is the production in West Plot?',
+    'What is the pending worker salary balance?',
+    'Show machinery status and substitute counts',
+    'Which approvals are pending from Manager?',
   ],
   ta: [
-    'இந்த மாத மொத்த செயல்பாட்டு சுருக்கம் என்ன?',
-    'உப்பு உற்பத்தி எவ்வளவு?',
-    'மொத்த செலவு எவ்வளவு?',
-    'தற்போதைய சரக்கு கையிருப்பு எவ்வளவு?',
+    'மேற்கு பிரிவு (West Plot) உப்பு உற்பத்தி எவ்வளவு?',
+    'தொழிலாளர் நிலுவை சம்பளம் எவ்வளவு?',
+    'இயந்திரங்கள் மற்றும் மாற்று எண்ணிக்கை காட்டு',
+    'நிலுவையில் உள்ள ஒப்புதல்கள் என்ன?',
   ],
 };
 

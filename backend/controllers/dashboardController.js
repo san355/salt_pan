@@ -1,6 +1,8 @@
 const { executeQuery, sql } = require('../config/db');
 const { getSaltpanScopeFilter } = require('../middleware/rbac');
 const { round, calculateTargetAchievement, calculateCostPerMT } = require('../utils/calculations');
+const { syncDailySalaryLedger } = require('../services/salaryLedgerService');
+const { syncSevenDayIntervalReminders } = require('../services/panIntervalReminderService');
 
 function getDateWindow(query = {}) {
   const today = new Date().toISOString().slice(0, 10);
@@ -17,6 +19,7 @@ function getDateWindow(query = {}) {
 // ============================================================================
 async function getSupervisorDashboard(req, res, next) {
   try {
+    await syncSevenDayIntervalReminders().catch(() => {});
     const today = new Date().toISOString().slice(0, 10);
     const scope = getSaltpanScopeFilter(req.user, 'SaltpanId');
     const panFilter = scope.clause;
@@ -30,7 +33,7 @@ async function getSupervisorDashboard(req, res, next) {
       [{ name: 'Today', type: sql.Date, value: today }]
     );
 
-    const [machineStatusIssuesRes, maintLogsRes, breakdownsRes, prodAlertsRes, harvestRemindersRes, supNotifsRes] = await Promise.all([
+    const [machineStatusIssuesRes, maintLogsRes, breakdownsRes, prodAlertsRes, harvestRemindersRes, plotInvalidRes, supNotifsRes] = await Promise.all([
       executeQuery(
         `SELECT m.MachineId, m.MachineCode, m.MachineName, m.TotalCount,
                 l.StatusLogId, l.EntryDate, l.IssueNotWorkingCount, l.GivenForRepairCount,
@@ -79,7 +82,16 @@ async function getSupervisorDashboard(req, res, next) {
         [{ name: 'Today', type: sql.Date, value: today }]
       ),
       executeQuery(
-        `SELECT TOP 10 NotificationId, Title, Message, NotificationType, IsRead, CreatedAt
+        `SELECT dpe.PlotEntryId, dpe.EntryDate, dpe.LocationCode, dpe.PlotName,
+                dpe.ValidationAlertReason
+         FROM dbo.DailyPlotEntries dpe
+         INNER JOIN dbo.LocationPlots lp ON lp.PlotId = dpe.PlotId
+         WHERE dpe.IsInvalidData = 1 AND dpe.IsDeleted = 0
+           AND (${panFilter.replace(/SaltpanId/g, 'lp.SaltpanId')})
+         ORDER BY dpe.EntryDate DESC, dpe.UpdatedAt DESC`
+      ),
+      executeQuery(
+        `SELECT TOP 50 NotificationId, Title, Message, NotificationType, RelatedModule, RelatedRecordId, IsRead, CreatedAt
          FROM dbo.Notifications
          WHERE (UserId = @UserId OR RoleTarget IN ('SUPERVISOR', 'ALL'))
          ORDER BY CreatedAt DESC`,
@@ -130,6 +142,14 @@ async function getSupervisorDashboard(req, res, next) {
         Message: a.Message,
         Severity: a.Severity || 'WARNING',
         Date: a.CreatedAt,
+      })),
+      ...(plotInvalidRes.recordset || []).map((p) => ({
+        Key: `PLT-${p.PlotEntryId}`,
+        Category: 'Plot Count Mismatch',
+        Title: `${p.LocationCode} / ${p.PlotName}`,
+        Message: p.ValidationAlertReason || 'Plot Patthy/Theppam count mismatch alert',
+        Severity: 'WARNING',
+        Date: p.EntryDate,
       })),
       ...(supNotifsRes.recordset || []).map((n) => ({
         Key: `NTF-${n.NotificationId}`,
@@ -242,7 +262,7 @@ async function getManagerDashboard(req, res, next) {
        ORDER BY a.SubmittedAt DESC`
     );
 
-    const [recentWaterRes, recentBrineRes, recentGypsumRes] = await Promise.all([
+    const [recentWaterRes, recentBrineRes, recentGypsumRes, workerPermRes] = await Promise.all([
       executeQuery(
         `SELECT TOP 6 we.WaterEntryId, we.EntryDate, we.IntakeKL, we.WaterLevelCm, we.Status,
                 ISNULL(s.PanNumber, 'Reservoir') AS PanNumber, s.Location
@@ -267,6 +287,15 @@ async function getManagerDashboard(req, res, next) {
          WHERE ge.Status <> 'REJECTED'
          ORDER BY ge.EntryDate DESC, ge.GypsumEntryId DESC`
       ),
+      executeQuery(
+        `SELECT TOP 20 w.*, s.PanNumber, s.PanName, COALESCE(w.Location, s.Location) AS AreaLocation,
+                ru.FullName AS RequestedByName
+         FROM dbo.WorkerPermissionRequests w
+         LEFT JOIN dbo.Saltpans s ON s.SaltpanId = w.SaltpanId
+         INNER JOIN dbo.Users ru ON ru.UserId = w.RequestedBy
+         WHERE w.Status = 'PENDING'
+         ORDER BY w.RequestDate DESC, w.RequestId DESC`
+      ),
     ]);
 
     res.json({
@@ -276,10 +305,12 @@ async function getManagerDashboard(req, res, next) {
         endDate,
         kpis: {
           ...kpiRes.recordset[0],
+          PendingWorkerPermissionsCount: workerPermRes.recordset.length,
           MonthlyTargetMT: monthlyTargetMT,
           TargetAchievementPct: calculateTargetAchievement(monthlySaltMT, monthlyTargetMT),
         },
         pendingQueue: pendingQueue.recordset,
+        pendingWorkerPermissions: workerPermRes.recordset,
         assignedPlots: assignedPlots.map((pl) => ({
           ...pl,
           Pans: assignedPans.filter((p) => p.PlotId === pl.PlotId),
@@ -305,6 +336,7 @@ async function getMdDashboard(req, res, next) {
     const productId = req.query.productId ? parseInt(req.query.productId, 10) : null;
     const supervisorId = req.query.supervisorId ? parseInt(req.query.supervisorId, 10) : null;
     const status = req.query.status || null;
+    const areaLocation = (req.query.areaLocation || '').trim() || null;
 
     const params = [
       { name: 'Today', type: sql.Date, value: today },
@@ -314,170 +346,195 @@ async function getMdDashboard(req, res, next) {
       { name: 'ProductId', type: sql.Int, value: productId },
       { name: 'SupervisorId', type: sql.Int, value: supervisorId },
       { name: 'Status', type: sql.NVarChar(30), value: status },
+      { name: 'AreaLocation', type: sql.NVarChar(100), value: areaLocation },
     ];
 
-    const kpiRes = await executeQuery(
-      `SELECT
-        (SELECT COUNT(*) FROM dbo.Saltpans WHERE IsActive = 1) AS TotalSaltpans,
-        (SELECT COUNT(*) FROM dbo.Saltpans WHERE IsActive = 1 AND Status = 'ACTIVE') AS ActiveSaltpans,
-        (SELECT ISNULL(SUM(ProductionQuantityMT),0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId) AND (@ProductId IS NULL OR ProductId = @ProductId)) AS TodaySaltProductionMT,
-        (SELECT ISNULL(SUM(ProductionQuantityMT),0) FROM dbo.SaltProduction WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId) AND (@ProductId IS NULL OR ProductId = @ProductId)) AS MonthlySaltProductionMT,
-        (SELECT ISNULL(SUM(CollectedQuantityMT),0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS TodayGypsumMT,
-        (SELECT ISNULL(SUM(CollectedQuantityMT),0) FROM dbo.GypsumEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS MonthlyGypsumMT,
-        (SELECT ISNULL(SUM(Amount),0) FROM dbo.ExpenseRegister WHERE ExpenseDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS OperatingExpenses,
-        (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS WorkersPresentToday,
-        (SELECT COUNT(*) FROM dbo.Approvals WHERE CurrentStatus IN ('SUBMITTED','UNDER_REVIEW','CORRECTION_REQUESTED')) AS PendingApprovals`,
-      params
-    );
-
-    const k = kpiRes.recordset[0];
-    const productionCostPerMT = calculateCostPerMT(k.OperatingExpenses, k.MonthlySaltProductionMT);
-
-    // Charts
-    const dailySaltTrend = await executeQuery(
-      `SELECT CONVERT(VARCHAR(10), ProductionDate, 120) AS Date, SUM(ProductionQuantityMT) AS SaltMT, SUM(HarvestedQuantityMT) AS HarvestedMT
-       FROM dbo.SaltProduction
-       WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED'
-         AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
-       GROUP BY ProductionDate
-       ORDER BY ProductionDate`,
-      params
-    );
-
-    const gypsumTrend = await executeQuery(
-      `SELECT CONVERT(VARCHAR(10), EntryDate, 120) AS Date, SUM(FormationQuantityMT) AS FormationMT, SUM(CollectedQuantityMT) AS CollectedMT
-       FROM dbo.GypsumEntries
-       WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED'
-         AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
-       GROUP BY EntryDate
-       ORDER BY EntryDate`,
-      params
-    );
-
-    const monthlyComparison = await executeQuery(
-      `SELECT TOP 6
-          FORMAT(ProductionDate, 'yyyy-MM') AS MonthKey,
-          SUM(ProductionQuantityMT) AS SaltMT
-       FROM dbo.SaltProduction
-       WHERE Status = 'APPROVED'
-       GROUP BY FORMAT(ProductionDate, 'yyyy-MM')
-       ORDER BY MonthKey`
-    );
-
-    const panComparisonRes = await executeQuery(
-      `EXEC dbo.sp_GetProductionSummary @StartDate = @StartDate, @EndDate = @EndDate, @SaltpanId = @SaltpanId`,
-      params
-    );
-
-    const waterUtilRes = await executeQuery(
-      `EXEC dbo.sp_GetWaterBalanceSummary @StartDate = @StartDate, @EndDate = @EndDate, @SaltpanId = @SaltpanId`,
-      params
-    );
-
-    const densityTrend = await executeQuery(
-      `SELECT CONVERT(VARCHAR(10), ReadingDate, 120) AS Date,
-              CAST(AVG(DensityBe) AS DECIMAL(6,2)) AS AvgDensityBe,
-              MAX(DensityBe) AS MaxDensityBe,
-              MIN(DensityBe) AS MinDensityBe
-       FROM dbo.PanReadings
-       WHERE ReadingDate BETWEEN @StartDate AND @EndDate
-         AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
-       GROUP BY ReadingDate
-       ORDER BY ReadingDate`,
-      params
-    );
-
-    const labourExpenses = await executeQuery(
-      `SELECT CONVERT(VARCHAR(10), AttendanceDate, 120) AS Date,
-              SUM(CalculatedWage) AS WageAmount,
-              COUNT(*) AS WorkerCount
-       FROM dbo.LabourAttendance
-       WHERE AttendanceDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED'
-         AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
-       GROUP BY AttendanceDate
-       ORDER BY AttendanceDate`,
-      params
-    );
-
-    const expensesByCategory = await executeQuery(
-      `SELECT ec.CategoryName, ISNULL(SUM(er.Amount), 0) AS Amount
-       FROM dbo.ExpenseCategories ec
-       LEFT JOIN dbo.ExpenseRegister er
-         ON er.CategoryId = ec.CategoryId
-         AND er.ExpenseDate BETWEEN @StartDate AND @EndDate
-         AND er.Status = 'APPROVED'
-         AND (@SaltpanId IS NULL OR er.SaltpanId = @SaltpanId)
-       WHERE ec.IsActive = 1
-       GROUP BY ec.CategoryName
-       ORDER BY Amount DESC`,
-      params
-    );
-
-    const stockVsDispatch = await executeQuery(
-      `SELECT p.ProductName,
-              ISNULL(sr.ClosingStockMT, 0) AS ClosingStockMT,
-              ISNULL((SELECT SUM(d.QuantityMT) FROM dbo.DispatchRegister d WHERE d.ProductId = p.ProductId AND d.DispatchDate BETWEEN @StartDate AND @EndDate AND d.DeliveryStatus <> 'CANCELLED'), 0) AS DispatchedMT
-       FROM dbo.Products p
-       LEFT JOIN dbo.StockRegister sr ON sr.ProductId = p.ProductId AND sr.SaltpanId IS NULL
-       WHERE p.IsActive = 1
-       ORDER BY p.ProductId`,
-      params
-    );
-
-    // Tables
-    const recentDailyReports = await executeQuery(
-      `SELECT TOP 15 de.DailyEntryId, de.EntryDate, de.Shift, s.PanNumber, s.PanName,
-              u.FullName AS SupervisorName, de.SaltProductionMT, de.GypsumCollectedMT,
-              de.BrineDensityBe, de.RawSeawaterReceivedKL, de.Status
-       FROM dbo.DailyEntries de
-       INNER JOIN dbo.Saltpans s ON s.SaltpanId = de.SaltpanId
-       INNER JOIN dbo.Users u ON u.UserId = de.SupervisorId
-       WHERE de.EntryDate BETWEEN @StartDate AND @EndDate
-         AND (@SaltpanId IS NULL OR de.SaltpanId = @SaltpanId)
-         AND (@SupervisorId IS NULL OR de.SupervisorId = @SupervisorId)
-         AND (@Status IS NULL OR de.Status = @Status)
-       ORDER BY de.EntryDate DESC, de.DailyEntryId DESC`,
-      params
-    );
-
-    const pendingApprovalsList = await executeQuery(
-      `SELECT TOP 15 a.ApprovalId, a.ModuleName, a.RecordId, a.CurrentStatus, a.SubmittedAt,
-              s.PanNumber, s.PanName, u.FullName AS SubmittedByName
-       FROM dbo.Approvals a
-       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = a.SaltpanId
-       INNER JOIN dbo.Users u ON u.UserId = a.SubmittedBy
-       WHERE a.CurrentStatus IN ('SUBMITTED','UNDER_REVIEW','CORRECTION_REQUESTED')
-       ORDER BY a.SubmittedAt DESC`
-    );
-
-    const breakdownsList = await executeQuery(
-      `SELECT TOP 10 br.BreakdownId, eq.EquipmentCode, eq.EquipmentName, br.Severity, br.Status, br.BreakdownDate, br.ProblemDescription, s.PanNumber
-       FROM dbo.BreakdownRecords br
-       INNER JOIN dbo.Equipment eq ON eq.EquipmentId = br.EquipmentId
-       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = br.SaltpanId
-       WHERE br.Status <> 'RESOLVED'
-       ORDER BY br.BreakdownDate DESC`
-    );
-
-    const lowStockAlerts = await executeQuery(
-      `SELECT sr.ProductId, p.ProductCode, p.ProductName, p.Unit, sr.ClosingStockMT, p.ReorderLevelMT
-       FROM dbo.StockRegister sr
-       INNER JOIN dbo.Products p ON p.ProductId = sr.ProductId
-       WHERE sr.SaltpanId IS NULL AND p.IsActive = 1 AND sr.ClosingStockMT <= p.ReorderLevelMT`
-    );
-
-    const operationalExceptions = await executeQuery(
-      `SELECT TOP 10 'ABNORMAL_DENSITY' AS ExceptionType, pr.ReadingDate AS EventDate,
-              CONCAT(s.PanNumber, ': ', pr.DensityBe, ' Be (Level ', pr.WaterLevelCm, ' cm)') AS Details
-       FROM dbo.PanReadings pr
-       INNER JOIN dbo.Saltpans s ON s.SaltpanId = pr.SaltpanId
-       WHERE pr.IsAbnormal = 1 AND pr.ReadingDate BETWEEN @StartDate AND @EndDate
-       ORDER BY pr.ReadingDate DESC`,
-      params
-    );
-
-    // MD Executive Extras: Areas, Acres, Patthy/Theppam Active/Inactive, Load In/Out Costs, Yearly & Area/Section Production, Stock & Machines
-    const [panStatsRes, settingsRes, loadInRes, loadOutRes, areaProdRes, sectionProdRes, yearlyProdRes, saltStockRes, machineRowsRes] = await Promise.all([
+    const [
+      salarySummary,
+      kpiRes,
+      dailySaltTrend,
+      gypsumTrend,
+      monthlyComparison,
+      panComparisonRes,
+      waterUtilRes,
+      densityTrend,
+      labourExpenses,
+      expensesByCategory,
+      stockVsDispatch,
+      recentDailyReports,
+      pendingApprovalsList,
+      breakdownsList,
+      lowStockAlerts,
+      operationalExceptions,
+      panStatsRes,
+      settingsRes,
+      loadInRes,
+      loadOutRes,
+      areaProdRes,
+      sectionProdRes,
+      yearlyProdRes,
+      saltStockRes,
+      machineRowsRes,
+      machineTypesRes,
+      workerPermPendingRes,
+    ] = await Promise.all([
+      syncDailySalaryLedger(today),
+      executeQuery(
+        `SELECT
+          (SELECT COUNT(*) FROM dbo.Saltpans WHERE IsActive = 1) AS TotalSaltpans,
+          (SELECT COUNT(*) FROM dbo.Saltpans WHERE IsActive = 1 AND Status = 'ACTIVE') AS ActiveSaltpans,
+          (SELECT ISNULL(SUM(ProductionQuantityMT),0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId) AND (@ProductId IS NULL OR ProductId = @ProductId)) AS TodaySaltProductionMT,
+          (SELECT ISNULL(SUM(ProductionQuantityMT),0) FROM dbo.SaltProduction WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId) AND (@ProductId IS NULL OR ProductId = @ProductId)) AS MonthlySaltProductionMT,
+          (SELECT ISNULL(SUM(CollectedQuantityMT),0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS TodayGypsumMT,
+          (SELECT ISNULL(SUM(CollectedQuantityMT),0) FROM dbo.GypsumEntries WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS MonthlyGypsumMT,
+          (SELECT ISNULL(SUM(Amount),0) FROM dbo.ExpenseRegister WHERE ExpenseDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS OperatingExpenses,
+          (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS WorkersPresentToday,
+          (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus = 'ABSENT' AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)) AS WorkersAbsentToday,
+          (SELECT COUNT(*) FROM dbo.Approvals WHERE CurrentStatus IN ('SUBMITTED','UNDER_REVIEW','CORRECTION_REQUESTED')) AS PendingWorkflowApprovals,
+          (SELECT COUNT(*) FROM dbo.WorkerPermissionRequests WHERE Status = 'PENDING') AS PendingWorkerPermissions,
+          (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE IsDraft = 0 AND ApprovalStatus IN ('SUBMITTED','PENDING','PENDING MANAGER REVIEW')) AS PendingPanReviews`,
+        params
+      ),
+      executeQuery(
+        `SELECT CONVERT(VARCHAR(10), ProductionDate, 120) AS Date, SUM(ProductionQuantityMT) AS SaltMT, SUM(HarvestedQuantityMT) AS HarvestedMT
+         FROM dbo.SaltProduction
+         WHERE ProductionDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED'
+           AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
+         GROUP BY ProductionDate
+         ORDER BY ProductionDate`,
+        params
+      ),
+      executeQuery(
+        `SELECT CONVERT(VARCHAR(10), EntryDate, 120) AS Date, SUM(FormationQuantityMT) AS FormationMT, SUM(CollectedQuantityMT) AS CollectedMT
+         FROM dbo.GypsumEntries
+         WHERE EntryDate BETWEEN @StartDate AND @EndDate AND Status = 'APPROVED'
+           AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
+         GROUP BY EntryDate
+         ORDER BY EntryDate`,
+        params
+      ),
+      executeQuery(
+        `SELECT
+            COALESCE(sp.MonthKey, er.MonthKey) AS MonthKey,
+            ISNULL(sp.SaltMT, 0) AS SaltMT,
+            ISNULL(er.ExpenseINR, 0) AS ExpenseINR
+         FROM (
+           SELECT FORMAT(ProductionDate, 'yyyy-MM') AS MonthKey, SUM(ProductionQuantityMT) AS SaltMT
+           FROM dbo.SaltProduction
+           WHERE Status = 'APPROVED'
+             AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
+           GROUP BY FORMAT(ProductionDate, 'yyyy-MM')
+         ) sp
+         FULL OUTER JOIN (
+           SELECT FORMAT(ExpenseDate, 'yyyy-MM') AS MonthKey, SUM(Amount) AS ExpenseINR
+           FROM dbo.ExpenseRegister
+           WHERE Status = 'APPROVED'
+             AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
+           GROUP BY FORMAT(ExpenseDate, 'yyyy-MM')
+         ) er ON er.MonthKey = sp.MonthKey
+         ORDER BY MonthKey`,
+        params
+      ),
+      executeQuery(
+        `EXEC dbo.sp_GetProductionSummary @StartDate = @StartDate, @EndDate = @EndDate, @SaltpanId = @SaltpanId`,
+        params
+      ),
+      executeQuery(
+        `EXEC dbo.sp_GetWaterBalanceSummary @StartDate = @StartDate, @EndDate = @EndDate, @SaltpanId = @SaltpanId`,
+        params
+      ),
+      executeQuery(
+        `SELECT CONVERT(VARCHAR(10), ReadingDate, 120) AS Date,
+                CAST(AVG(DensityBe) AS DECIMAL(6,2)) AS AvgDensityBe,
+                MAX(DensityBe) AS MaxDensityBe,
+                MIN(DensityBe) AS MinDensityBe
+         FROM dbo.PanReadings
+         WHERE ReadingDate BETWEEN @StartDate AND @EndDate
+           AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
+         GROUP BY ReadingDate
+         ORDER BY ReadingDate`,
+        params
+      ),
+      executeQuery(
+        `SELECT CONVERT(VARCHAR(10), AttendanceDate, 120) AS Date,
+                SUM(CalculatedWage) AS WageAmount,
+                COUNT(*) AS WorkerCount
+         FROM dbo.LabourAttendance
+         WHERE AttendanceDate BETWEEN @StartDate AND @EndDate AND Status <> 'REJECTED'
+           AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
+         GROUP BY AttendanceDate
+         ORDER BY AttendanceDate`,
+        params
+      ),
+      executeQuery(
+        `SELECT ec.CategoryName, ISNULL(SUM(er.Amount), 0) AS Amount
+         FROM dbo.ExpenseCategories ec
+         LEFT JOIN dbo.ExpenseRegister er
+           ON er.CategoryId = ec.CategoryId
+           AND er.ExpenseDate BETWEEN @StartDate AND @EndDate
+           AND er.Status = 'APPROVED'
+           AND (@SaltpanId IS NULL OR er.SaltpanId = @SaltpanId)
+         WHERE ec.IsActive = 1
+         GROUP BY ec.CategoryName
+         ORDER BY Amount DESC`,
+        params
+      ),
+      executeQuery(
+        `SELECT p.ProductName,
+                ISNULL(sr.ClosingStockMT, 0) AS ClosingStockMT,
+                ISNULL((SELECT SUM(d.QuantityMT) FROM dbo.DispatchRegister d WHERE d.ProductId = p.ProductId AND d.DispatchDate BETWEEN @StartDate AND @EndDate AND d.DeliveryStatus <> 'CANCELLED'), 0) AS DispatchedMT
+         FROM dbo.Products p
+         LEFT JOIN dbo.StockRegister sr ON sr.ProductId = p.ProductId AND sr.SaltpanId IS NULL
+         WHERE p.IsActive = 1
+         ORDER BY p.ProductId`,
+        params
+      ),
+      executeQuery(
+        `SELECT TOP 15 de.DailyEntryId, de.EntryDate, de.Shift, s.PanNumber, s.PanName,
+                u.FullName AS SupervisorName, de.SaltProductionMT, de.GypsumCollectedMT,
+                de.BrineDensityBe, de.RawSeawaterReceivedKL, de.Status
+         FROM dbo.DailyEntries de
+         INNER JOIN dbo.Saltpans s ON s.SaltpanId = de.SaltpanId
+         INNER JOIN dbo.Users u ON u.UserId = de.SupervisorId
+         WHERE de.EntryDate BETWEEN @StartDate AND @EndDate
+           AND (@SaltpanId IS NULL OR de.SaltpanId = @SaltpanId)
+           AND (@SupervisorId IS NULL OR de.SupervisorId = @SupervisorId)
+           AND (@Status IS NULL OR de.Status = @Status)
+         ORDER BY de.EntryDate DESC, de.DailyEntryId DESC`,
+        params
+      ),
+      executeQuery(
+        `SELECT TOP 15 a.ApprovalId, a.ModuleName, a.RecordId, a.CurrentStatus, a.SubmittedAt,
+                s.PanNumber, s.PanName, u.FullName AS SubmittedByName
+         FROM dbo.Approvals a
+         LEFT JOIN dbo.Saltpans s ON s.SaltpanId = a.SaltpanId
+         INNER JOIN dbo.Users u ON u.UserId = a.SubmittedBy
+         WHERE a.CurrentStatus IN ('SUBMITTED','UNDER_REVIEW','CORRECTION_REQUESTED')
+         ORDER BY a.SubmittedAt DESC`
+      ),
+      executeQuery(
+        `SELECT TOP 10 br.BreakdownId, eq.EquipmentCode, eq.EquipmentName, br.Severity, br.Status, br.BreakdownDate, br.ProblemDescription, s.PanNumber
+         FROM dbo.BreakdownRecords br
+         INNER JOIN dbo.Equipment eq ON eq.EquipmentId = br.EquipmentId
+         LEFT JOIN dbo.Saltpans s ON s.SaltpanId = br.SaltpanId
+         WHERE br.Status <> 'RESOLVED'
+         ORDER BY br.BreakdownDate DESC`
+      ),
+      executeQuery(
+        `SELECT sr.ProductId, p.ProductCode, p.ProductName, p.Unit, sr.ClosingStockMT, p.ReorderLevelMT
+         FROM dbo.StockRegister sr
+         INNER JOIN dbo.Products p ON p.ProductId = sr.ProductId
+         WHERE sr.SaltpanId IS NULL AND p.IsActive = 1 AND sr.ClosingStockMT <= p.ReorderLevelMT`
+      ),
+      executeQuery(
+        `SELECT TOP 10 'ABNORMAL_DENSITY' AS ExceptionType, pr.ReadingDate AS EventDate,
+                CONCAT(s.PanNumber, ': ', pr.DensityBe, ' Be (Level ', pr.WaterLevelCm, ' cm)') AS Details
+         FROM dbo.PanReadings pr
+         INNER JOIN dbo.Saltpans s ON s.SaltpanId = pr.SaltpanId
+         WHERE pr.IsAbnormal = 1 AND pr.ReadingDate BETWEEN @StartDate AND @EndDate
+         ORDER BY pr.ReadingDate DESC`,
+        params
+      ),
       executeQuery(`
         SELECT
           (SELECT COUNT(DISTINCT LocationCode) FROM dbo.LocationPlots WHERE IsActive = 1) AS TotalAreas,
@@ -489,7 +546,9 @@ async function getMdDashboard(req, res, next) {
           (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'THEPPAM' AND IsActive = 1 AND Status = 'ACTIVE') AS ActiveTheppam,
           (SELECT COUNT(*) FROM dbo.Saltpans WHERE PanCategory = 'THEPPAM' AND (IsActive = 0 OR Status <> 'ACTIVE')) AS InactiveTheppam,
           (SELECT ISNULL(SUM(ISNULL(sp.ProductionQuantityMT, 0)), 0) FROM dbo.SaltProduction sp INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId WHERE sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status = 'APPROVED' AND s.IsActive = 1 AND s.Status = 'ACTIVE') AS ActivePanProductionMT,
-          (SELECT ISNULL(SUM(ISNULL(sp.ProductionQuantityMT, 0)), 0) FROM dbo.SaltProduction sp INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId WHERE sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status = 'APPROVED' AND (s.IsActive = 0 OR s.Status <> 'ACTIVE')) AS InactivePanProductionMT
+          (SELECT ISNULL(SUM(ISNULL(sp.ProductionQuantityMT, 0)), 0) FROM dbo.SaltProduction sp INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId WHERE sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status = 'APPROVED' AND (s.IsActive = 0 OR s.Status <> 'ACTIVE')) AS InactivePanProductionMT,
+          (SELECT ISNULL(SUM(ISNULL(sp.ProductionQuantityMT, 0)), 0) FROM dbo.SaltProduction sp INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId WHERE sp.ProductionDate = @EndDate AND sp.Status = 'APPROVED' AND s.IsActive = 1 AND s.Status = 'ACTIVE') AS ActiveNewProductionMT,
+          (SELECT ISNULL(SUM(ISNULL(sp.ProductionQuantityMT, 0)), 0) FROM dbo.SaltProduction sp INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId WHERE sp.ProductionDate = DATEADD(DAY, -1, @EndDate) AND sp.Status = 'APPROVED' AND s.IsActive = 1 AND s.Status = 'ACTIVE') AS ActiveOldProductionMT
       `, params),
       executeQuery(`
         SELECT SettingKey, SettingValue FROM dbo.ReportSettings
@@ -537,17 +596,39 @@ async function getMdDashboard(req, res, next) {
         ORDER BY lp.LocationCode, lp.PlotName
       `, params),
       executeQuery(`
-        SELECT YEAR(ProductionDate) AS YearNum, SUM(ProductionQuantityMT) AS SaltMT
-        FROM dbo.SaltProduction
-        WHERE Status = 'APPROVED'
-        GROUP BY YEAR(ProductionDate)
+        SELECT
+            COALESCE(sp.YearNum, er.YearNum) AS YearNum,
+            ISNULL(sp.SaltMT, 0) AS SaltMT,
+            ISNULL(er.ExpenseINR, 0) AS ExpenseINR
+        FROM (
+          SELECT YEAR(ProductionDate) AS YearNum, SUM(ProductionQuantityMT) AS SaltMT
+          FROM dbo.SaltProduction
+          WHERE Status = 'APPROVED'
+            AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
+          GROUP BY YEAR(ProductionDate)
+        ) sp
+        FULL OUTER JOIN (
+          SELECT YEAR(ExpenseDate) AS YearNum, SUM(Amount) AS ExpenseINR
+          FROM dbo.ExpenseRegister
+          WHERE Status = 'APPROVED'
+            AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
+          GROUP BY YEAR(ExpenseDate)
+        ) er ON er.YearNum = sp.YearNum
         ORDER BY YearNum
-      `),
+      `, params),
       executeQuery(`
-        SELECT ISNULL(SUM(sr.ClosingStockMT), 0) AS TotalSaltStockMT
+        SELECT
+          ISNULL(SUM(sr.ClosingStockMT), 0) AS TotalStockMT,
+          ISNULL(SUM(sr.OpeningStockMT), 0) AS TotalOpeningStockMT,
+          ISNULL(SUM(ISNULL(sr.ProductionReceiptsMT, 0) + ISNULL(sr.PurchaseReceiptsMT, 0)), 0) AS TotalStockInMT,
+          ISNULL(SUM(ISNULL(sr.DispatchOutMT, 0)), 0) AS TotalStockOutMT,
+          ISNULL(SUM(CASE WHEN p.Category = 'SALT' THEN sr.OpeningStockMT ELSE 0 END), 0) AS TotalOpeningSaltStockMT,
+          ISNULL(SUM(CASE WHEN p.Category = 'GYPSUM' THEN sr.OpeningStockMT ELSE 0 END), 0) AS TotalOpeningGypsumStockMT,
+          ISNULL(SUM(CASE WHEN p.Category = 'SALT' THEN sr.ClosingStockMT ELSE 0 END), 0) AS TotalSaltStockMT,
+          ISNULL(SUM(CASE WHEN p.Category = 'GYPSUM' THEN sr.ClosingStockMT ELSE 0 END), 0) AS TotalGypsumStockMT
         FROM dbo.StockRegister sr
         INNER JOIN dbo.Products p ON p.ProductId = sr.ProductId
-        WHERE p.Category = 'SALT' AND p.IsActive = 1
+        WHERE sr.SaltpanId IS NULL AND p.IsActive = 1
       `),
       executeQuery(`
         SELECT
@@ -557,6 +638,9 @@ async function getMdDashboard(req, res, next) {
           m.MachineType,
           m.Location,
           m.TotalCount,
+          m.IsActive,
+          m.MaintenanceStatus,
+          m.NextMaintenanceDueDate,
           latest.EntryDate AS LatestEntryDate,
           ISNULL(latest.InUseCount, 0) AS WorkingCount,
           ISNULL(latest.NotInUseCount, 0) AS NotInUseCount,
@@ -581,34 +665,122 @@ async function getMdDashboard(req, res, next) {
           FROM dbo.MachineDailyStatusLogs l2
           WHERE l2.MachineId = m.MachineId
         ) agg
-        WHERE m.IsActive = 1
-        ORDER BY m.MachineName ASC
+        ORDER BY m.IsActive DESC, m.MachineName ASC
+      `),
+      executeQuery(`
+        IF OBJECT_ID('dbo.MachineTypes', 'U') IS NOT NULL
+        BEGIN
+          SELECT mt.MachineTypeId, mt.TypeCode, mt.TypeName, mt.SubstituteCount, mt.Description,
+                 (SELECT COUNT(*)
+                  FROM dbo.Machines m
+                  WHERE m.IsActive = 1
+                    AND (UPPER(m.MachineType) = UPPER(mt.TypeCode)
+                         OR LOWER(m.MachineName) LIKE '%' + LOWER(mt.TypeName) + '%')) AS MachineCount,
+                 (SELECT ISNULL(SUM(m.TotalCount), 0)
+                  FROM dbo.Machines m
+                  WHERE m.IsActive = 1
+                    AND (UPPER(m.MachineType) = UPPER(mt.TypeCode)
+                         OR LOWER(m.MachineName) LIKE '%' + LOWER(mt.TypeName) + '%')) AS TotalUnits
+          FROM dbo.MachineTypes mt
+          WHERE mt.IsActive = 1
+          ORDER BY mt.TypeName ASC
+        END
+        ELSE
+        BEGIN
+          SELECT TOP 0
+            CAST(NULL AS INT) AS MachineTypeId,
+            CAST(NULL AS NVARCHAR(60)) AS TypeCode,
+            CAST(NULL AS NVARCHAR(120)) AS TypeName,
+            CAST(0 AS INT) AS SubstituteCount,
+            CAST(NULL AS NVARCHAR(300)) AS Description,
+            CAST(0 AS INT) AS MachineCount,
+            CAST(0 AS INT) AS TotalUnits
+        END
+      `),
+      executeQuery(`
+        SELECT TOP 20 w.*, s.PanNumber, s.PanName, COALESCE(w.Location, s.Location) AS AreaLocation,
+               ru.FullName AS RequestedByName
+        FROM dbo.WorkerPermissionRequests w
+        LEFT JOIN dbo.Saltpans s ON s.SaltpanId = w.SaltpanId
+        INNER JOIN dbo.Users ru ON ru.UserId = w.RequestedBy
+        WHERE w.Status = 'PENDING'
+        ORDER BY w.RequestDate DESC, w.RequestId DESC
       `),
     ]);
 
-    const machineRows = machineRowsRes.recordset || [];
+    const k = kpiRes.recordset[0];
+    const productionCostPerMT = calculateCostPerMT(k.OperatingExpenses, k.MonthlySaltProductionMT);
+
+    const allMachineRows = machineRowsRes.recordset || [];
+    const substituteTypes = machineTypesRes.recordset || [];
+    const machineRows = allMachineRows.map((r) => {
+      const totalUnits = Number(r.TotalCount || 0);
+      const notWorkingTotal =
+        Number(r.NotInUseCount || 0) +
+        Number(r.IssueNotWorkingCount || 0) +
+        Number(r.GivenForRepairCount || 0);
+      const isActiveRow = Boolean(r.IsActive);
+      const activeUnits = isActiveRow
+        ? (r.LatestEntryDate ? Number(r.WorkingCount || 0) : Math.max(0, totalUnits - notWorkingTotal))
+        : 0;
+      const notActiveUnits = isActiveRow
+        ? (r.LatestEntryDate ? notWorkingTotal : 0)
+        : totalUnits;
+      return {
+        ...r,
+        ActiveUnits: activeUnits,
+        NotActiveUnits: notActiveUnits,
+      };
+    });
+
     const machineTotals = machineRows.reduce(
       (acc, r) => {
-        acc.TotalMachineTypes += 1;
-        acc.TotalMachines += Number(r.TotalCount || 0);
+        if (r.IsActive) {
+          acc.TotalMachineTypes += 1;
+          acc.TotalMachines += Number(r.TotalCount || 0);
+          acc.ActiveMachineRecords += 1;
+          acc.TotalActiveMachineUnits += Number(r.TotalCount || 0);
+        } else {
+          acc.InactiveMachineRecords += 1;
+          acc.TotalInactiveMachineUnits += Number(r.TotalCount || 0);
+        }
         acc.WorkingMachines += Number(r.WorkingCount || 0);
         acc.NotInUseMachines += Number(r.NotInUseCount || 0);
         acc.IssueNotWorkingMachines += Number(r.IssueNotWorkingCount || 0);
         acc.RepairMachines += Number(r.GivenForRepairCount || 0);
+        acc.ActiveOperationalMachines += Number(r.ActiveUnits || 0);
+        acc.NotActiveOperationalMachines += Number(r.NotActiveUnits || 0);
         acc.TotalMachineRepairCost += Number(r.CumulativeRepairCost || 0);
         return acc;
       },
       {
         TotalMachineTypes: 0,
         TotalMachines: 0,
+        ActiveMachineRecords: 0,
+        InactiveMachineRecords: 0,
+        TotalActiveMachineUnits: 0,
+        TotalInactiveMachineUnits: 0,
+        ActiveOperationalMachines: 0,
+        NotActiveOperationalMachines: 0,
         WorkingMachines: 0,
         NotInUseMachines: 0,
         IssueNotWorkingMachines: 0,
         RepairMachines: 0,
         TotalMachineRepairCost: 0,
+        SubstituteTypesCount: substituteTypes.length,
+        TotalSubstituteMachines: substituteTypes.reduce((sum, t) => sum + Number(t.SubstituteCount || 0), 0),
+        ZeroSubstituteTypesCount: substituteTypes.filter((t) => Number(t.SubstituteCount || 0) === 0).length,
       }
     );
-    const totalSaltStockMT = Number(saltStockRes.recordset[0]?.TotalSaltStockMT || 0);
+    const stockSummary = saltStockRes.recordset[0] || {};
+    const totalSaltStockMT = Number(stockSummary.TotalSaltStockMT || 0);
+    const totalGypsumStockMT = Number(stockSummary.TotalGypsumStockMT || 0);
+    const totalStockMT = Number(stockSummary.TotalStockMT || 0);
+    const totalOpeningStockMT = Number(stockSummary.TotalOpeningStockMT || 0);
+    const totalStockInMT = Number(stockSummary.TotalStockInMT || 0);
+    const totalStockOutMT = Number(stockSummary.TotalStockOutMT || 0);
+    const totalOpeningSaltStockMT = Number(stockSummary.TotalOpeningSaltStockMT || 0);
+    const totalOpeningGypsumStockMT = Number(stockSummary.TotalOpeningGypsumStockMT || 0);
 
     const ps = panStatsRes.recordset[0] || {};
     const cfgMap = Object.fromEntries(settingsRes.recordset.map((r) => [r.SettingKey, Number(r.SettingValue)]));
@@ -622,7 +794,9 @@ async function getMdDashboard(req, res, next) {
     const outgoingQty = Number(outStats.OutgoingQtyMT || 0);
     const incomingCost = round(incomingQty * loadInCostPerMT, 2);
     const outgoingCost = round(outgoingQty * loadOutCostPerMT, 2);
-    const totalMdCost = round(incomingCost + outgoingCost, 2);
+    const openingStockCost = round(totalOpeningStockMT * loadInCostPerMT, 2);
+    const totalStockCost = round(totalStockMT * loadInCostPerMT, 2);
+    const totalMdCost = round(incomingCost + outgoingCost + openingStockCost, 2);
 
     const totalAcres = Number(ps.TotalAcres || 0);
     const totalSaltMT = Number(k.MonthlySaltProductionMT || 0);
@@ -633,12 +807,68 @@ async function getMdDashboard(req, res, next) {
     const overallRevenue = round(salesRevenue, 2);
     const netProfitLoss = round(overallRevenue - operatingExpenses - totalMdCost, 2);
 
+    const activeProdMT = round(ps.ActivePanProductionMT || 0, 3);
+    const inactiveProdMT = round(ps.InactivePanProductionMT || 0, 3);
+    const activeProdMoney = round(activeProdMT * loadInCostPerMT, 2);
+    const inactiveProdMoney = round(inactiveProdMT * loadInCostPerMT, 2);
+    const activeOldMT = round(ps.ActiveOldProductionMT || 0, 3);
+    const activeNewMT = round(ps.ActiveNewProductionMT || 0, 3);
+    const activeShortageMT = round(Math.max(0, activeOldMT - activeNewMT), 3);
+    const activeVarianceMT = round(activeNewMT - activeOldMT, 3);
+
+    const pendingWorkflowApprovals = Number(k.PendingWorkflowApprovals || 0);
+    const pendingWorkerPermissions = Number(k.PendingWorkerPermissions || 0);
+    const pendingPanReviews = Number(k.PendingPanReviews || 0);
+    const totalPendingApprovals = pendingWorkflowApprovals + pendingWorkerPermissions + pendingPanReviews;
+
+    // Build continuous last-6-month histogram bins + yearly histogram bins with Salt (MT) & Cost (INR)
+    const todayDate = new Date(`${today}T00:00:00Z`);
+    const last6Months = [];
+    for (let i = 5; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(todayDate.getUTCFullYear(), todayDate.getUTCMonth() - i, 1));
+      last6Months.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`);
+    }
+    const monthlyDbMap = Object.fromEntries((monthlyComparison.recordset || []).map((r) => [r.MonthKey, r]));
+    const monthlyHistogram = last6Months.map((mk) => {
+      const row = monthlyDbMap[mk] || {};
+      const saltMT = round(Number(row.SaltMT || 0), 3);
+      const expenseINR = round(Number(row.ExpenseINR || 0), 2);
+      const productionCostINR = round(saltMT * loadInCostPerMT, 2);
+      return {
+        MonthKey: mk,
+        SaltMT: saltMT,
+        ExpenseINR: expenseINR,
+        ProductionCostINR: productionCostINR,
+        CostAmount: round(productionCostINR + expenseINR, 2),
+      };
+    });
+
+    const currentYear = todayDate.getUTCFullYear();
+    const yearlyDbRows = yearlyProdRes.recordset || [];
+    const yearlyBaseRows = yearlyDbRows.length > 0 ? yearlyDbRows : [{ YearNum: currentYear, SaltMT: 0, ExpenseINR: 0 }];
+    const yearlyHistogram = yearlyBaseRows.map((row) => {
+      const saltMT = round(Number(row.SaltMT || 0), 3);
+      const expenseINR = round(Number(row.ExpenseINR || 0), 2);
+      const productionCostINR = round(saltMT * loadInCostPerMT, 2);
+      return {
+        YearNum: String(row.YearNum),
+        SaltMT: saltMT,
+        ExpenseINR: expenseINR,
+        ProductionCostINR: productionCostINR,
+        CostAmount: round(productionCostINR + expenseINR, 2),
+      };
+    });
+
     res.json({
       success: true,
       data: {
         filters: { startDate, endDate, saltpanId, productId, supervisorId, status },
         kpis: {
           ...k,
+          PendingApprovals: totalPendingApprovals,
+          PendingWorkflowApprovals: pendingWorkflowApprovals,
+          PendingWorkerPermissions: pendingWorkerPermissions,
+          PendingPanReviews: pendingPanReviews,
           ProductionCostPerMT: productionCostPerMT,
           TotalAreas: ps.TotalAreas || 0,
           TotalAcres: round(totalAcres, 2),
@@ -649,8 +879,20 @@ async function getMdDashboard(req, res, next) {
           ActiveTheppam: ps.ActiveTheppam || 0,
           InactiveTheppam: ps.InactiveTheppam || 0,
           TotalSaltProductionMT: round(totalSaltMT, 3),
-          ActivePanProductionMT: round(ps.ActivePanProductionMT || 0, 3),
-          InactivePanProductionMT: round(ps.InactivePanProductionMT || 0, 3),
+          ActivePanProductionMT: activeProdMT,
+          ActivePanProductionMoney: activeProdMoney,
+          InactivePanProductionMT: inactiveProdMT,
+          InactivePanProductionMoney: inactiveProdMoney,
+          ActiveOldProductionMT: activeOldMT,
+          ActiveNewProductionMT: activeNewMT,
+          ActiveProductionShortageMT: activeShortageMT,
+          ActiveProductionVarianceMT: activeVarianceMT,
+          SalaryOldBalance: salarySummary.oldBalance,
+          TodayWagesEarned: salarySummary.todayWagesEarned,
+          TodaySalarySent: salarySummary.todaySalarySent,
+          SalaryNewPendingBalance: salarySummary.newBalance,
+          TotalCumulativeWages: salarySummary.totalCumulativeWages,
+          TotalCumulativeSalarySent: salarySummary.totalCumulativeSalarySent,
           AvgProductionPerAcre: avgProductionPerAcre,
           LoadInCostPerMT: loadInCostPerMT,
           LoadOutCostPerMT: loadOutCostPerMT,
@@ -668,12 +910,30 @@ async function getMdDashboard(req, res, next) {
           OverallRevenue: overallRevenue,
           NetProfitLoss: netProfitLoss,
           TotalSaltStockMT: round(totalSaltStockMT, 3),
+          TotalGypsumStockMT: round(totalGypsumStockMT, 3),
+          TotalStockMT: round(totalStockMT, 3),
+          TotalStockInMT: round(totalStockInMT, 3),
+          TotalStockOutMT: round(totalStockOutMT, 3),
+          TotalStockCost: totalStockCost,
+          TopSaltProductionLine: (() => {
+            const topSec = (sectionProdRes.recordset || []).reduce(
+              (best, cur) => (Number(cur.SaltMT || 0) > Number(best?.SaltMT ?? -1) ? cur : best),
+              sectionProdRes.recordset?.[0] || null
+            );
+            return topSec
+              ? `${topSec.AreaLocation} · ${topSec.SectionName}: ${round(topSec.SaltMT, 2)} MT`
+              : `All Areas: ${round(totalSaltMT, 2)} MT`;
+          })(),
+          TotalOpeningStockMT: round(totalOpeningStockMT, 3),
+          TotalOpeningSaltStockMT: round(totalOpeningSaltStockMT, 3),
+          TotalOpeningGypsumStockMT: round(totalOpeningGypsumStockMT, 3),
+          OpeningStockCost: openingStockCost,
           ...machineTotals,
         },
         charts: {
           dailySaltTrend: dailySaltTrend.recordset,
-          monthlyComparison: monthlyComparison.recordset,
-          yearlyProduction: yearlyProdRes.recordset,
+          monthlyComparison: monthlyHistogram,
+          yearlyProduction: yearlyHistogram,
           panComparison: panComparisonRes.recordset,
           gypsumTrend: gypsumTrend.recordset,
           waterUtilization: waterUtilRes.recordset,
@@ -700,8 +960,10 @@ async function getMdDashboard(req, res, next) {
           })),
           recentDailyReports: recentDailyReports.recordset,
           pendingApprovals: pendingApprovalsList.recordset,
+          pendingWorkerPermissions: workerPermPendingRes.recordset,
           machineryBreakdowns: breakdownsList.recordset,
           machineStatus: machineRows,
+          substituteMachinery: substituteTypes,
           lowStockAlerts: lowStockAlerts.recordset,
           operationalExceptions: operationalExceptions.recordset,
         },
@@ -805,7 +1067,94 @@ async function addMdAcres(req, res, next) {
   }
 }
 
+async function getTodayWorkChecklist(req, res, next) {
+  try {
+    const role = req.user?.role;
+    const today = new Date().toISOString().slice(0, 10);
+
+    if (role === 'SUPERVISOR') {
+      const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
+      const panFilter = assignedIds.length > 0
+        ? `AND (s.SaltpanId IN (${assignedIds.join(',')}) OR s.PlotId IN (SELECT DISTINCT PlotId FROM dbo.Saltpans WHERE SaltpanId IN (${assignedIds.join(',')}) AND PlotId IS NOT NULL))`
+        : 'AND 1 = 0';
+
+      const rowsRes = await executeQuery(
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, lp.PlotName,
+                e.PanEntryId, e.HarvestedSaltMT, e.GypsumCollectedMT, e.CurrentDegree,
+                e.WaterLevelCm, e.CompletedVerticalLines, e.CompletedHorizontalLines,
+                ie.PanEntryId AS IntervalEntryId, ie.PanWidthM, ie.PanHeightM
+         FROM dbo.Saltpans s
+         LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
+         OUTER APPLY (
+           SELECT TOP 1 * FROM dbo.PanDailyEntries e1
+           WHERE e1.SaltpanId = s.SaltpanId AND e1.EntryDate = @Today AND e1.EntryType = 'DAILY' AND e1.IsDraft = 0
+           ORDER BY e1.CreatedAt DESC
+         ) e
+         OUTER APPLY (
+           SELECT TOP 1 * FROM dbo.PanDailyEntries e2
+           WHERE e2.SaltpanId = s.SaltpanId AND e2.EntryDate = @Today AND e2.EntryType = 'INTERVAL' AND e2.IsDraft = 0
+           ORDER BY e2.CreatedAt DESC
+         ) ie
+         WHERE s.IsActive = 1 AND s.PanCategory IN ('PATTHY', 'THEPPAM') ${panFilter}
+         ORDER BY s.Location, lp.PlotName, s.PanCategory, s.SaltpanId`,
+        [{ name: 'Today', type: sql.Date, value: today }]
+      );
+
+      const items = rowsRes.recordset.map((r) => ({
+        saltpanId: r.SaltpanId,
+        area: r.Location || '-',
+        plot: r.PlotName || '-',
+        panNumber: r.PanNumber,
+        panName: r.PanName,
+        category: r.PanCategory,
+        dailyDone: Boolean(r.PanEntryId),
+        saltMT: r.HarvestedSaltMT,
+        gypsumMT: r.GypsumCollectedMT,
+        density: r.CurrentDegree,
+        waterLevel: r.WaterLevelCm,
+        linesDone: r.PanCategory === 'THEPPAM' || (r.CompletedVerticalLines != null && r.CompletedHorizontalLines != null),
+        intervalDone: Boolean(r.IntervalEntryId),
+      }));
+      return res.json({ success: true, data: { role, date: today, items } });
+    }
+
+    if (role === 'MANAGER' || role === 'PA') {
+      const supRes = await executeQuery(
+        `SELECT u.UserId, u.FullName,
+                COUNT(DISTINCT e.PanEntryId) AS EntriesToday,
+                SUM(CASE WHEN e.ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'BELOW TARGET', 'ABOVE TARGET', 'INVALID') THEN 1 ELSE 0 END) AS InvalidToday,
+                ISNULL(SUM(ISNULL(e.HarvestedSaltMT, 0)), 0) AS SaltTodayMT,
+                ISNULL(SUM(ISNULL(e.GypsumCollectedMT, 0)), 0) AS GypsumTodayMT
+         FROM dbo.Users u
+         INNER JOIN dbo.Roles r ON r.RoleId = u.RoleId AND r.RoleName = 'SUPERVISOR'
+         LEFT JOIN dbo.PanDailyEntries e ON e.SupervisorId = u.UserId AND e.EntryDate = @Today AND e.IsDraft = 0
+         WHERE u.IsActive = 1
+         GROUP BY u.UserId, u.FullName
+         ORDER BY u.FullName`,
+        [{ name: 'Today', type: sql.Date, value: today }]
+      );
+      return res.json({ success: true, data: { role, date: today, items: supRes.recordset } });
+    }
+
+    // MD: important today's work summary
+    const mdRes = await executeQuery(
+      `SELECT
+         (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE EntryDate = @Today AND IsDraft = 0) AS DailyPanEntriesToday,
+         (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE EntryDate = @Today AND IsDraft = 0 AND ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'BELOW TARGET', 'ABOVE TARGET', 'INVALID')) AS NoticeEntriesToday,
+         (SELECT ISNULL(SUM(ProductionQuantityMT), 0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status <> 'REJECTED') AS SaltTodayMT,
+         (SELECT ISNULL(SUM(CollectedQuantityMT), 0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status <> 'REJECTED') AS GypsumTodayMT,
+         (SELECT COUNT(*) FROM dbo.SalesInvoices WHERE InvoiceDate = @Today AND InvoiceStatus <> 'CANCELLED') AS SalesInvoicesToday,
+         (SELECT COUNT(*) FROM dbo.Approvals WHERE CurrentStatus IN ('SUBMITTED', 'UNDER_REVIEW', 'CORRECTION_REQUESTED')) AS PendingApprovals`,
+      [{ name: 'Today', type: sql.Date, value: today }]
+    );
+    return res.json({ success: true, data: { role, date: today, summary: mdRes.recordset[0] || {} } });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
+  getTodayWorkChecklist,
   getSupervisorDashboard,
   getManagerDashboard,
   getMdDashboard,

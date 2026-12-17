@@ -5,7 +5,7 @@ const { requireRoles } = require('../middleware/rbac');
 const { uploadPhoto } = require('../middleware/upload');
 const ctrl = require('../controllers/fieldController');
 
-router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD'));
+router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'));
 
 // Sites
 router.get('/sites', ctrl.listSites);

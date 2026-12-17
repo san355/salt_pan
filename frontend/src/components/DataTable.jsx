@@ -8,6 +8,7 @@ export default function DataTable({
   emptyMessage = 'No records found.',
   pagination = null,
   onPageChange = null,
+  onRowClick = null,
   keyField,
 }) {
   if (loading) {
@@ -26,21 +27,31 @@ export default function DataTable({
         <table className="erp-table">
           <thead>
             <tr>
-              {columns.map((col) => (
-                <th key={col.key} className={col.align === 'right' ? 'text-right' : ''}>
-                  {col.label}
-                </th>
-              ))}
+              {columns.map((col) => {
+                const alignCls = col.align === 'right' ? 'text-right' : (col.align === 'center' ? 'text-center' : '');
+                return (
+                  <th key={col.key} className={alignCls}>
+                    {col.label}
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
             {rows.map((row, idx) => (
-              <tr key={keyField ? row[keyField] : idx}>
-                {columns.map((col) => (
-                  <td key={col.key} className={col.align === 'right' ? 'text-right' : ''}>
-                    {col.render ? col.render(row) : (row[col.key] ?? '-')}
-                  </td>
-                ))}
+              <tr
+                key={keyField ? row[keyField] : idx}
+                onClick={onRowClick ? () => onRowClick(row) : undefined}
+                style={onRowClick ? { cursor: 'pointer' } : undefined}
+              >
+                {columns.map((col) => {
+                  const alignCls = col.align === 'right' ? 'text-right' : (col.align === 'center' ? 'text-center' : '');
+                  return (
+                    <td key={col.key} className={alignCls}>
+                      {col.render ? col.render(row) : (row[col.key] ?? '-')}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>

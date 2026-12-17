@@ -169,11 +169,33 @@ const breakdownSchema = z.object({
 });
 
 const machineCreateSchema = z.object({
-  machineCode: z.string().trim().max(30).nullable().optional(),
+  machineCode: z.string().trim().max(60).nullable().optional(),
   machineName: z.string().trim().min(2).max(150),
+  purchaseDate: z.string().min(8, 'Bought date is required'),
+  purchaseCost: z.coerce.number().min(0, 'Cost must be 0 or greater'),
+  purchasedFrom: z.string().trim().max(150).nullable().optional().default('Master Entry'),
+  maintenanceIntervalHours: z.coerce.number().int().min(0).optional().default(0),
+  maintenanceIntervalDays: z.coerce.number().int().min(0).optional().default(0),
+  lastMaintenanceDate: z.string().nullable().optional(),
+  nextMaintenanceDate: z.string().nullable().optional(),
+  maintenanceCost: z.coerce.number().min(0).optional().default(0),
   machineType: z.string().trim().max(60).optional().default('GENERAL'),
   location: z.string().trim().max(150).nullable().optional(),
-  totalCount: z.coerce.number().int().min(1, 'Total count must be at least 1'),
+  totalCount: z.coerce.number().int().min(1).optional().default(1),
+  remarks: z.string().trim().max(400).nullable().optional(),
+});
+
+const machineTypeSchema = z.object({
+  typeName: z.string().trim().min(2, 'Machine type name is required').max(120),
+  substituteCount: z.coerce.number().int().min(0, 'Substitute count must be 0 or greater').default(0),
+  description: z.string().trim().max(300).nullable().optional(),
+});
+
+const markMachineMaintainedSchema = z.object({
+  maintainedDate: z.string().min(8).optional(),
+  nextMaintenanceDate: z.string().nullable().optional(),
+  repairCost: z.coerce.number().min(0).optional().default(0),
+  assignedTechnician: z.string().trim().max(120).nullable().optional(),
   remarks: z.string().trim().max(400).nullable().optional(),
 });
 
@@ -190,6 +212,7 @@ const machineStatusLogSchema = z.object({
   vendorOrTechnician: z.string().trim().max(150).nullable().optional(),
   repairStatus: z.enum(['NONE', 'IN_REPAIR', 'PARTIALLY_REPAIRED', 'COMPLETED']).optional().default('NONE'),
   expectedReturnDate: z.string().nullable().optional(),
+  operatingHoursLogged: z.coerce.number().min(0).optional().default(0),
   remarks: z.string().trim().max(500).nullable().optional(),
 }).refine((d) => d.issueNotWorkingCount === 0 || (d.issueDetails && d.issueDetails.trim().length >= 3), {
   message: 'Please enter issue details when machines have an issue / are not working',
@@ -203,6 +226,13 @@ const stockAdjustSchema = z.object({
   quantityMT: z.coerce.number().positive(),
   reason: z.string().trim().min(3).max(400),
   idempotencyKey: z.string().trim().max(80).nullable().optional(),
+});
+
+const openingStockSchema = z.object({
+  productId: z.coerce.number().int().positive(),
+  openingStockMT: z.coerce.number().min(0, 'Opening stock must be 0 or greater'),
+  mode: z.enum(['SET', 'ADD']).optional().default('SET'),
+  reason: z.string().trim().max(400).optional().default('Master Opening Stock Entry'),
 });
 
 const dispatchSchema = z.object({
@@ -251,8 +281,11 @@ module.exports = {
   maintenanceSchema,
   breakdownSchema,
   machineCreateSchema,
+  machineTypeSchema,
+  markMachineMaintainedSchema,
   machineStatusLogSchema,
   stockAdjustSchema,
+  openingStockSchema,
   dispatchSchema,
   expenseSchema,
 };

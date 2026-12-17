@@ -1,6 +1,7 @@
 const { getPool, sql } = require('../config/db');
 const { applyStockMovement } = require('../services/stockService');
 const { createNotification } = require('../utils/notificationHelper');
+const { getOperationalRules } = require('../services/alertService');
 
 function haversineMeters(lat1, lon1, lat2, lon2) {
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -16,6 +17,8 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
  * Evaluates a daily pan entry against its effective manager-approved target.
  */
 async function validatePanEntry(transaction, entry, target, stages, dimensions, panMaster) {
+  const rules = await getOperationalRules(transaction);
+  const effectiveCategory = String(entry.panCategory || panMaster?.PanCategory || 'PATTHY').toUpperCase();
   const results = [];
   let overallStatus = 'NORMAL';
   let isPoisonCritical = false;
@@ -82,16 +85,19 @@ async function validatePanEntry(transaction, entry, target, stages, dimensions, 
     }
   }
 
-  // 2. Patthy Degree Validation (24-26° Bé, >26° Bé = POISON / CRITICAL)
-  if (entry.panCategory === 'PATTHY' && degree != null) {
-    const minD = target?.PatthyMinDegree ?? 24;
-    const maxD = target?.PatthyMaxDegree ?? 26;
-    const poisonD = target?.PatthyPoisonThreshold ?? 26;
+  // 2. Patthy Degree Validation (System Settings + Target Override)
+  if (effectiveCategory === 'PATTHY' && degree != null) {
+    const minD = target?.PatthyMinDegree ?? rules.crystallizerDensityMin ?? 24;
+    const maxD = target?.PatthyMaxDegree ?? rules.crystallizerDensityMax ?? 26;
+    const poisonD = target?.PatthyPoisonThreshold ?? rules.crystallizerDensityMax ?? 26;
 
     if (degree > poisonD) {
       isPoisonCritical = true;
       addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'CRITICAL', 'CRITICAL',
         `POISON / CRITICAL: Patthy degree ${degree}° Bé exceeds ${poisonD}° Bé threshold! Immediate action required.`);
+    } else if (degree < rules.densityMinBe || degree > rules.densityMaxBe) {
+      addResult('Patthy Density (System Setting)', `${rules.densityMinBe}° - ${rules.densityMaxBe}° Bé`, `${degree}° Bé`, 'OUT OF RANGE', 'HIGH',
+        `Patthy density ${degree}° Bé is outside system setting range (${rules.densityMinBe}° - ${rules.densityMaxBe}° Bé).`);
     } else if (degree < minD) {
       addResult('Patthy Degree Range', `${minD}° - ${maxD}° Bé`, `${degree}° Bé`, 'WITHIN RANGE', 'NORMAL',
         `Patthy degree ${degree}° Bé recorded (forming toward ${minD}° - ${maxD}° Bé).`);
@@ -101,25 +107,44 @@ async function validatePanEntry(transaction, entry, target, stages, dimensions, 
     }
   }
 
-  // 3. Temperature Validation
-  if (entry.temperatureC != null && target && (target.TempMin != null || target.TempMax != null)) {
-    const tMin = target.TempMin ?? -999;
-    const tMax = target.TempMax ?? 999;
-    if (entry.temperatureC < tMin || entry.temperatureC > tMax) {
-      addResult('Temperature', `${target.TempMin ?? '-'} - ${target.TempMax ?? '-'} °C`, `${entry.temperatureC} °C`,
-        'OUT OF RANGE', 'WARNING', `Temperature ${entry.temperatureC} °C is outside target range.`);
+  // 2b. Theppam Density Validation (System Settings: RESERVOIR_DENSITY_MIN_BE..MAX_BE & DENSITY_MIN_BE..MAX_BE)
+  if (effectiveCategory === 'THEPPAM' && degree != null) {
+    const minThep = Math.max(rules.densityMinBe, rules.reservoirDensityMin);
+    const maxThep = Math.min(rules.densityMaxBe, rules.reservoirDensityMax);
+    const lowBound = Math.min(minThep, maxThep);
+    const highBound = Math.max(minThep, maxThep);
+    if (degree < lowBound || degree > highBound) {
+      addResult('Theppam Density (System Setting)', `${lowBound}° - ${highBound}° Bé`, `${degree}° Bé`,
+        'OUT OF RANGE', 'HIGH',
+        `Theppam density ${degree}° Bé is outside system setting range (${lowBound}° - ${highBound}° Bé).`);
+    } else {
+      addResult('Theppam Density (System Setting)', `${lowBound}° - ${highBound}° Bé`, `${degree}° Bé`,
+        'WITHIN RANGE', 'NORMAL', `Theppam density ${degree}° Bé is within system setting range.`);
     }
   }
 
-  // 4. Water Level Validation (checks PanTargets first, falls back to Saltpans target)
-  const wlMinTarget = target?.WaterLevelMinCm ?? panMaster?.WaterLevelMinCm ?? null;
-  const wlMaxTarget = target?.WaterLevelMaxCm ?? panMaster?.WaterLevelMaxCm ?? null;
+  // 3. Temperature Validation (PanTarget override or System Setting TEMPERATURE_MAX_C)
+  if (entry.temperatureC != null) {
+    const tMin = target?.TempMin ?? 0;
+    const tMax = target?.TempMax ?? rules.tempMaxC ?? 45;
+    if (Number(entry.temperatureC) < tMin || Number(entry.temperatureC) > tMax) {
+      addResult('Temperature (System Setting)', `${tMin} - ${tMax} °C`, `${entry.temperatureC} °C`,
+        'OUT OF RANGE', 'HIGH', `Temperature ${entry.temperatureC} °C is outside system setting range (${tMin} - ${tMax} °C).`);
+    }
+  }
+
+  // 4. Water Level Validation (PanTarget -> Master -> System Setting Min/Max per Pan Type)
+  const isTheppamCategory = effectiveCategory === 'THEPPAM';
+  const sysWlMin = isTheppamCategory ? rules.reservoirWaterMin : rules.crystallizerWaterMin;
+  const sysWlMax = isTheppamCategory ? rules.reservoirWaterMax : rules.crystallizerWaterMax;
+  const wlMinTarget = target?.WaterLevelMinCm ?? panMaster?.WaterLevelMinCm ?? sysWlMin;
+  const wlMaxTarget = target?.WaterLevelMaxCm ?? panMaster?.WaterLevelMaxCm ?? sysWlMax;
   if (entry.waterLevelCm != null && (wlMinTarget != null || wlMaxTarget != null)) {
     const wMin = wlMinTarget ?? 0;
     const wMax = wlMaxTarget ?? 99999;
-    if (entry.waterLevelCm < wMin || entry.waterLevelCm > wMax) {
-      addResult('Water Level', `${wlMinTarget ?? '-'} - ${wlMaxTarget ?? '-'} cm`, `${entry.waterLevelCm} cm`,
-        'OUT OF RANGE', 'HIGH', `Water level ${entry.waterLevelCm} cm is outside target range (${wlMinTarget ?? '-'} - ${wlMaxTarget ?? '-'} cm).`);
+    if (Number(entry.waterLevelCm) < wMin || Number(entry.waterLevelCm) > wMax) {
+      addResult('Water Level (System Setting)', `${wlMinTarget ?? '-'} - ${wlMaxTarget ?? '-'} cm`, `${entry.waterLevelCm} cm`,
+        'OUT OF RANGE', 'HIGH', `Water level ${entry.waterLevelCm} cm is outside system setting range (${wlMinTarget ?? '-'} - ${wlMaxTarget ?? '-'} cm).`);
     }
   }
 
@@ -151,19 +176,21 @@ exports.submitPanEntry = async (req, res, next) => {
     for (const e of entries) {
       const saltpanId = Number(e.saltpanId);
       const entryDate = e.entryDate || new Date().toISOString().slice(0, 10);
+      const entryType = String(e.entryType || 'DAILY').toUpperCase() === 'INTERVAL' ? 'INTERVAL' : 'DAILY';
 
-      // Allow Supervisors to update/edit today's entry by passing entryId; block duplicate creates for same pan & date
+      // Allow Supervisors to update/edit today's entry by passing entryId; block duplicate creates for same pan, type & date
       const existingEntryId = e.panEntryId ? Number(e.panEntryId) : null;
       if (!existingEntryId && !e.isDraft) {
         const dupPanEntry = await new sql.Request(transaction)
           .input('SaltpanId', sql.Int, saltpanId)
           .input('EntryDate', sql.Date, entryDate)
-          .query(`SELECT TOP 1 PanEntryId FROM dbo.PanDailyEntries WHERE SaltpanId = @SaltpanId AND EntryDate = @EntryDate AND IsDraft = 0`);
+          .input('EntryType', sql.NVarChar(20), entryType)
+          .query(`SELECT TOP 1 PanEntryId FROM dbo.PanDailyEntries WHERE SaltpanId = @SaltpanId AND EntryDate = @EntryDate AND EntryType = @EntryType AND IsDraft = 0`);
         if (dupPanEntry.recordset[0]) {
           await transaction.rollback();
           return res.status(409).json({
             success: false,
-            message: `Duplicate entry blocked: Daily pan report already submitted for this pan on ${entryDate}. Use Edit Entry to update it.`,
+            message: `Duplicate entry blocked: ${entryType === 'INTERVAL' ? 'Interval' : 'Daily'} pan report already submitted for this pan on ${entryDate}. Use Edit Entry to update it.`,
           });
         }
       }
@@ -218,11 +245,13 @@ exports.submitPanEntry = async (req, res, next) => {
       if (existingEntryId) {
         await new sql.Request(transaction)
           .input('PanEntryId', sql.Int, existingEntryId)
+          .input('EntryType', sql.NVarChar(20), entryType)
           .input('PanWidthM', sql.Decimal(10, 2), e.panWidthM ?? null)
           .input('PanHeightM', sql.Decimal(10, 2), e.panHeightM ?? null)
           .input('CompletedVerticalLines', sql.Int, e.completedVerticalLines ?? null)
           .input('CompletedHorizontalLines', sql.Int, e.completedHorizontalLines ?? null)
           .input('WaterLevelCm', sql.Decimal(10, 2), e.waterLevelCm ?? null)
+          .input('WaterDepth', sql.Decimal(10, 3), e.waterDepth ?? e.waterLevelCm ?? null)
           .input('WaterInflowKL', sql.Decimal(12, 2), e.waterInflowKL ?? null)
           .input('CurrentDegree', sql.Decimal(5, 2), e.currentDegree ?? null)
           .input('BrineDensity', sql.Decimal(5, 2), e.brineDensity ?? null)
@@ -242,9 +271,9 @@ exports.submitPanEntry = async (req, res, next) => {
           .input('ValidationStatus', sql.NVarChar(30), validation.overallStatus)
           .query(`
             UPDATE dbo.PanDailyEntries
-            SET PanWidthM = @PanWidthM, PanHeightM = @PanHeightM,
+            SET EntryType = @EntryType, PanWidthM = @PanWidthM, PanHeightM = @PanHeightM,
                 CompletedVerticalLines = @CompletedVerticalLines, CompletedHorizontalLines = @CompletedHorizontalLines,
-                WaterLevelCm = @WaterLevelCm, WaterInflowKL = @WaterInflowKL, CurrentDegree = @CurrentDegree, BrineDensity = @BrineDensity,
+                WaterLevelCm = @WaterLevelCm, WaterDepth = @WaterDepth, WaterInflowKL = @WaterInflowKL, CurrentDegree = @CurrentDegree, BrineDensity = @BrineDensity,
                 TemperatureC = @TemperatureC, HarvestedSaltMT = @HarvestedSaltMT, GypsumCollectedMT = @GypsumCollectedMT,
                 DensityPhotoUrl = COALESCE(@DensityPhotoUrl, DensityPhotoUrl),
                 TemperaturePhotoUrl = COALESCE(@TemperaturePhotoUrl, TemperaturePhotoUrl),
@@ -265,6 +294,7 @@ exports.submitPanEntry = async (req, res, next) => {
         .input('SaltpanId', sql.Int, saltpanId)
         .input('TargetId', sql.Int, target?.TargetId || null)
         .input('EntryDate', sql.Date, entryDate)
+        .input('EntryType', sql.NVarChar(20), entryType)
         .input('PanCategory', sql.NVarChar(30), e.panCategory || target?.PanCategory || 'PATTHY')
         .input('SupervisorId', sql.Int, req.user.userId)
         .input('IsDraft', sql.Bit, e.isDraft ? 1 : 0)
@@ -276,7 +306,7 @@ exports.submitPanEntry = async (req, res, next) => {
         .input('DetectedStageNumber', sql.Int, validation.detectedStageNumber)
         .input('BrineDensity', sql.Decimal(5, 2), e.brineDensity ?? null)
         .input('WaterLevelCm', sql.Decimal(10, 2), e.waterLevelCm ?? null)
-        .input('WaterDepth', sql.Decimal(10, 3), e.waterDepth ?? null)
+        .input('WaterDepth', sql.Decimal(10, 3), e.waterDepth ?? e.waterLevelCm ?? null)
         .input('TemperatureC', sql.Decimal(5, 2), e.temperatureC ?? null)
         .input('PumpRunningStatus', sql.NVarChar(30), e.pumpRunningStatus || null)
         .input('WaterInflowKL', sql.Decimal(12, 2), e.waterInflowKL ?? null)
@@ -320,7 +350,7 @@ exports.submitPanEntry = async (req, res, next) => {
         .input('IsPoisonCritical', sql.Bit, validation.isPoisonCritical ? 1 : 0)
         .query(`
           INSERT INTO dbo.PanDailyEntries (
-            SaltpanId, TargetId, EntryDate, PanCategory, SupervisorId, IsDraft,
+            SaltpanId, TargetId, EntryDate, EntryType, PanCategory, SupervisorId, IsDraft,
             StartingDegree, EndingDegree, CurrentDegree, HeadDegree, TailDegree, DetectedStageNumber,
             BrineDensity, WaterLevelCm, WaterDepth, TemperatureC, PumpRunningStatus, WaterInflowKL, WaterOutflowKL,
             SaltCrystalFormation, GrainSize, SaltBedHeight, SaltQuality, HarvestingStatus, RakingStatus,
@@ -331,7 +361,7 @@ exports.submitPanEntry = async (req, res, next) => {
           )
           OUTPUT INSERTED.PanEntryId
           VALUES (
-            @SaltpanId, @TargetId, @EntryDate, @PanCategory, @SupervisorId, @IsDraft,
+            @SaltpanId, @TargetId, @EntryDate, @EntryType, @PanCategory, @SupervisorId, @IsDraft,
             @StartingDegree, @EndingDegree, @CurrentDegree, @HeadDegree, @TailDegree, @DetectedStageNumber,
             @BrineDensity, @WaterLevelCm, @WaterDepth, @TemperatureC, @PumpRunningStatus, @WaterInflowKL, @WaterOutflowKL,
             @SaltCrystalFormation, @GrainSize, @SaltBedHeight, @SaltQuality, @HarvestingStatus, @RakingStatus,
@@ -344,8 +374,8 @@ exports.submitPanEntry = async (req, res, next) => {
 
       const panEntryId = insertRes.recordset[0].PanEntryId;
 
-      // Sync latest Water Supply & 15-day Harvest Reminder Date onto dbo.Saltpans
-      if (!e.isDraft) {
+      // Sync latest Water Supply & 15-day Harvest Reminder Date (DAILY) or 7-day NextIntervalDueDate (INTERVAL) onto dbo.Saltpans
+      if (!e.isDraft && entryType === 'DAILY') {
         await new sql.Request(transaction)
           .input('SaltpanId', sql.Int, saltpanId)
           .input('WaterSupplyDone', sql.Bit, waterSupplyDone ? 1 : 0)
@@ -370,11 +400,32 @@ exports.submitPanEntry = async (req, res, next) => {
               .input('Message', sql.NVarChar(1000), msg)
               .input('SaltpanId', sql.Int, saltpanId)
               .query(`
+                IF NOT EXISTS (
+                  SELECT 1 FROM dbo.Notifications
+                  WHERE RelatedModule = 'Saltpans' AND RelatedRecordId = @SaltpanId
+                    AND NotificationType = 'PATTHY_HARVEST_REMINDER'
+                    AND CAST(CreatedAt AS DATE) = CAST(GETDATE() AS DATE)
+                )
                 INSERT INTO dbo.Notifications (RoleTarget, Title, Message, NotificationType, RelatedModule, RelatedRecordId)
                 VALUES ('SUPERVISOR', @Title, @Message, 'PATTHY_HARVEST_REMINDER', 'Saltpans', @SaltpanId);
               `);
           }
         }
+      } else if (!e.isDraft && entryType === 'INTERVAL') {
+        const nextInterval = new Date(entryDate);
+        nextInterval.setUTCDate(nextInterval.getUTCDate() + 7);
+        const nextIntervalIso = nextInterval.toISOString().slice(0, 10);
+        await new sql.Request(transaction)
+          .input('SaltpanId', sql.Int, saltpanId)
+          .input('LastIntervalDate', sql.Date, entryDate)
+          .input('NextIntervalDate', sql.Date, nextIntervalIso)
+          .query(`
+            UPDATE dbo.Saltpans
+            SET LastIntervalEntryDate = @LastIntervalDate,
+                NextIntervalDueDate = @NextIntervalDate,
+                UpdatedAt = SYSUTCDATETIME()
+            WHERE SaltpanId = @SaltpanId;
+          `);
       }
 
       // Map Salt Production, Gypsum, Water Level/Supplied & Brine Density directly to their respective ERP modules

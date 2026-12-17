@@ -608,6 +608,8 @@ async function generatePlotPans(req, res, next) {
 
 async function listPanData(req, res, next) {
   try {
+    const { syncSevenDayIntervalReminders } = require('../services/panIntervalReminderService');
+    await syncSevenDayIntervalReminders().catch(() => {});
     const includePans = req.query.includePans === '1' || req.query.includePans === 'true';
     const locationCode = (req.query.locationCode || '').trim() || null;
     const startDate = (req.query.startDate || '').trim() || null;
@@ -653,7 +655,87 @@ async function listPanData(req, res, next) {
                       WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
                         AND ${gypsumStatusCond}
                         AND (@StartDate IS NULL OR ge.EntryDate >= @StartDate)
-                        AND (@EndDate IS NULL OR ge.EntryDate <= @EndDate)), 0) AS GypsumMT
+                        AND (@EndDate IS NULL OR ge.EntryDate <= @EndDate)), 0) AS GypsumMT,
+              (
+                (SELECT COUNT(*)
+                 FROM dbo.PanDailyEntries e
+                 INNER JOIN dbo.Saltpans s ON s.SaltpanId = e.SaltpanId
+                 WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                   AND e.IsDraft = 0
+                   AND (e.IsPoisonCritical = 1 OR e.ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'REJECTED', 'BELOW TARGET', 'ABOVE TARGET', 'INVALID')))
+                +
+                (SELECT COUNT(*)
+                 FROM dbo.DailyPlotEntries dpe
+                 WHERE dpe.PlotId = lp.PlotId AND dpe.IsDeleted = 0 AND dpe.IsInvalidData = 1)
+                +
+                (SELECT COUNT(*)
+                 FROM dbo.ProductionAlerts pa
+                 INNER JOIN dbo.Saltpans s ON s.SaltpanId = pa.SaltpanId
+                 WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                   AND pa.IsAcknowledged = 0 AND pa.Severity = 'CRITICAL')
+              ) AS InvalidCount,
+              (
+                (SELECT COUNT(*)
+                 FROM dbo.PanDailyEntries e
+                 INNER JOIN dbo.Saltpans s ON s.SaltpanId = e.SaltpanId
+                 WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                   AND e.IsDraft = 0
+                   AND ISNULL(e.ApprovalStatus, 'SUBMITTED') IN ('SUBMITTED', 'PENDING', 'PENDING MANAGER REVIEW', 'UNDER_REVIEW', 'CORRECTION_REQUESTED'))
+                +
+                (SELECT COUNT(*)
+                 FROM dbo.Approvals a
+                 INNER JOIN dbo.Saltpans s ON s.SaltpanId = a.SaltpanId
+                 WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                   AND a.CurrentStatus IN ('SUBMITTED', 'UNDER_REVIEW', 'CORRECTION_REQUESTED'))
+                +
+                (SELECT COUNT(*)
+                 FROM dbo.SaltProduction sp
+                 INNER JOIN dbo.Saltpans s ON s.SaltpanId = sp.SaltpanId
+                 WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                   AND sp.Status IN ('SUBMITTED', 'PENDING'))
+              ) AS UnapprovedCount,
+              (
+                (SELECT COUNT(*)
+                 FROM dbo.ProductionAlerts pa
+                 INNER JOIN dbo.Saltpans s ON s.SaltpanId = pa.SaltpanId
+                 WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
+                   AND pa.IsAcknowledged = 0 AND pa.Severity IN ('WARNING', 'MEDIUM', 'HIGH'))
+              ) AS WarningAlertCount,
+              (
+                (SELECT COUNT(*)
+                 FROM dbo.Machines m
+                 OUTER APPLY (
+                   SELECT TOP 1 ml.GivenForRepairCount, ml.IssueNotWorkingCount, ml.RepairStatus, ml.SaltpanId
+                   FROM dbo.MachineDailyStatusLogs ml
+                   WHERE ml.MachineId = m.MachineId
+                   ORDER BY ml.EntryDate DESC, ml.StatusLogId DESC
+                 ) latest
+                 WHERE m.IsActive = 1
+                   AND (
+                     LTRIM(RTRIM(ISNULL(m.Location, ''))) = lp.LocationCode
+                     OR latest.SaltpanId IN (SELECT s2.SaltpanId FROM dbo.Saltpans s2 WHERE s2.PlotId = lp.PlotId OR s2.SaltpanId = lp.SaltpanId)
+                   )
+                   AND (
+                     m.MaintenanceStatus IN ('DUE_SOON', 'OVERDUE')
+                     OR ISNULL(latest.GivenForRepairCount, 0) > 0
+                     OR ISNULL(latest.IssueNotWorkingCount, 0) > 0
+                     OR ISNULL(latest.RepairStatus, 'NONE') IN ('IN_REPAIR', 'PARTIALLY_REPAIRED')
+                   ))
+                +
+                (SELECT COUNT(*)
+                 FROM dbo.MaintenanceLogs mlog
+                 INNER JOIN dbo.Equipment eq ON eq.EquipmentId = mlog.EquipmentId
+                 LEFT JOIN dbo.Saltpans s ON s.SaltpanId = eq.SaltpanId
+                 WHERE mlog.Status IN ('PENDING', 'IN_PROGRESS')
+                   AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId OR LTRIM(RTRIM(ISNULL(eq.Location, ''))) = lp.LocationCode))
+                +
+                (SELECT COUNT(*)
+                 FROM dbo.BreakdownRecords br
+                 LEFT JOIN dbo.Equipment eq ON eq.EquipmentId = br.EquipmentId
+                 LEFT JOIN dbo.Saltpans s ON s.SaltpanId = COALESCE(br.SaltpanId, eq.SaltpanId)
+                 WHERE br.Status IN ('OPEN', 'IN_PROGRESS')
+                   AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId OR LTRIM(RTRIM(ISNULL(eq.Location, ''))) = lp.LocationCode))
+              ) AS MaintenanceIssueCount
        FROM dbo.LocationPlots lp
        WHERE lp.IsActive = 1
          AND (@LocationCode IS NULL OR lp.LocationCode = @LocationCode)
@@ -666,7 +748,33 @@ async function listPanData(req, res, next) {
       ]
     );
 
-    const plots = r.recordset;
+    const plots = (r.recordset || []).map((pl) => {
+      const invalidCount = Number(pl.InvalidCount || 0);
+      const unapprovedCount = Number(pl.UnapprovedCount || 0);
+      const maintenanceCount = Number(pl.MaintenanceIssueCount || 0);
+      const warningAlertCount = Number(pl.WarningAlertCount || 0);
+      const warningsTotal = unapprovedCount + maintenanceCount + warningAlertCount;
+
+      let plotHealthStatus = 'GREEN';
+      const reasons = [];
+      if (invalidCount > 0) {
+        plotHealthStatus = 'RED';
+        reasons.push(`Supervisor Invalidation (${invalidCount})`);
+      } else if (warningsTotal > 0) {
+        plotHealthStatus = 'YELLOW';
+        if (unapprovedCount > 0) reasons.push(`Manager Unapproved (${unapprovedCount})`);
+        if (maintenanceCount > 0) reasons.push(`Machinery Maint. (${maintenanceCount})`);
+        if (warningAlertCount > 0) reasons.push(`Warnings (${warningAlertCount})`);
+      } else {
+        reasons.push('All OK');
+      }
+
+      return {
+        ...pl,
+        PlotHealthStatus: plotHealthStatus,
+        StatusReason: reasons.join(' · '),
+      };
+    });
     if (includePans && plots.length > 0) {
       const pansRes = await executeQuery(
         `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, s.PlotId,
@@ -674,15 +782,19 @@ async function listPanData(req, res, next) {
                 s.WaterLevelMinCm, s.WaterLevelMaxCm,
                 s.Latitude, s.Longitude, s.GpsAccuracyM, s.GpsRegisteredAt,
                 s.WaterSupplyDone, s.WaterSuppliedDate, s.ExpectedHarvestDate,
+                s.LastIntervalEntryDate, s.NextIntervalDueDate,
                 le.PanEntryId AS LatestEntryId, le.EntryDate AS LatestEntryDate,
-                le.PanWidthM AS SupWidthM, le.PanHeightM AS SupHeightM,
+                ieToday.PanEntryId AS TodayIntervalEntryId,
+                ieLatest.PanWidthM AS SupWidthM, ieLatest.PanHeightM AS SupHeightM,
+                ieLatest.TemperatureC AS LatestTemp,
                 le.CompletedVerticalLines AS SupVertLines, le.CompletedHorizontalLines AS SupHorizLines,
                 le.HarvestedSaltMT AS LatestSaltMT, le.GypsumCollectedMT AS LatestGypsumMT,
                 le.WaterInflowKL AS LatestWaterInflowKL, le.CurrentDegree AS LatestDensity,
-                le.WaterLevelCm AS LatestWaterLevelCm,
-                le.TemperatureC AS LatestTemp, le.DensityPhotoUrl, le.TemperaturePhotoUrl,
+                le.WaterLevelCm AS LatestWaterLevelCm, le.WaterDepth AS LatestWaterDepth,
+                le.Remarks AS LatestRemarks,
+                le.DensityPhotoUrl, le.TemperaturePhotoUrl,
                 le.DensityPhotoLat, le.DensityPhotoLng, le.TemperaturePhotoLat, le.TemperaturePhotoLng,
-                le.ValidationStatus AS LatestValidationStatus,
+                COALESCE(le.ValidationStatus, ieLatest.ValidationStatus) AS LatestValidationStatus,
                 (SELECT STRING_AGG(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')', '; ')
                  FROM dbo.ProductionValidationResults pvr
                  WHERE pvr.PanEntryId = le.PanEntryId AND pvr.Severity <> 'NORMAL') AS LatestInvalidFields
@@ -690,9 +802,21 @@ async function listPanData(req, res, next) {
          OUTER APPLY (
            SELECT TOP 1 *
            FROM dbo.PanDailyEntries e
-           WHERE e.SaltpanId = s.SaltpanId AND e.IsDraft = 0 AND e.EntryDate = CAST(GETDATE() AS DATE)
+           WHERE e.SaltpanId = s.SaltpanId AND e.IsDraft = 0 AND e.EntryType = 'DAILY' AND e.EntryDate = CAST(GETDATE() AS DATE)
            ORDER BY e.CreatedAt DESC
          ) le
+         OUTER APPLY (
+           SELECT TOP 1 *
+           FROM dbo.PanDailyEntries e2
+           WHERE e2.SaltpanId = s.SaltpanId AND e2.IsDraft = 0 AND e2.EntryType = 'INTERVAL' AND e2.EntryDate = CAST(GETDATE() AS DATE)
+           ORDER BY e2.CreatedAt DESC
+         ) ieToday
+         OUTER APPLY (
+           SELECT TOP 1 *
+           FROM dbo.PanDailyEntries e3
+           WHERE e3.SaltpanId = s.SaltpanId AND e3.IsDraft = 0 AND e3.EntryType = 'INTERVAL'
+           ORDER BY e3.EntryDate DESC, e3.CreatedAt DESC
+         ) ieLatest
          WHERE s.IsActive = 1 AND s.PlotId IS NOT NULL AND s.PanCategory IN ('PATTHY', 'THEPPAM')
            AND (@LocationCode IS NULL OR s.Location = @LocationCode)
          ORDER BY s.PanCategory, s.SaltpanId`,
@@ -1300,6 +1424,81 @@ async function getSaltPanGrid(req, res, next) {
           le.IsDraft,
           le.IsPoisonCritical,
           ISNULL(al.ActiveAlerts, 0) AS ActiveAlertCount,
+          (
+            CASE WHEN EXISTS (
+              SELECT 1 FROM dbo.PanDailyEntries e2
+              WHERE e2.SaltpanId = s.SaltpanId AND e2.IsDraft = 0
+                AND (e2.IsPoisonCritical = 1 OR e2.ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'REJECTED', 'BELOW TARGET', 'ABOVE TARGET', 'INVALID'))
+            ) THEN 1 ELSE 0 END
+            +
+            CASE WHEN EXISTS (
+              SELECT 1 FROM dbo.ProductionAlerts pa2
+              WHERE pa2.SaltpanId = s.SaltpanId AND pa2.IsAcknowledged = 0 AND pa2.Severity = 'CRITICAL'
+            ) THEN 1 ELSE 0 END
+          ) AS PanInvalidCount,
+          (
+            CASE WHEN EXISTS (
+              SELECT 1 FROM dbo.PanDailyEntries e3
+              WHERE e3.SaltpanId = s.SaltpanId AND e3.IsDraft = 0
+                AND ISNULL(e3.ApprovalStatus, 'SUBMITTED') IN ('SUBMITTED', 'PENDING', 'PENDING MANAGER REVIEW', 'UNDER_REVIEW', 'CORRECTION_REQUESTED')
+            ) THEN 1 ELSE 0 END
+            +
+            CASE WHEN EXISTS (
+              SELECT 1 FROM dbo.Approvals a2
+              WHERE a2.SaltpanId = s.SaltpanId AND a2.CurrentStatus IN ('SUBMITTED', 'UNDER_REVIEW', 'CORRECTION_REQUESTED')
+            ) THEN 1 ELSE 0 END
+            +
+            CASE WHEN EXISTS (
+              SELECT 1 FROM dbo.SaltProduction sp2
+              WHERE sp2.SaltpanId = s.SaltpanId AND sp2.Status IN ('SUBMITTED', 'PENDING')
+            ) THEN 1 ELSE 0 END
+            +
+            CASE WHEN EXISTS (
+              SELECT 1 FROM dbo.ProductionAlerts pa3
+              WHERE pa3.SaltpanId = s.SaltpanId AND pa3.IsAcknowledged = 0 AND pa3.Severity IN ('WARNING', 'MEDIUM', 'HIGH')
+            ) THEN 1 ELSE 0 END
+            +
+            CASE WHEN s.Status IN ('MAINTENANCE', 'BREAKDOWN') OR EXISTS (
+              SELECT 1 FROM dbo.BreakdownRecords br2
+              WHERE br2.SaltpanId = s.SaltpanId AND br2.Status IN ('OPEN', 'IN_PROGRESS')
+            ) OR EXISTS (
+              SELECT 1 FROM dbo.MaintenanceLogs ml2
+              INNER JOIN dbo.Equipment eq2 ON eq2.EquipmentId = ml2.EquipmentId
+              WHERE eq2.SaltpanId = s.SaltpanId AND ml2.Status IN ('PENDING', 'IN_PROGRESS')
+            ) THEN 1 ELSE 0 END
+          ) AS PanWarningCount,
+          CASE
+            WHEN EXISTS (
+              SELECT 1 FROM dbo.PanDailyEntries e2
+              WHERE e2.SaltpanId = s.SaltpanId AND e2.IsDraft = 0
+                AND (e2.IsPoisonCritical = 1 OR e2.ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'REJECTED', 'BELOW TARGET', 'ABOVE TARGET', 'INVALID'))
+            ) OR EXISTS (
+              SELECT 1 FROM dbo.ProductionAlerts pa2
+              WHERE pa2.SaltpanId = s.SaltpanId AND pa2.IsAcknowledged = 0 AND pa2.Severity = 'CRITICAL'
+            ) THEN 'RED'
+            WHEN EXISTS (
+              SELECT 1 FROM dbo.PanDailyEntries e3
+              WHERE e3.SaltpanId = s.SaltpanId AND e3.IsDraft = 0
+                AND ISNULL(e3.ApprovalStatus, 'SUBMITTED') IN ('SUBMITTED', 'PENDING', 'PENDING MANAGER REVIEW', 'UNDER_REVIEW', 'CORRECTION_REQUESTED')
+            ) OR EXISTS (
+              SELECT 1 FROM dbo.Approvals a2
+              WHERE a2.SaltpanId = s.SaltpanId AND a2.CurrentStatus IN ('SUBMITTED', 'UNDER_REVIEW', 'CORRECTION_REQUESTED')
+            ) OR EXISTS (
+              SELECT 1 FROM dbo.SaltProduction sp2
+              WHERE sp2.SaltpanId = s.SaltpanId AND sp2.Status IN ('SUBMITTED', 'PENDING')
+            ) OR EXISTS (
+              SELECT 1 FROM dbo.ProductionAlerts pa3
+              WHERE pa3.SaltpanId = s.SaltpanId AND pa3.IsAcknowledged = 0 AND pa3.Severity IN ('WARNING', 'MEDIUM', 'HIGH')
+            ) OR s.Status IN ('MAINTENANCE', 'BREAKDOWN') OR EXISTS (
+              SELECT 1 FROM dbo.BreakdownRecords br2
+              WHERE br2.SaltpanId = s.SaltpanId AND br2.Status IN ('OPEN', 'IN_PROGRESS')
+            ) OR EXISTS (
+              SELECT 1 FROM dbo.MaintenanceLogs ml2
+              INNER JOIN dbo.Equipment eq2 ON eq2.EquipmentId = ml2.EquipmentId
+              WHERE eq2.SaltpanId = s.SaltpanId AND ml2.Status IN ('PENDING', 'IN_PROGRESS')
+            ) THEN 'YELLOW'
+            ELSE 'GREEN'
+          END AS PanHealthStatus,
           CASE
             WHEN ISNULL(al.ActiveAlerts, 0) > 0
               OR le.IsPoisonCritical = 1
@@ -1510,7 +1709,7 @@ async function getSaltPanDetail(req, res, next) {
     const entryIds = entriesRes.recordset.map((e) => String(e.PanEntryId));
     const entryIdList = entryIds.length ? entryIds.map((x) => `'${x}'`).join(',') : "'-1'";
 
-    const [auditRes, correctionsRes] = await Promise.all([
+    const [auditRes, correctionsRes, validationsRes, approvalsRes, maintRes] = await Promise.all([
       executeQuery(
         `SELECT TOP 30 AuditId, Username, Action, Module, RecordId, PreviousValue, NewValue, ChangeReason, CreatedAt
          FROM dbo.AuditLogs
@@ -1528,6 +1727,36 @@ async function getSaltPanDetail(req, res, next) {
            ORDER BY ch.CorrectedAt DESC`
         )
         : Promise.resolve({ recordset: [] }),
+      entryIds.length > 0
+        ? executeQuery(
+          `SELECT TOP 40 pvr.ValidationId, pvr.PanEntryId, pvr.RuleName, pvr.ExpectedValue, pvr.ActualValue,
+                  pvr.Status, pvr.Severity, pvr.Message, pvr.CreatedAt,
+                  e.EntryDate, u.FullName AS SupervisorName
+           FROM dbo.ProductionValidationResults pvr
+           INNER JOIN dbo.PanDailyEntries e ON e.PanEntryId = pvr.PanEntryId
+           LEFT JOIN dbo.Users u ON u.UserId = e.SupervisorId
+           WHERE pvr.PanEntryId IN (${entryIds.join(',')})
+           ORDER BY pvr.CreatedAt DESC`
+        )
+        : Promise.resolve({ recordset: [] }),
+      executeQuery(
+        `SELECT TOP 15 ApprovalId, ModuleName, CurrentStatus, SubmittedAt, CorrectionReason, RejectionReason
+         FROM dbo.Approvals
+         WHERE SaltpanId = @SaltpanId AND CurrentStatus IN ('SUBMITTED', 'UNDER_REVIEW', 'CORRECTION_REQUESTED')
+         ORDER BY SubmittedAt DESC`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
+      executeQuery(
+        `SELECT TOP 10 'Breakdown' AS IssueType, br.ProblemDescription AS Details, br.Severity, br.Status, br.BreakdownDate AS EventDate
+         FROM dbo.BreakdownRecords br
+         WHERE br.SaltpanId = @SaltpanId AND br.Status IN ('OPEN', 'IN_PROGRESS')
+         UNION ALL
+         SELECT TOP 10 'Maintenance' AS IssueType, ml.IssueDescription AS Details, 'WARNING' AS Severity, ml.Status, ml.RequestDate AS EventDate
+         FROM dbo.MaintenanceLogs ml
+         INNER JOIN dbo.Equipment eq ON eq.EquipmentId = ml.EquipmentId
+         WHERE eq.SaltpanId = @SaltpanId AND ml.Status IN ('PENDING', 'IN_PROGRESS')`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
     ]);
 
     res.json({
@@ -1537,10 +1766,32 @@ async function getSaltPanDetail(req, res, next) {
         dailyEntries: entriesRes.recordset,
         supervisors: supervisorsRes.recordset,
         alerts: alertsRes.recordset,
+        validationResults: validationsRes.recordset,
+        pendingApprovals: approvalsRes.recordset,
+        machineryIssues: maintRes.recordset,
         auditHistory: auditRes.recordset,
         corrections: correctionsRes.recordset,
       },
     });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updatePanName(req, res, next) {
+  try {
+    const saltpanId = parseInt(req.params.saltpanId, 10);
+    const panName = String(req.body?.panName || '').trim();
+    if (!panName) throw new ApiError(400, 'Pan name is required');
+    const r = await executeQuery(
+      `UPDATE dbo.Saltpans SET PanName = @PanName, UpdatedAt = SYSUTCDATETIME() OUTPUT INSERTED.SaltpanId, INSERTED.PanName WHERE SaltpanId = @SaltpanId`,
+      [
+        { name: 'SaltpanId', type: sql.Int, value: saltpanId },
+        { name: 'PanName', type: sql.NVarChar(120), value: panName },
+      ]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Saltpan not found');
+    res.json({ success: true, data: r.recordset[0], message: 'Pan name updated' });
   } catch (err) {
     next(err);
   }
@@ -1560,6 +1811,7 @@ module.exports = {
   deletePanData,
   deleteAllPanData,
   updatePanDimensions,
+  updatePanName,
   updatePanGps,
   getSaltPanGrid,
   getSaltPanDetail,

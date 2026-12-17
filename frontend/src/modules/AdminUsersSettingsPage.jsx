@@ -7,9 +7,9 @@ import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
 
-export default function AdminUsersSettingsPage() {
+export default function AdminUsersSettingsPage({ embedded = false, onlySection = 'all' }) {
   const { toast } = useToast();
-  const [tab, setTab] = useState('users');
+  const [tab, setTab] = useState(onlySection === 'settings' ? 'settings' : 'users');
   const [users, setUsers] = useState([]);
   const [panDataPlots, setPanDataPlots] = useState([]);
   const [settings, setSettings] = useState([]);
@@ -32,20 +32,37 @@ export default function AdminUsersSettingsPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [uRes, pRes, sRes] = await Promise.all([
-        axiosClient.get('/users?limit=100'),
-        axiosClient.get('/location-plots/pan-data'),
-        axiosClient.get('/settings'),
-      ]);
-      setUsers(uRes.data.data || []);
-      setPanDataPlots((pRes.data.data || []).filter((pl) => pl.SaltpanId));
-      setSettings(sRes.data.data || []);
+      if (onlySection === 'settings') {
+        const sRes = await axiosClient.get('/settings');
+        setSettings(sRes.data.data || []);
+      } else if (onlySection === 'users') {
+        const [uRes, pRes] = await Promise.all([
+          axiosClient.get('/users?limit=100'),
+          axiosClient.get('/location-plots/pan-data'),
+        ]);
+        setUsers(uRes.data.data || []);
+        setPanDataPlots((pRes.data.data || []).filter((pl) => pl.SaltpanId));
+      } else {
+        const [uRes, pRes, sRes] = await Promise.all([
+          axiosClient.get('/users?limit=100'),
+          axiosClient.get('/location-plots/pan-data'),
+          axiosClient.get('/settings'),
+        ]);
+        setUsers(uRes.data.data || []);
+        setPanDataPlots((pRes.data.data || []).filter((pl) => pl.SaltpanId));
+        setSettings(sRes.data.data || []);
+      }
     } catch (err) {
       toast.error(getErrorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [onlySection, toast]);
+
+  useEffect(() => {
+    if (onlySection === 'settings') setTab('settings');
+    else if (onlySection === 'users') setTab('users');
+  }, [onlySection]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -150,20 +167,46 @@ export default function AdminUsersSettingsPage() {
 
   return (
     <div>
-      <PageHeader
-        title="User Management & System Settings (MD)"
-        subtitle="Authorize users, assign saltpans, reset passwords, and configure ERP operational thresholds"
-        actions={tab === 'users' && (
-          <button type="button" className="btn btn-teal" onClick={openCreateUser}>
-            <Plus size={15} /> Create User
-          </button>
-        )}
-      />
+      {embedded ? (
+        <div className="flex-gap mb-3" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+              {onlySection === 'settings'
+                ? 'System & Report Settings'
+                : onlySection === 'users'
+                  ? 'User Management (MD)'
+                  : 'User Management & System Settings (MD)'}
+            </h3>
+            <p className="text-muted" style={{ fontSize: 12, margin: 0 }}>
+              {onlySection === 'settings'
+                ? 'Configure daily pan validation thresholds (Water Level Min/Max, Density, Temperature, Harvest Cycle & MD Costs)'
+                : 'Authorize users, assign saltpans, reset passwords, and configure ERP operational thresholds'}
+            </p>
+          </div>
+          {tab === 'users' && onlySection !== 'settings' && (
+            <button type="button" className="btn btn-teal" onClick={openCreateUser}>
+              <Plus size={15} /> Create User
+            </button>
+          )}
+        </div>
+      ) : (
+        <PageHeader
+          title="User Management & System Settings (MD)"
+          subtitle="Authorize users, assign saltpans, reset passwords, and configure ERP operational thresholds"
+          actions={tab === 'users' && (
+            <button type="button" className="btn btn-teal" onClick={openCreateUser}>
+              <Plus size={15} /> Create User
+            </button>
+          )}
+        />
+      )}
 
-      <div className="tab-bar">
-        <button type="button" className={`tab-btn ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>Authorized Users</button>
-        <button type="button" className={`tab-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>System & Report Settings</button>
-      </div>
+      {onlySection === 'all' && (
+        <div className="tab-bar">
+          <button type="button" className={`tab-btn ${tab === 'users' ? 'active' : ''}`} onClick={() => setTab('users')}>Authorized Users</button>
+          <button type="button" className={`tab-btn ${tab === 'settings' ? 'active' : ''}`} onClick={() => setTab('settings')}>System & Report Settings</button>
+        </div>
+      )}
 
       {tab === 'users' ? (
         <div className="card">

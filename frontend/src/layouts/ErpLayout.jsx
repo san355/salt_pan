@@ -5,7 +5,7 @@ import {
   Activity, Bell, Bot, Boxes, CheckSquare, ChevronDown,
   ClipboardList, Droplets, Factory, FileBarChart, Gauge,
   IndianRupee, LayoutDashboard, LogOut, MapPin, Menu, PanelLeftClose,
-  PanelLeftOpen, Truck, User, Users, Wrench, X,
+  PanelLeftOpen, Receipt, Scale, Settings, Settings2, Terminal, Truck, User, Users, Wrench, X,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import axiosClient from '../api/axiosClient';
@@ -17,85 +17,120 @@ const NAV_GROUPS = [
   {
     label: 'Main',
     items: [
-      { to: '/dashboard',     label: 'Dashboard',           icon: LayoutDashboard, roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/daily-entries', label: 'Daily Reports',       icon: ClipboardList,   roles: ['MANAGER','PA'] },
-      { to: '/approvals',     label: 'Approvals',           icon: CheckSquare,     roles: ['MANAGER','MD','PA'] },
-      { to: '/reports',       label: 'Reports',             icon: FileBarChart,    roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/plot-entries',  label: 'Alerts & Reminder',   icon: Bell,            roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/pan-data',      label: 'Daily Pan Reports',   icon: MapPin,          roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/user-pan-assignments', label: 'Pan Assignments', icon: Users, roles: ['MANAGER','PA','MD'] },
-      { to: '/exceptions', label: 'Operational Exceptions', icon: Activity, roles: ['MANAGER','MD','PA'] },
-      { to: '/users',         label: 'User Management',     icon: Users,           roles: ['MD'] },
+      { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      { to: '/master', label: 'Master Form', icon: Boxes, roles: ['MANAGER', 'MD', 'PA'] },
+      { to: '/daily-entries', label: 'Daily Reports', icon: ClipboardList, roles: ['MANAGER', 'PA'] },
+      { to: '/approvals', label: 'Approvals', icon: CheckSquare, roles: ['MANAGER', 'MD', 'PA'] },
+      { to: '/reports', label: 'Reports', icon: FileBarChart, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      { to: '/plot-entries', label: 'Alerts & Reminder', icon: Bell, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      { to: '/pan-data', label: 'Daily Pan Reports', icon: MapPin, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      { to: '/user-pan-assignments', label: 'Pan Assignments', icon: Users, roles: ['MANAGER', 'PA', 'MD'] },
+      { to: '/exceptions', label: 'Operational Exceptions', icon: Activity, roles: ['MANAGER', 'MD', 'PA'] },
     ],
   },
   {
     label: 'Operations',
     items: [
-      { to: '/water',           label: 'Water Management',  icon: Droplets,        roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/density',         label: 'Brine Monitoring',  icon: Gauge,           roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/gypsum',          label: 'Gypsum',            icon: Activity,        roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/salt-production', label: 'Salt Production',   icon: Factory,         roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/labour',          label: 'Labour & Wages',    icon: Users,           roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/machinery',       label: 'Machinery',         icon: Wrench,          roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/water', label: 'Water Management', icon: Droplets, roles: ['SUPERVISOR', 'MD', 'PA'] },
+      { to: '/density', label: 'Brine Monitoring', icon: Gauge, roles: ['SUPERVISOR', 'MD', 'PA'] },
+      { to: '/gypsum', label: 'Gypsum', icon: Activity, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      { to: '/labour', label: 'Labour & Wages', icon: Users, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      { to: '/machinery', label: 'Machinery', icon: Wrench, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      {
+        key: 'weighing-menu',
+        label: 'salt Production ',
+        icon: Scale,
+        roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'],
+        children: [
+          { to: '/product-weighing/capture', label: 'product Capture', icon: Terminal, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/product-weighing/history', label: 'product History', icon: ClipboardList, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/product-weighing/reports', label: 'product & Cost Reports', icon: FileBarChart, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/product-weighing/pricing', label: 'Product Rates & GST', icon: Settings2, roles: ['MANAGER', 'MD'] },
+        ],
+      },
     ],
   },
   {
     label: 'Finance & Stock',
     items: [
-      { to: '/inventory', label: 'Inventory',            icon: Boxes,       roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/dispatch',  label: 'Dispatch & Customers', icon: Truck,       roles: ['SUPERVISOR','MANAGER','MD','PA'] },
-      { to: '/expenses',  label: 'Expenses & Accounts',  icon: IndianRupee, roles: ['SUPERVISOR','MANAGER','MD','PA'] },
+      { to: '/inventory', label: 'Inventory', icon: Boxes, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      {
+        key: 'sales-menu',
+        label: 'Sales',
+        icon: Receipt,
+        roles: ['MANAGER', 'MD', 'PA'],
+        children: [
+          { to: '/sales/bill', label: 'Sales Bill', icon: Receipt, roles: ['MANAGER', 'MD'] },
+          { to: '/sales/history', label: 'Sales History & Invoices', icon: FileBarChart, roles: ['MANAGER', 'MD', 'PA'] },
+        ],
+      },
+      { to: '/expenses', label: 'Expenses & Accounts', icon: IndianRupee, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
     ],
   },
 ];
 
 const ROUTE_LABELS = {
-  '/dashboard':      'Dashboard',
-  '/daily-entries':  'Daily Saltpan Report',
-  '/approvals':      'Approvals & Corrections',
-  '/water':          'Water Management',
-  '/density':        'Brine Monitoring',
-  '/gypsum':         'Gypsum Management',
-  '/salt-production':'Salt Production',
-  '/labour':         'Labour & Wages',
-  '/machinery':      'Machinery & Maintenance',
-  '/inventory':      'Inventory Ledger',
-  '/dispatch':       'Dispatch & Customers',
-  '/expenses':       'Accounts & Expenses',
-  '/reports':        'Reports — Excel & PDF',
-  '/plot-entries':   'Alerts & Reminder',
-  '/all-pans':       'All Pans',
-  '/pan-data':       'Daily Pan Reports',
+  '/dashboard': 'Dashboard',
+  '/master': 'Master Form — Machinery & Opening Stock',
+  '/daily-entries': 'Daily Saltpan Report',
+  '/approvals': 'Approvals & Corrections',
+  '/water': 'Water Management',
+  '/density': 'Brine Monitoring',
+  '/gypsum': 'Gypsum Management',
+
+  '/labour': 'Labour & Wages',
+  '/machinery': 'Machinery & Maintenance',
+  '/product-weighing': 'salt Production — product Capture',
+  '/product-weighing/capture': 'salt Production — product Capture',
+  '/product-weighing/history': 'salt Production — product History',
+  '/product-weighing/reports': 'salt Production  — product & Cost Reports',
+  '/product-weighing/pricing': 'salt Production  — Product Rates & GST',
+  '/inventory': 'Inventory Ledger',
+  '/sales': 'Sales Bill',
+  '/sales/bill': 'Sales Bill',
+  '/sales/history': 'Sales History & Invoices',
+  '/dispatch': 'Dispatch & Customers',
+  '/expenses': 'Accounts & Expenses',
+  '/reports': 'Reports — Excel & PDF',
+  '/plot-entries': 'Alerts & Reminder',
+  '/all-pans': 'All Pans',
+  '/pan-data': 'Daily Pan Reports',
   '/production/pan-entry': 'Supervisor Pan Entry',
   '/production/validation-approval': 'Pan Review & Photo Evidence',
   '/user-pan-assignments': 'Supervisor Pan Assignments',
-  '/exceptions':     'Operational Exceptions',
-  '/users':          'User Management',
-  '/md-ai':          'MD AI Assistant (English / தமிழ்)',
-  '/profile':        'Profile & Security',
+  '/exceptions': 'Operational Exceptions',
+  '/md-ai': 'MD AI Assistant (English / தமிழ்)',
+  '/profile': 'Profile & Security',
 };
 
 /* ── Component ────────────────────────────────────────────── */
 export default function ErpLayout() {
   const { user, logout } = useAuth();
-  const location  = useLocation();
-  const navigate  = useNavigate();
+  const location = useLocation();
+  const navigate = useNavigate();
 
-  const [sidebarOpen,      setSidebarOpen]      = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [notifOpen,        setNotifOpen]        = useState(false);
-  const [profileOpen,      setProfileOpen]      = useState(false);
-  const [aiDrawerOpen,     setAiDrawerOpen]     = useState(false);
-  const [notifications,    setNotifications]    = useState([]);
-  const [unreadCount,      setUnreadCount]      = useState(0);
+  const [openDropdowns, setOpenDropdowns] = useState(() => ({
+    'sales-menu': location.pathname.startsWith('/sales'),
+    'weighing-menu': location.pathname.startsWith('/product-weighing'),
+  }));
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [todayWorkOpen, setTodayWorkOpen] = useState(false);
+  const [todayWorkData, setTodayWorkData] = useState(null);
+  const [todayWorkLoading, setTodayWorkLoading] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const [unreadCount, setUnreadCount] = useState(0);
 
-  const notifRef   = useRef(null);
+  const notifRef = useRef(null);
   const profileRef = useRef(null);
 
   /* close popovers on outside click */
   useEffect(() => {
     const handler = (e) => {
-      if (notifRef.current   && !notifRef.current.contains(e.target))   setNotifOpen(false);
+      if (notifRef.current && !notifRef.current.contains(e.target)) setNotifOpen(false);
       if (profileRef.current && !profileRef.current.contains(e.target)) setProfileOpen(false);
     };
     document.addEventListener('mousedown', handler);
@@ -116,15 +151,31 @@ export default function ErpLayout() {
     return () => clearInterval(t);
   }, []);
 
-  const markRead    = async (id) => { await axiosClient.patch(`/notifications/${id}/read`);  loadNotifications(); };
-  const markAllRead = async ()    => { await axiosClient.post('/notifications/read-all');     loadNotifications(); };
-  const handleLogout= async ()    => { await logout(); navigate('/login'); };
+  const markRead = async (id) => { await axiosClient.patch(`/notifications/${id}/read`); loadNotifications(); };
+  const markAllRead = async () => { await axiosClient.post('/notifications/read-all'); loadNotifications(); };
+  const loadTodayWork = async () => {
+    setTodayWorkLoading(true);
+    try {
+      const res = await axiosClient.get('/dashboard/today-work');
+      setTodayWorkData(res.data?.data || null);
+    } catch { /* ignore */ } finally {
+      setTodayWorkLoading(false);
+    }
+  };
+
+  const notifBadgeClass = unreadCount < 5
+    ? 'badge-alert-light'
+    : unreadCount <= 10
+      ? 'badge-alert-medium'
+      : 'badge-alert-dark';
+
+  const handleLogout = async () => { await logout(); navigate('/login'); };
 
   const pageTitle = ROUTE_LABELS[location.pathname] || 'Workspace';
 
   /* user initials for avatar */
   const initials = (user?.fullName || 'U')
-    .split(' ').map(w => w[0]).slice(0,2).join('').toUpperCase();
+    .split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
 
   return (
     <div className={`erp-shell${sidebarCollapsed ? ' sidebar-is-collapsed' : ''}`}>
@@ -150,7 +201,7 @@ export default function ErpLayout() {
           <button
             type="button"
             className="mobile-menu-btn"
-            style={{ color:'#94a3b8', borderColor:'rgba(255,255,255,0.15)', flexShrink:0 }}
+            style={{ color: '#94a3b8', borderColor: 'rgba(255,255,255,0.15)', flexShrink: 0 }}
             onClick={() => setSidebarOpen(false)}
             aria-label="Close menu"
           >
@@ -168,6 +219,53 @@ export default function ErpLayout() {
                 <div className="sidebar-group-label">{group.label}</div>
                 {visible.map((item) => {
                   const Icon = item.icon;
+                  if (item.children) {
+                    const visibleChildren = item.children.filter((c) => c.roles.includes(user?.role));
+                    if (!visibleChildren.length) return null;
+                    const isGroupActive = visibleChildren.some((c) => location.pathname === c.to);
+                    const isOpen = openDropdowns[item.key] ?? isGroupActive;
+                    return (
+                      <div key={item.key}>
+                        <button
+                          type="button"
+                          className={`sidebar-link${isGroupActive ? ' active' : ''}`}
+                          onClick={() => {
+                            if (sidebarCollapsed) {
+                              navigate(visibleChildren[0].to);
+                              setSidebarOpen(false);
+                            } else {
+                              setOpenDropdowns((prev) => ({ ...prev, [item.key]: !isOpen }));
+                            }
+                          }}
+                          title={sidebarCollapsed ? item.label : undefined}
+                        >
+                          <Icon size={16} />
+                          <span>{item.label}</span>
+                          {!sidebarCollapsed && (
+                            <ChevronDown size={14} className={`sidebar-chevron${isOpen ? ' is-open' : ''}`} />
+                          )}
+                        </button>
+                        {!sidebarCollapsed && isOpen && (
+                          <div className="sidebar-submenu">
+                            {visibleChildren.map((child) => {
+                              const ChildIcon = child.icon;
+                              return (
+                                <NavLink
+                                  key={child.to}
+                                  to={child.to}
+                                  className={({ isActive }) => `sidebar-link sidebar-sublink${isActive ? ' active' : ''}`}
+                                  onClick={() => setSidebarOpen(false)}
+                                >
+                                  <ChildIcon size={14} />
+                                  <span>{child.label}</span>
+                                </NavLink>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
                   return (
                     <NavLink
                       key={item.to}
@@ -189,22 +287,22 @@ export default function ErpLayout() {
         {/* Sidebar footer — user mini profile */}
         {!sidebarCollapsed && (
           <div style={{
-            padding:'12px 14px',
-            borderTop:'1px solid rgba(255,255,255,0.08)',
-            display:'flex', alignItems:'center', gap:10,
-            flexShrink:0,
+            padding: '12px 14px',
+            borderTop: '1px solid rgba(255,255,255,0.08)',
+            display: 'flex', alignItems: 'center', gap: 10,
+            flexShrink: 0,
           }}>
             <div style={{
-              width:32, height:32, borderRadius:'50%',
-              background:'var(--brand-red)', color:'#fff',
-              display:'flex', alignItems:'center', justifyContent:'center',
-              fontSize:12, fontWeight:700, flexShrink:0,
+              width: 32, height: 32, borderRadius: '50%',
+              background: 'var(--brand-red)', color: '#fff',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              fontSize: 12, fontWeight: 700, flexShrink: 0,
             }}>{initials}</div>
-            <div style={{ overflow:'hidden', flex:1, minWidth:0 }}>
-              <div style={{ fontSize:12, fontWeight:600, color:'#e2e8f0', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }}>
+            <div style={{ overflow: 'hidden', flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#e2e8f0', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {user?.fullName}
               </div>
-              <div style={{ fontSize:10.5, color:'#64748b' }}>{user?.role}</div>
+              <div style={{ fontSize: 10.5, color: '#64748b' }}>{user?.role}</div>
             </div>
           </div>
         )}
@@ -249,29 +347,154 @@ export default function ErpLayout() {
 
           <div className="topbar-center-brand">
             <img src={sbmLogo} alt="SBM Group" className="topbar-center-logo-img" />
-            <span className="topbar-center-brand-text">
-              SBM SALTPAN ERP
-            </span>
           </div>
 
           <div className="topbar-right">
+
+            {/* Quick Weighing Capture & Settings Shortcuts */}
+            <button
+              type="button"
+              className={`btn btn-sm ${location.pathname.startsWith('/product-weighing/capture') ? 'btn-teal' : 'btn-outline'}`}
+              onClick={() => navigate('/product-weighing/capture')}
+              title="Open Weighing Capture"
+              style={{ gap: 6 }}
+            >
+              <Scale size={15} />
+              <span className="desktop-only">Weighing Capture</span>
+            </button>
+
+            {['MANAGER', 'MD'].includes(user?.role) && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => navigate('/master?tab=settings')}
+                title="System Settings"
+                aria-label="System Settings"
+              >
+                <Settings size={17} />
+              </button>
+            )}
+
+            {/* Today's Work Checklist near Alert Bell */}
+            <div className="popover-anchor">
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => {
+                  const next = !todayWorkOpen;
+                  setTodayWorkOpen(next);
+                  setNotifOpen(false);
+                  setProfileOpen(false);
+                  if (next) loadTodayWork();
+                }}
+                title="Today's Work Checklist"
+              >
+                <ClipboardList size={15} />
+                <span className="desktop-only">Today&apos;s Work</span>
+              </button>
+
+              {todayWorkOpen && (
+                <div className="popover-menu" style={{ width: 'min(460px, calc(100vw - 24px))', right: 0 }}>
+                  <div className="popover-header">
+                    <strong style={{ fontSize: 13 }}>Today&apos;s Work ({todayWorkData?.date || 'Today'})</strong>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTodayWorkOpen(false)}>Close</button>
+                  </div>
+                  <div className="notif-list" style={{ maxHeight: 360, padding: 10 }}>
+                    {todayWorkLoading ? (
+                      <div className="state-box-sm">Loading today&apos;s work...</div>
+                    ) : user?.role === 'SUPERVISOR' ? (
+                      (todayWorkData?.items || []).length === 0 ? (
+                        <div className="state-box-sm">No assigned pans found.</div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {(todayWorkData?.items || []).map((it) => (
+                            <div key={it.saltpanId} style={{ padding: 8, border: '1px solid var(--color-border)', borderRadius: 6, fontSize: 12 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                                <span>{it.area} · {it.plot} · {it.panNumber} ({it.category})</span>
+                                <span style={{ color: it.dailyDone ? '#16a34a' : '#dc2626' }}>
+                                  {it.dailyDone ? '✓ Done' : '✕ Pending'}
+                                </span>
+                              </div>
+                              <div style={{ color: '#475569', marginTop: 3 }}>
+                                {it.category === 'PATTHY' ? `Salt: ${it.saltMT ?? '-'} MT` : `Gypsum: ${it.gypsumMT ?? '-'} MT`}
+                                {' · '}Density: {it.density ?? '-'}°Bé · Water: {it.waterLevel ?? '-'}cm
+                                {' · '}Lines: {it.linesDone ? '✓' : '✕'} · W×H: {it.intervalDone ? '✓' : '✕'}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    ) : ['MANAGER', 'PA'].includes(user?.role) ? (
+                      (todayWorkData?.items || []).length === 0 ? (
+                        <div className="state-box-sm">No supervisor activity today.</div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          {(todayWorkData?.items || []).map((s) => (
+                            <div key={s.UserId} style={{ padding: 8, border: '1px solid var(--color-border)', borderRadius: 6, fontSize: 12, display: 'flex', justifyContent: 'space-between' }}>
+                              <div>
+                                <strong>{s.FullName}</strong>
+                                <div style={{ color: '#475569' }}>
+                                  Entries: {s.EntriesToday ?? 0} · Salt: {s.SaltTodayMT ?? 0} MT · Gypsum: {s.GypsumTodayMT ?? 0} MT
+                                </div>
+                              </div>
+                              <span style={{ fontWeight: 700, color: (s.InvalidToday || 0) > 0 ? '#dc2626' : '#16a34a' }}>
+                                {(s.InvalidToday || 0) > 0 ? `${s.InvalidToday} Notice` : 'OK'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    ) : (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, fontSize: 12.5 }}>
+                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
+                          <div className="text-muted">Daily Pan Entries</div>
+                          <strong>{todayWorkData?.summary?.DailyPanEntriesToday ?? 0}</strong>
+                        </div>
+                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
+                          <div className="text-muted">Notice Entries</div>
+                          <strong style={{ color: (todayWorkData?.summary?.NoticeEntriesToday || 0) > 0 ? '#dc2626' : '#16a34a' }}>
+                            {todayWorkData?.summary?.NoticeEntriesToday ?? 0}
+                          </strong>
+                        </div>
+                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
+                          <div className="text-muted">Salt Today</div>
+                          <strong>{todayWorkData?.summary?.SaltTodayMT ?? 0} MT</strong>
+                        </div>
+                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
+                          <div className="text-muted">Gypsum Today</div>
+                          <strong>{todayWorkData?.summary?.GypsumTodayMT ?? 0} MT</strong>
+                        </div>
+                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
+                          <div className="text-muted">Sales Invoices</div>
+                          <strong>{todayWorkData?.summary?.SalesInvoicesToday ?? 0}</strong>
+                        </div>
+                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
+                          <div className="text-muted">Pending Approvals</div>
+                          <strong>{todayWorkData?.summary?.PendingApprovals ?? 0}</strong>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* Notifications */}
             <div className="popover-anchor" ref={notifRef}>
               <button
                 type="button"
-                className="icon-btn"
-                onClick={() => { setNotifOpen(v => !v); setProfileOpen(false); }}
+                className={`icon-btn ${unreadCount > 0 ? notifBadgeClass : ''}`}
+                onClick={() => { setNotifOpen(v => !v); setProfileOpen(false); setTodayWorkOpen(false); }}
                 aria-label="Notifications"
               >
                 <Bell size={17} />
-                {unreadCount > 0 && <span className="badge-count">{unreadCount}</span>}
+                {unreadCount > 0 && <span className={`badge-count ${notifBadgeClass}`}>{unreadCount}</span>}
               </button>
 
               {notifOpen && (
                 <div className="popover-menu">
                   <div className="popover-header">
-                    <strong style={{ fontSize:13 }}>Notifications {unreadCount > 0 && `(${unreadCount})`}</strong>
+                    <strong style={{ fontSize: 13 }}>Notifications {unreadCount > 0 && `(${unreadCount})`}</strong>
                     {unreadCount > 0 && (
                       <button type="button" className="btn btn-ghost btn-sm" onClick={markAllRead}>
                         Mark all read
@@ -287,9 +510,9 @@ export default function ErpLayout() {
                         className={`notif-item${!n.IsRead ? ' unread' : ''}`}
                         onClick={() => { if (!n.IsRead) markRead(n.NotificationId); setNotifOpen(false); }}
                       >
-                        <div style={{ fontWeight:600, fontSize:13 }}>{n.Title}</div>
-                        <div className="text-muted" style={{ fontSize:12, marginTop:2 }}>{n.Message}</div>
-                        <div className="text-muted" style={{ fontSize:11, marginTop:3 }}>{formatDateTime(n.CreatedAt)}</div>
+                        <div style={{ fontWeight: 600, fontSize: 13 }}>{n.Title}</div>
+                        <div className="text-muted" style={{ fontSize: 12, marginTop: 2 }}>{n.Message}</div>
+                        <div className="text-muted" style={{ fontSize: 11, marginTop: 3 }}>{formatDateTime(n.CreatedAt)}</div>
                       </div>
                     ))}
                   </div>
@@ -305,19 +528,19 @@ export default function ErpLayout() {
                 onClick={() => { setProfileOpen(v => !v); setNotifOpen(false); }}
               >
                 <div className="topbar-avatar">{initials}</div>
-                <span style={{ maxWidth:140, overflow:'hidden', textOverflow:'ellipsis', whiteSpace:'nowrap' }}>
+                <span style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                   {user?.fullName}
                 </span>
-                <span className="status-badge badge-info" style={{ fontSize:10.5 }}>{user?.role}</span>
+                <span className="status-badge badge-info" style={{ fontSize: 10.5 }}>{user?.role}</span>
                 <ChevronDown size={14} />
               </button>
 
               {profileOpen && (
                 <div className="popover-menu narrow">
-                  <div className="popover-header" style={{ flexDirection:'column', alignItems:'flex-start' }}>
-                    <div style={{ fontWeight:600, fontSize:13 }}>{user?.fullName}</div>
-                    <div className="text-muted" style={{ fontSize:11.5 }}>{user?.email}</div>
-                    <span className="status-badge badge-info" style={{ marginTop:5 }}>{user?.role}</span>
+                  <div className="popover-header" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
+                    <div style={{ fontWeight: 600, fontSize: 13 }}>{user?.fullName}</div>
+                    <div className="text-muted" style={{ fontSize: 11.5 }}>{user?.email}</div>
+                    <span className="status-badge badge-info" style={{ marginTop: 5 }}>{user?.role}</span>
                   </div>
                   <button type="button" className="menu-action" onClick={() => { setProfileOpen(false); navigate('/profile'); }}>
                     <User size={15} /> Profile & Password

@@ -1,49 +1,311 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, ArrowRight, CheckCircle2, Factory,
-  FileBarChart, IndianRupee, Layers, Plus, Settings2, Users, Wrench,
+  FileBarChart, IndianRupee, Layers, PieChart as PieChartIcon, Plus, Settings2, Users, Wrench,
 } from 'lucide-react';
 import {
-  Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useToast } from '../hooks/useToast';
 import KpiCard from '../components/KpiCard';
 import DataTable from '../components/DataTable';
-import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
 import DashboardAreaPlotSection from '../components/DashboardAreaPlotSection';
 import { formatCurrency, formatNumber, monthStartIso, todayIso } from '../utils/formatters';
-import { formatPanLabel } from '../utils/panDisplay';
+
+const MD_CACHE_KEY = 'sbm_md_dashboard_v1';
+
+function readMdCache() {
+  try {
+    const raw = sessionStorage.getItem(MD_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+const PIE_COLORS = [
+  '#ef4444', '#f97316', '#d9f99d', '#4ade80', '#16a34a',
+  '#34d399', '#2dd4bf', '#67e8f9', '#60a5fa', '#93c5fd',
+];
+
+function formatIntCurrency(val, symbol = '₹') {
+  const num = Math.round(Number(val || 0));
+  if (!Number.isFinite(num)) return `${symbol}0`;
+  return `${symbol}${num.toLocaleString('en-IN')}`;
+}
+
+function MdPieCard({ title, rows, metricLabel = 'MT', selectedName = null }) {
+  const totalMetric = rows.reduce((sum, r) => sum + Number(r.metric || 0), 0);
+  const totalFallback = rows.reduce((sum, r) => sum + Number(r.fallback || 1), 0);
+  const hasRealMetric = totalMetric > 0;
+  const chartData = rows.map((r, idx) => {
+    const pct = hasRealMetric
+      ? Math.round((Number(r.metric || 0) / totalMetric) * 100)
+      : (totalFallback > 0 ? Math.round((Number(r.fallback || 1) / totalFallback) * 100) : 0);
+    return {
+      ...r,
+      chartVal: hasRealMetric ? Math.max(Number(r.metric || 0), 0.0001) : Math.max(Number(r.fallback || 1), 1),
+      pct,
+      color: PIE_COLORS[idx % PIE_COLORS.length],
+    };
+  });
+
+  const renderSliceLabel = ({ cx, cy, midAngle, innerRadius, outerRadius, index }) => {
+    const RADIAN = Math.PI / 180;
+    const radius = innerRadius + (outerRadius - innerRadius) * 0.58;
+    const x = cx + radius * Math.cos(-midAngle * RADIAN);
+    const y = cy + radius * Math.sin(-midAngle * RADIAN);
+    const pct = chartData[index]?.pct ?? 0;
+    if (pct < 4) return null;
+    return (
+      <text x={x} y={y} fill="#1e293b" textAnchor="middle" dominantBaseline="central" fontSize={10.5} fontWeight={700}>
+        {pct}
+      </text>
+    );
+  };
+
+  return (
+    <div className="card">
+      <div className="card-header">
+        <span className="card-title"><PieChartIcon size={14} /> {title} (%)</span>
+      </div>
+      <div className="card-body">
+        {chartData.length === 0 ? (
+          <div className="state-box-sm">No data available.</div>
+        ) : (
+          <div className="donut-overview-wrap" style={{ gridTemplateColumns: '175px minmax(0, 1fr)' }}>
+            <div style={{ width: 175, height: 175, margin: '0 auto' }}>
+              <ResponsiveContainer>
+                <PieChart>
+                  <Pie
+                    data={chartData}
+                    dataKey="chartVal"
+                    nameKey="name"
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={0}
+                    outerRadius={76}
+                    labelLine={false}
+                    label={renderSliceLabel}
+                    paddingAngle={1}
+                  >
+                    {chartData.map((entry, idx) => (
+                      <Cell
+                        key={entry.name}
+                        fill={entry.color}
+                        stroke="#ffffff"
+                        strokeWidth={selectedName && entry.name === selectedName ? 3 : (idx === 0 ? 2 : 1)}
+                      />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(val, name, props) => [
+                      `${formatNumber(props?.payload?.metric ?? 0, 2)} ${metricLabel} (${props?.payload?.pct ?? 0}%)`,
+                      props?.payload?.name || name,
+                    ]}
+                  />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+            <div className="donut-legend-list" style={{ maxHeight: 175 }}>
+              {chartData.map((entry) => (
+                <div
+                  key={entry.name}
+                  className={`donut-legend-row ${selectedName && entry.name === selectedName ? 'is-selected' : ''}`}
+                  style={{ cursor: 'default' }}
+                >
+                  <span className="donut-legend-left">
+                    <span className="donut-legend-dot" style={{ background: entry.color, borderRadius: 2 }} />
+                    <span className="donut-legend-name">{entry.name}</span>
+                  </span>
+                  <span className="donut-legend-val">
+                    <strong>{entry.pct}%</strong> ({formatNumber(entry.metric, 1)} {metricLabel})
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function formatCompactInr(val) {
+  const num = Number(val || 0);
+  if (num >= 10000000) return `₹${(num / 10000000).toFixed(1)}Cr`;
+  if (num >= 100000) return `₹${(num / 100000).toFixed(1)}L`;
+  if (num >= 1000) return `₹${(num / 1000).toFixed(0)}K`;
+  return `₹${num}`;
+}
+
+function ProductionHistogramCard({ title, data, xKey, isPreview, onOpen }) {
+  const [mode, setMode] = useState('BOTH');
+  const totalSalt = data.reduce((s, r) => s + Number(r.SaltMT || 0), 0);
+  const totalCost = Math.round(data.reduce((s, r) => s + Number(r.CostAmount || 0), 0));
+  const showSalt = mode === 'BOTH' || mode === 'SALT';
+  const showCost = mode === 'BOTH' || mode === 'COST';
+  return (
+    <div className="card">
+      <div className="card-header" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <div style={{ cursor: 'pointer' }} onClick={onOpen}>
+          <span className="card-title">{title}</span>
+          <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginTop: 2 }}>
+            Total: <strong>{formatNumber(totalSalt, 1)} MT</strong> · <strong>{formatCompactInr(totalCost)}</strong>
+          </div>
+        </div>
+        <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+          <button type="button" className={`btn btn-sm ${mode === 'BOTH' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setMode('BOTH')}>Both</button>
+          <button type="button" className={`btn btn-sm ${mode === 'SALT' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setMode('SALT')}>Salt Wise</button>
+          <button type="button" className={`btn btn-sm ${mode === 'COST' ? 'btn-teal' : 'btn-outline'}`} onClick={() => setMode('COST')}>Cost Wise</button>
+          {isPreview && (
+            <span
+              style={{
+                fontSize: 11,
+                color: '#92400e',
+                background: '#fef3c7',
+                padding: '2px 8px',
+                borderRadius: 999,
+                fontWeight: 700,
+              }}
+            >
+              Virtual Preview Data
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="card-body chart-box">
+        <ResponsiveContainer>
+          <BarChart
+            data={data}
+            barCategoryGap="6%"
+            barGap={2}
+            margin={{ top: 10, right: 10, left: 4, bottom: 2 }}
+          >
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+            <XAxis
+              dataKey={xKey}
+              tick={{ fontSize: 11.5, fontWeight: 600, fill: '#334155' }}
+              axisLine={{ stroke: '#cbd5e1' }}
+              tickLine={false}
+            />
+            {showSalt && (
+              <YAxis
+                yAxisId="mt"
+                orientation="left"
+                width={56}
+                tick={{ fontSize: 11, fill: '#0f2942' }}
+                tickFormatter={(v) => `${v} MT`}
+                axisLine={false}
+                tickLine={false}
+              />
+            )}
+            {showCost && (
+              <YAxis
+                yAxisId="cost"
+                orientation="right"
+                width={60}
+                tick={{ fontSize: 11, fill: '#0d6e6e' }}
+                tickFormatter={formatCompactInr}
+                axisLine={false}
+                tickLine={false}
+              />
+            )}
+            <Tooltip content={<ProductionCostTooltip />} cursor={{ fill: 'rgba(15, 41, 66, 0.05)' }} />
+            <Legend wrapperStyle={{ fontSize: 12, paddingTop: 4 }} />
+            {showSalt && (
+              <Bar
+                yAxisId="mt"
+                dataKey="SaltMT"
+                name="Salt (MT)"
+                fill="#0f2942"
+                radius={[4, 4, 0, 0]}
+                maxBarSize={42}
+              />
+            )}
+            {showCost && (
+              <Bar
+                yAxisId="cost"
+                dataKey="CostAmount"
+                name="Cost (₹)"
+                fill="#0d6e6e"
+                radius={[4, 4, 0, 0]}
+                maxBarSize={42}
+              />
+            )}
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+function ProductionCostTooltip({ active, payload, label }) {
+  if (!active || !payload?.length) return null;
+  const row = payload[0]?.payload || {};
+  return (
+    <div
+      style={{
+        background: '#ffffff',
+        border: '1px solid #cbd5e1',
+        borderRadius: 8,
+        padding: '8px 10px',
+        fontSize: 12,
+        boxShadow: '0 4px 12px rgba(0,0,0,0.08)',
+      }}
+    >
+      <div style={{ fontWeight: 700, color: '#0f2942', marginBottom: 4 }}>
+        {label} {row.isVirtualPreview ? '(Virtual Sample)' : ''}
+      </div>
+      <div>Salt Production: <strong>{formatNumber(row.SaltMT, 2)} MT</strong></div>
+      <div>Total Cost: <strong>{formatCurrency(row.CostAmount)}</strong></div>
+      {Number(row.ProductionCostINR || 0) > 0 && (
+        <div style={{ color: '#475569', fontSize: 11 }}>MD Rate Cost: {formatCurrency(row.ProductionCostINR)}</div>
+      )}
+      {Number(row.ExpenseINR || 0) > 0 && (
+        <div style={{ color: '#475569', fontSize: 11 }}>Expenses: {formatCurrency(row.ExpenseINR)}</div>
+      )}
+    </div>
+  );
+}
 
 export default function MdDashboard() {
   const navigate = useNavigate();
   const { toast } = useToast();
-  const areaSectionRef = useRef(null);
   const [filters] = useState({
     startDate: monthStartIso(),
     endDate: todayIso(),
   });
   const [refreshTick, setRefreshTick] = useState(0);
-  const [saltpans, setSaltpans] = useState([]);
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState(() => readMdCache() || { kpis: {}, charts: {}, tables: {} });
   const [error, setError] = useState('');
-  const [loadInCost, setLoadInCost] = useState('10000');
-  const [loadOutCost, setLoadOutCost] = useState('10000');
+  const [loadInCost, setLoadInCost] = useState(() => String(readMdCache()?.kpis?.LoadInCostPerMT ?? 10000));
+  const [loadOutCost, setLoadOutCost] = useState(() => String(readMdCache()?.kpis?.LoadOutCostPerMT ?? 10000));
   const [areaModal, setAreaModal] = useState(false);
-  const [acresModal, setAcresModal] = useState(false);
   const [newArea, setNewArea] = useState({ areaName: '', acres: '10' });
-  const [addAcresForm, setAddAcresForm] = useState({ saltpanId: '', acres: '' });
+  const [tableAreaModal, setTableAreaModal] = useState(null);
+  const [tableAreaPlots, setTableAreaPlots] = useState([]);
+  const [tableAreaLoading, setTableAreaLoading] = useState(false);
 
-  useEffect(() => {
-    axiosClient.get('/saltpans?limit=100')
-      .then((pRes) => {
-        setSaltpans(pRes.data.data || []);
-      })
-      .catch(() => {});
-  }, []);
+  const openTableAreaAnalytics = async (areaCode) => {
+    setTableAreaModal(areaCode);
+    setTableAreaLoading(true);
+    setTableAreaPlots([]);
+    try {
+      const p = new URLSearchParams({ locationCode: areaCode });
+      if (filters.startDate) p.set('startDate', filters.startDate);
+      if (filters.endDate) p.set('endDate', filters.endDate);
+      const res = await axiosClient.get(`/location-plots/pan-data?${p.toString()}`);
+      setTableAreaPlots(res.data?.data || []);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setTableAreaLoading(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -56,9 +318,12 @@ export default function MdDashboard() {
       .get(`/dashboard/md?${params.toString()}`)
       .then((res) => {
         if (!active) return;
-        const payload = res.data.data;
+        const payload = res.data.data || { kpis: {}, charts: {}, tables: {} };
         setData(payload);
         setError('');
+        try {
+          sessionStorage.setItem(MD_CACHE_KEY, JSON.stringify(payload));
+        } catch { /* ignore storage quota errors */ }
         if (payload?.kpis) {
           setLoadInCost(String(payload.kpis.LoadInCostPerMT ?? 10000));
           setLoadOutCost(String(payload.kpis.LoadOutCostPerMT ?? 10000));
@@ -66,16 +331,12 @@ export default function MdDashboard() {
       })
       .catch((err) => {
         if (active) setError(getErrorMessage(err));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
       });
 
     return () => { active = false; };
   }, [filters, refreshTick]);
 
   const reloadDashboard = () => {
-    setLoading(true);
     setRefreshTick((n) => n + 1);
   };
 
@@ -83,15 +344,54 @@ export default function MdDashboard() {
   const c = data?.charts || {};
   const t = data?.tables || {};
 
+  const ratePerMT = Number(k.LoadInCostPerMT ?? loadInCost ?? 10000);
+  const hasRealMonthly = (c.monthlyComparison || []).some(
+    (r) => Number(r.SaltMT || 0) > 0 || Number(r.CostAmount || 0) > 0
+  );
+  const monthlyHistogramData = hasRealMonthly
+    ? (c.monthlyComparison || [])
+    : (c.monthlyComparison?.length
+      ? c.monthlyComparison
+      : [
+        { MonthKey: '2026-07' }, { MonthKey: '2026-08' }, { MonthKey: '2026-09' },
+        { MonthKey: '2026-10' }, { MonthKey: '2026-11' }, { MonthKey: '2026-12' },
+      ]
+    ).map((r, idx) => {
+      const sampleMt = [142, 168, 195, 224, 248, 285][idx % 6];
+      const sampleCost = sampleMt * ratePerMT;
+      return {
+        ...r,
+        SaltMT: sampleMt,
+        ProductionCostINR: sampleCost,
+        CostAmount: sampleCost,
+        isVirtualPreview: true,
+      };
+    });
+
+  const hasRealYearly = (c.yearlyProduction || []).some(
+    (r) => Number(r.SaltMT || 0) > 0 || Number(r.CostAmount || 0) > 0
+  );
+  const yearlyHistogramData = hasRealYearly
+    ? (c.yearlyProduction || [])
+    : [
+      { YearNum: '2024', SaltMT: 1820 },
+      { YearNum: '2025', SaltMT: 2150 },
+      { YearNum: '2026', SaltMT: 1262 },
+    ].map((r) => ({
+      ...r,
+      ProductionCostINR: r.SaltMT * ratePerMT,
+      CostAmount: r.SaltMT * ratePerMT,
+      isVirtualPreview: true,
+    }));
+
   return (
     <div>
-      {/* ── Top Executive Actions ── */}
-        <div className="flex-gap" style={{ flexWrap: 'wrap', justifyContent: 'flex-end', marginBottom: 14 }}>
+      {/* ── Top Executive Header Bar ── */}
+      <div className="flex-gap mb-2" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="md-brand-banner">SBM ERP SYSTEM</div>
+        <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>
             <Plus size={14} /> Add Area
-          </button>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => setAcresModal(true)}>
-            <Plus size={14} /> Add Acres
           </button>
           <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/exceptions')}>
             <AlertTriangle size={14} /> Exceptions
@@ -100,213 +400,334 @@ export default function MdDashboard() {
             <FileBarChart size={14} /> Reports
           </button>
         </div>
+      </div>
 
       {error && <div className="alert-banner danger">{error}</div>}
-      {loading && !data ? (
-        <div className="state-box">Loading SBM Executive Dashboard metrics...</div>
-      ) : (
-        <>
-          {/* ── 1. Operations & Saltpan Production Summary ── */}
-          <div className="md-section-header">
-            <div>
-              <div className="md-section-title"><Layers size={16} /> Operations &amp; Saltpan Production</div>
-            </div>
+      <>
+        {/* ── 1. Operations & Saltpan Production Summary ── */}
+        <div className="md-section-header">
+          <div>
+            <div className="md-section-title"><Layers size={16} /> Operations &amp; Saltpan Production</div>
           </div>
+        </div>
 
-          <div className="kpi-grid">
-            <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas · ${formatNumber(k.TotalAcres, 2)} Ac`} icon={Layers} variant="navy" onClick={() => navigate('/pan-data')} />
-            <KpiCard label="Patthy (Total / Active / Inactive)" value={`${k.TotalPatthy ?? 0} (${k.ActivePatthy ?? 0} / ${k.InactivePatthy ?? 0})`} icon={Layers} onClick={() => navigate('/pan-data')} />
-            <KpiCard label="Theppam (Total / Active / Inactive)" value={`${k.TotalTheppam ?? 0} (${k.ActiveTheppam ?? 0} / ${k.InactiveTheppam ?? 0})`} icon={Layers} onClick={() => navigate('/pan-data')} />
-            <KpiCard label="Total Salt Production" value={`${formatNumber(k.TotalSaltProductionMT, 2)} MT`} meta={`Avg ${formatNumber(k.AvgProductionPerAcre, 2)} MT/Acre`} icon={Factory} variant="teal" onClick={() => navigate('/salt-production')} />
-            <KpiCard label="Active vs Inactive Pan Prod." value={`${formatNumber(k.ActivePanProductionMT, 2)} / ${formatNumber(k.InactivePanProductionMT, 2)} MT`} icon={Factory} onClick={() => navigate('/salt-production')} />
-            <KpiCard label="Workers Present / Pending Approvals" value={`${k.WorkersPresentToday ?? 0} / ${k.PendingApprovals ?? 0}`} icon={Users} variant={(k.PendingApprovals ?? 0) > 0 ? 'warning' : 'teal'} onClick={() => navigate((k.PendingApprovals ?? 0) > 0 ? '/approvals' : '/labour')} />
-          </div>
-
-          <DashboardAreaPlotSection
-            ref={areaSectionRef}
-            startDate={filters.startDate}
-            endDate={filters.endDate}
+        <div className="kpi-grid">
+          <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas · ${formatNumber(k.TotalAcres, 2)} Ac`} icon={Layers} variant="navy" onClick={() => navigate('/pan-data')} />
+          <KpiCard label="Patthy (Total / Active / Inactive)" value={`${k.TotalPatthy ?? 0} (${k.ActivePatthy ?? 0} / ${k.InactivePatthy ?? 0})`} icon={Layers} onClick={() => navigate('/pan-data')} />
+          <KpiCard label="Theppam (Total / Active / Inactive)" value={`${k.TotalTheppam ?? 0} (${k.ActiveTheppam ?? 0} / ${k.InactiveTheppam ?? 0})`} icon={Layers} onClick={() => navigate('/pan-data')} />
+          <KpiCard
+            label="Total Salt Production"
+            value={`${formatNumber(k.TotalSaltProductionMT, 2)} MT`}
+            meta={k.TopSaltProductionLine || 'All Areas'}
+            icon={Factory}
+            variant="teal"
+            onClick={() => navigate('/salt-production')}
           />
+          <KpiCard
+            label="Active Pan Production"
+            value={`${formatNumber(k.ActivePanProductionMT, 2)} MT · ${formatIntCurrency(k.ActivePanProductionMoney)}`}
+            icon={Factory}
+            variant={(k.ActiveProductionShortageMT ?? 0) > 0 ? 'warning' : 'teal'}
+            onClick={() => navigate('/salt-production')}
+          />
+          <KpiCard
+            label="Inactive Pan Production"
+            value={`${formatNumber(k.InactivePanProductionMT, 2)} MT · ${formatIntCurrency(k.InactivePanProductionMoney)}`}
 
-          {/* ── 2. Machinery Status & Repairs Overview ── */}
-          <div className="md-section-header">
+            icon={Factory}
+            variant="navy"
+            onClick={() => navigate('/salt-production')}
+          />
+          <KpiCard
+            label="Workers Present / Absent (Today)"
+            value={`Present: ${k.WorkersPresentToday ?? 0} · Absent: ${k.WorkersAbsentToday ?? 0}`}
+
+            icon={Users}
+            variant={(k.WorkersAbsentToday ?? 0) > 0 ? 'warning' : 'teal'}
+            onClick={() => navigate('/labour')}
+          />
+          <KpiCard
+            label="Pending Approvals (Unapproved by Manager)"
+            value={k.PendingApprovals ?? 0}
+            icon={AlertTriangle}
+            variant={(k.PendingApprovals ?? 0) > 0 ? 'danger' : 'teal'}
+            onClick={() => navigate('/production/validation-approval')}
+          />
+          <KpiCard
+            label="Salary Sent to Workers"
+            value={formatIntCurrency(k.TotalCumulativeSalarySent)}
+
+            icon={IndianRupee}
+            variant="teal"
+            onClick={() => navigate('/labour')}
+          />
+          <KpiCard
+            label="Pending Worker Salary (Auto Daily)"
+            value={formatIntCurrency(k.SalaryNewPendingBalance)}
+            icon={IndianRupee}
+            variant={(k.SalaryNewPendingBalance ?? 0) > 0 ? 'warning' : 'navy'}
+            onClick={() => navigate('/labour')}
+          />
+        </div>
+
+        <DashboardAreaPlotSection
+          startDate={filters.startDate}
+          endDate={filters.endDate}
+        />
+
+        {/* ── 2. Machinery Status & Repairs Overview ── */}
+        <div className="md-section-header">
+          <div>
+            <div className="md-section-title"><Wrench size={16} /> Machinery Status</div>
+          </div>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/machinery')}>
+            Open Machinery Page <ArrowRight size={13} />
+          </button>
+        </div>
+
+        <div className="kpi-grid">
+          <KpiCard
+            label="Total Machinery"
+            value={formatNumber(k.TotalMachines, 0)}
+            meta={`${k.TotalMachineTypes ?? 0} Machine Type(s)`}
+            icon={Settings2}
+            variant="navy"
+            onClick={() => navigate('/machinery')}
+          />
+          <KpiCard
+            label="Machines Working"
+            value={formatNumber(k.WorkingMachines, 0)}
+            meta={`Not in use: ${formatNumber(k.NotInUseMachines, 0)}`}
+            icon={CheckCircle2}
+            variant="teal"
+            onClick={() => navigate('/machinery')}
+          />
+          <KpiCard
+            label="Given to be Repaired"
+            value={formatNumber(k.RepairMachines, 0)}
+            meta={`Repair Cost: ${formatIntCurrency(k.TotalMachineRepairCost)}`}
+            icon={Wrench}
+            variant={(k.RepairMachines ?? 0) > 0 ? 'warning' : 'navy'}
+            onClick={() => navigate('/machinery')}
+          />
+          <KpiCard
+            label="Not Given to Workshop"
+            value={formatNumber(k.IssueNotWorkingMachines, 0)}
+            meta={(k.IssueNotWorkingMachines ?? 0) > 0 ? 'Requires workshop attention' : 'All clear'}
+            icon={AlertTriangle}
+            variant={(k.IssueNotWorkingMachines ?? 0) > 0 ? 'danger' : 'teal'}
+            onClick={() => navigate('/machinery')}
+          />
+          <KpiCard
+            label="Substitute Machinery Overall"
+            value={formatNumber(k.TotalSubstituteMachines, 0)}
+            meta={`${k.SubstituteTypesCount ?? 0} Machine Type(s) · ${k.ZeroSubstituteTypesCount ?? 0} with 0 substitute`}
+            icon={Settings2}
+            variant={(k.ZeroSubstituteTypesCount ?? 0) > 0 ? 'warning' : 'teal'}
+            onClick={() => navigate('/machinery')}
+          />
+        </div>
+
+        {/* ── 3. Financials, Loads & MD Cost ── */}
+        <div className="md-section-header">
+          <div>
+            <div className="md-section-title"><IndianRupee size={16} /> Financials, Loads &amp; Stock</div>
+          </div>
+        </div>
+
+        <div className="kpi-grid">
+          <KpiCard label="Opening Stock" value={`${formatNumber(k.TotalOpeningStockMT, 2)} MT · ${formatIntCurrency(k.OpeningStockCost)}`} meta={`Salt: ${formatNumber(k.TotalOpeningSaltStockMT, 2)} MT · Gypsum: ${formatNumber(k.TotalOpeningGypsumStockMT, 2)} MT`} icon={Layers} variant="navy" onClick={() => navigate('/inventory')} />
+          <KpiCard
+            label="Closing Stock (Salt & Gypsum)"
+            value={`${formatNumber(k.TotalStockMT, 2)} MT · ${formatIntCurrency(k.TotalStockCost)}`}
+            meta={`Opening (${formatNumber(k.TotalOpeningStockMT, 2)}) + In (${formatNumber(k.TotalStockInMT, 2)}) − Out (${formatNumber(k.TotalStockOutMT, 2)}) · Salt: ${formatNumber(k.TotalSaltStockMT, 2)} · Gypsum: ${formatNumber(k.TotalGypsumStockMT, 2)}`}
+            icon={Layers}
+            variant="teal"
+            onClick={() => navigate('/inventory')}
+          />
+          <KpiCard label="Load In" value={`${k.IncomingLoads ?? 0} · ${formatNumber(k.IncomingQtyMT, 2)} MT`} meta={`MD Cost: ${formatIntCurrency(k.IncomingCost)}`} icon={Activity} onClick={() => navigate('/inventory')} />
+          <KpiCard label="Load Out" value={`${k.OutgoingLoads ?? 0} · ${formatNumber(k.OutgoingQtyMT, 2)} MT`} meta={`MD Cost: ${formatIntCurrency(k.OutgoingCost)}`} icon={Activity} onClick={() => navigate('/dispatch')} />
+          <KpiCard label="Total MD Cost" value={formatIntCurrency(k.TotalMDCost)} meta="Load In + Load Out + Opening Stock Cost" icon={IndianRupee} variant="navy" onClick={() => navigate('/expenses')} />
+        </div>
+
+        {/* MD Cost Configuration */}
+        <div className="card mb-4" style={{ padding: 16 }}>
+          <div className="flex-gap" style={{ justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <div>
-              <div className="md-section-title"><Wrench size={16} /> Machinery Status</div>
+              <div style={{ fontWeight: 700, fontSize: 14 }}>MD Cost Configuration (₹ per MT Unit)</div>
             </div>
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/machinery')}>
-              Open Machinery Page <ArrowRight size={13} />
-            </button>
-          </div>
-
-          <div className="kpi-grid">
-            <KpiCard
-              label="Total Number of Machines"
-              value={formatNumber(k.TotalMachines, 0)}
-              meta={`${k.TotalMachineTypes ?? 0} machine type(s)`}
-              icon={Settings2}
-              variant="navy"
-              onClick={() => navigate('/machinery')}
-            />
-            <KpiCard
-              label="Machines Working"
-              value={formatNumber(k.WorkingMachines, 0)}
-              meta={`Not in use: ${formatNumber(k.NotInUseMachines, 0)}`}
-              icon={CheckCircle2}
-              variant="teal"
-              onClick={() => navigate('/machinery')}
-            />
-            <KpiCard
-              label="Given to be Repaired"
-              value={formatNumber(k.RepairMachines, 0)}
-              meta={`Repair Cost: ${formatCurrency(k.TotalMachineRepairCost)}`}
-              icon={Wrench}
-              variant={(k.RepairMachines ?? 0) > 0 ? 'warning' : 'navy'}
-              onClick={() => navigate('/machinery')}
-            />
-            <KpiCard
-              label="Not Working / With Issue"
-              value={formatNumber(k.IssueNotWorkingMachines, 0)}
-              meta={(k.IssueNotWorkingMachines ?? 0) > 0 ? 'Requires attention' : 'All clear'}
-              icon={AlertTriangle}
-              variant={(k.IssueNotWorkingMachines ?? 0) > 0 ? 'danger' : 'teal'}
-              onClick={() => navigate('/machinery')}
-            />
-          </div>
-
-          {/* ── 3. Financials, Loads & MD Cost ── */}
-          <div className="md-section-header">
-            <div>
-              <div className="md-section-title"><IndianRupee size={16} /> Financials, Loads &amp; Stock</div>
-            </div>
-          </div>
-
-          <div className="kpi-grid">
-            <KpiCard label="Incoming Loads (Load In)" value={`${k.IncomingLoads ?? 0} · ${formatNumber(k.IncomingQtyMT, 2)} MT`} meta={`MD Cost: ${formatCurrency(k.IncomingCost)}`} icon={Activity} onClick={() => navigate('/inventory')} />
-            <KpiCard label="Outgoing Loads (Load Out)" value={`${k.OutgoingLoads ?? 0} · ${formatNumber(k.OutgoingQtyMT, 2)} MT`} meta={`MD Cost: ${formatCurrency(k.OutgoingCost)}`} icon={Activity} onClick={() => navigate('/dispatch')} />
-            <KpiCard label="Total MD Cost" value={formatCurrency(k.TotalMDCost)} meta="Load In + Load Out MD Cost" icon={IndianRupee} variant="navy" onClick={() => navigate('/expenses')} />
-            <KpiCard label="Production Value & Stock" value={formatCurrency(k.ProductionValue)} meta={`Closing Salt Stock: ${formatNumber(k.TotalSaltStockMT, 2)} MT`} icon={IndianRupee} onClick={() => navigate('/inventory')} />
-            <KpiCard label="Sales / Overall Revenue" value={formatCurrency(k.OverallRevenue)} meta={`Operating Expenses: ${formatCurrency(k.OperatingExpenses)}`} icon={IndianRupee} onClick={() => navigate('/expenses')} />
-            <KpiCard label="Net Profit / Loss" value={formatCurrency(k.NetProfitLoss)} variant={(k.NetProfitLoss ?? 0) >= 0 ? 'teal' : 'danger'} icon={IndianRupee} onClick={() => navigate('/expenses')} />
-          </div>
-
-          {/* MD Cost Configuration */}
-          <div className="card mb-4" style={{ padding: 16 }}>
-            <div className="flex-gap" style={{ justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: 14 }}>MD Cost Configuration (₹ per MT Unit)</div>
+            <div className="flex-gap" style={{ alignItems: 'flex-end' }}>
+              <div className="form-group">
+                <label className="form-label">Load In Cost (₹/MT)</label>
+                <input type="number" min="0" step="100" className="form-control" style={{ width: 150 }} value={loadInCost} onChange={(e) => setLoadInCost(e.target.value)} />
               </div>
-              <div className="flex-gap" style={{ alignItems: 'flex-end' }}>
-                <div className="form-group">
-                  <label className="form-label">Load In Cost (₹/MT)</label>
-                  <input type="number" min="0" step="100" className="form-control" style={{ width: 150 }} value={loadInCost} onChange={(e) => setLoadInCost(e.target.value)} />
-                </div>
-                <div className="form-group">
-                  <label className="form-label">Load Out Cost (₹/MT)</label>
-                  <input type="number" min="0" step="100" className="form-control" style={{ width: 150 }} value={loadOutCost} onChange={(e) => setLoadOutCost(e.target.value)} />
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={async () => {
-                    try {
-                      await axiosClient.post('/dashboard/md/config', { loadInCostPerMT: Number(loadInCost), loadOutCostPerMT: Number(loadOutCost) });
-                      toast.success('MD Load In / Load Out cost updated');
-                      reloadDashboard();
-                    } catch (err) {
-                      toast.error(getErrorMessage(err));
-                    }
-                  }}
-                >
-                  Save MD Cost
-                </button>
+              <div className="form-group">
+                <label className="form-label">Load Out Cost (₹/MT)</label>
+                <input type="number" min="0" step="100" className="form-control" style={{ width: 150 }} value={loadOutCost} onChange={(e) => setLoadOutCost(e.target.value)} />
               </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={async () => {
+                  try {
+                    await axiosClient.post('/dashboard/md/config', { loadInCostPerMT: Number(loadInCost), loadOutCostPerMT: Number(loadOutCost) });
+                    toast.success('MD Load In / Load Out cost updated');
+                    reloadDashboard();
+                  } catch (err) {
+                    toast.error(getErrorMessage(err));
+                  }
+                }}
+              >
+                Save MD Cost
+              </button>
             </div>
           </div>
+        </div>
 
-          {/* ── 4. Production Analytics & Area Breakdowns ── */}
-          <div className="md-section-header">
-            <div>
-              <div className="md-section-title"><Factory size={16} /> Production Analytics &amp; Area Breakdowns</div>
-            </div>
+        {/* ── 4. Production Analytics & Area Breakdowns ── */}
+        <div className="md-section-header">
+          <div>
+            <div className="md-section-title"><Factory size={16} /> Production Analytics &amp; Area Breakdowns</div>
           </div>
+        </div>
 
-          <div className="grid-2 mb-4">
-            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/salt-production')}>
-              <div className="card-header"><span className="card-title">Monthly Salt Production Analytics (MT)</span></div>
-              <div className="card-body chart-box">
-                <ResponsiveContainer>
-                  <BarChart data={c.monthlyComparison || []}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="MonthKey" />
-                    <YAxis />
-                    <Tooltip />
-                    <Bar dataKey="SaltMT" name="Monthly Salt (MT)" fill="#0f2942" />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+        <div className="grid-2 mb-4">
+          <ProductionHistogramCard
+            title="Monthly Salt (MT) & Cost Histogram"
+            data={monthlyHistogramData}
+            xKey="MonthKey"
+            isPreview={!hasRealMonthly}
+            gradPrefix="monthlyHist"
+            onOpen={() => navigate('/salt-production')}
+          />
+          <ProductionHistogramCard
+            title="Yearly Salt (MT) & Cost Histogram"
+            data={yearlyHistogramData}
+            xKey="YearNum"
+            isPreview={!hasRealYearly}
+            gradPrefix="yearlyHist"
+            onOpen={() => navigate('/salt-production')}
+          />
+        </div>
 
-            <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/salt-production')}>
-              <div className="card-header"><span className="card-title">Yearly Salt Production Analytics (MT)</span></div>
-              <div className="card-body chart-box">
-                <ResponsiveContainer>
-                  <BarChart data={c.yearlyProduction || []}>
-                    <CartesianGrid strokeDasharray="3 3" />
-                    <XAxis dataKey="YearNum" />
-                    <YAxis />
-                    <Tooltip />
-                    <Bar dataKey="SaltMT" name="Yearly Salt (MT)" fill="#0d6e6e" />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+        <div className="card mb-3">
+          <div className="card-header">
+            <span className="card-title">Area-wise &amp; Acre-wise Salt Production</span>
+            <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click any row for Pie Charts &amp; Plot-wise Details</span>
           </div>
+          <DataTable
+            keyField="AreaLocation"
+            rows={t.areaWiseProduction || []}
+            emptyMessage="No area production recorded."
+            onRowClick={(r) => openTableAreaAnalytics(r.AreaLocation)}
+            columns={[
+              {
+                key: 'AreaLocation',
+                label: 'Area',
+                render: (r) => (
+                  <button
+                    type="button"
+                    className="dash-link-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openTableAreaAnalytics(r.AreaLocation);
+                    }}
+                  >
+                    {r.AreaLocation}
+                  </button>
+                ),
+              },
+              { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
+              { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 2) },
+            ]}
+          />
+        </div>
+      </>
 
-          <div className="card mb-4">
-            <div className="card-header">
-              <span className="card-title">Area-wise &amp; Acre-wise Salt Production</span>
-              <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click Area for Production % Charts &amp; Plots</span>
+      {/* Area Table Click -> Area-wise, Plot-wise & Plot-wise Gypsum Pie Charts + Plot Details Table */}
+      <Modal
+        isOpen={Boolean(tableAreaModal)}
+        onClose={() => { setTableAreaModal(null); setTableAreaPlots([]); }}
+        title={tableAreaModal ? `${tableAreaModal} — Area, Plot & Gypsum Analytics` : 'Area Analytics'}
+        wide
+      >
+        {tableAreaModal && (() => {
+          const areaPieRows = (t.areaWiseProduction || []).map((a) => ({
+            name: a.AreaLocation,
+            metric: Number(a.SaltMT || 0),
+            fallback: Number(a.AreaAcres || 1),
+          }));
+          const plotProdPieRows = tableAreaPlots.map((p) => ({
+            name: p.PlotName,
+            metric: Number(p.SaltMT || 0),
+            fallback: Number(p.AreaAcres || (Number(p.PatthyCount || 0) + Number(p.TheppamCount || 0)) || 1),
+          }));
+          const plotGypsumPieRows = tableAreaPlots.map((p) => ({
+            name: p.PlotName,
+            metric: Number(p.GypsumMT || 0),
+            fallback: Number(p.AreaAcres || Number(p.TheppamCount || 0) || 1),
+          }));
+          const plotTableRows = tableAreaPlots.map((p) => ({
+            ...p,
+            SaltVal: Number(p.SaltMT || 0),
+            GypsumVal: Number(p.GypsumMT || 0),
+          }));
+
+          return (
+            <div className="space-y-3">
+              {tableAreaLoading ? (
+                <div className="state-box-sm">Loading plot-wise production &amp; gypsum data...</div>
+              ) : (
+                <>
+                  <div className="grid-3">
+                    <MdPieCard
+                      title="Area-wise Production (Pie Chart)"
+                      rows={areaPieRows}
+                      metricLabel="MT"
+                      selectedName={tableAreaModal}
+                    />
+                    <MdPieCard
+                      title={`${tableAreaModal} — Plot-wise Production`}
+                      rows={plotProdPieRows}
+                      metricLabel="MT"
+                    />
+                    <MdPieCard
+                      title={`${tableAreaModal} — Plot-wise Gypsum`}
+                      rows={plotGypsumPieRows}
+                      metricLabel="MT"
+                    />
+                  </div>
+
+                  <div className="card">
+                    <div className="card-header">
+                      <span className="card-title"><Factory size={14} /> {tableAreaModal} — Plot-wise Production &amp; Gypsum Details</span>
+                    </div>
+                    <div className="dash-table-scroll">
+                      <DataTable
+                        keyField="PlotId"
+                        rows={plotTableRows}
+                        emptyMessage="No plots found in this area."
+                        columns={[
+                          {
+                            key: 'PlotName',
+                            label: 'Plot',
+                            render: (r) => <strong>{r.PlotName}</strong>,
+                          },
+                          { key: 'PatthyCount', label: 'Pathi', align: 'right', render: (r) => r.PatthyCount ?? 0 },
+                          { key: 'TheppamCount', label: 'Thippam', align: 'right', render: (r) => r.TheppamCount ?? 0 },
+                          { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
+                          { key: 'SaltVal', label: 'Salt Prod. (MT)', align: 'right', render: (r) => formatNumber(r.SaltVal, 2) },
+                          { key: 'GypsumVal', label: 'Gypsum (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.GypsumVal, 2)}</strong> },
+                        ]}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
-            <DataTable
-              rows={t.areaWiseProduction || []}
-              emptyMessage="No area production recorded."
-              columns={[
-                {
-                  key: 'AreaLocation',
-                  label: 'Area',
-                  render: (r) => (
-                    <button
-                      type="button"
-                      className="dash-link-btn"
-                      onClick={() => areaSectionRef.current?.openArea(r.AreaLocation)}
-                    >
-                      {r.AreaLocation}
-                    </button>
-                  ),
-                },
-                { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
-                { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 2) },
-                { key: 'ProductionPerAcre', label: 'Avg MT / Acre', align: 'right', render: (r) => formatNumber(r.ProductionPerAcre, 2) },
-              ]}
-            />
-          </div>
-
-          <div className="card mb-4" style={{ cursor: 'pointer' }} onClick={() => navigate('/approvals')}>
-            <div className="card-header"><span className="card-title">Pending Approvals</span></div>
-            <DataTable
-              keyField="ApprovalId"
-              rows={t.pendingApprovals || []}
-              emptyMessage="No pending approvals."
-              columns={[
-                { key: 'ModuleName', label: 'Module' },
-                { key: 'PanNumber', label: 'Saltpan', render: (r) => r.PanNumber || '-' },
-                { key: 'SubmittedByName', label: 'Submitted By' },
-                { key: 'CurrentStatus', label: 'Status', render: (r) => <StatusBadge status={r.CurrentStatus} /> },
-              ]}
-            />
-          </div>
-        </>
-      )}
+          );
+        })()}
+      </Modal>
 
       <Modal isOpen={areaModal} onClose={() => setAreaModal(false)} title="Add New Area (MD)" narrow>
         <form
@@ -334,39 +755,6 @@ export default function MdDashboard() {
           <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
             <button type="button" className="btn btn-outline" onClick={() => setAreaModal(false)}>Cancel</button>
             <button type="submit" className="btn btn-primary">Save Area</button>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal isOpen={acresModal} onClose={() => setAcresModal(false)} title="Add Acres to Area / Saltpan (MD)" narrow>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            try {
-              await axiosClient.post('/dashboard/md/add-acres', { saltpanId: Number(addAcresForm.saltpanId), acres: Number(addAcresForm.acres) });
-              toast.success('Acres added');
-              setAcresModal(false);
-              setAddAcresForm({ saltpanId: '', acres: '' });
-              reloadDashboard();
-            } catch (err) {
-              toast.error(getErrorMessage(err));
-            }
-          }}
-        >
-          <div className="form-group mb-3">
-            <label className="form-label">Select Area / Saltpan *</label>
-            <select className="form-control" required value={addAcresForm.saltpanId} onChange={(e) => setAddAcresForm({ ...addAcresForm, saltpanId: e.target.value })}>
-              <option value="">Select Area / Pan</option>
-              {saltpans.map((p) => <option key={p.SaltpanId} value={p.SaltpanId}>{formatPanLabel(p)}</option>)}
-            </select>
-          </div>
-          <div className="form-group mb-4">
-            <label className="form-label">Acres to Add *</label>
-            <input type="number" step="0.01" min="0.1" className="form-control" required value={addAcresForm.acres} onChange={(e) => setAddAcresForm({ ...addAcresForm, acres: e.target.value })} />
-          </div>
-          <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
-            <button type="button" className="btn btn-outline" onClick={() => setAcresModal(false)}>Cancel</button>
-            <button type="submit" className="btn btn-teal">Add Acres</button>
           </div>
         </form>
       </Modal>

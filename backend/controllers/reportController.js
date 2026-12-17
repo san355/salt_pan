@@ -5,6 +5,7 @@ const ApiError = require('../utils/apiError');
 const MANAGER_MD_ONLY_REPORTS = new Set([
   'stock',
   'dispatch',
+  'sales-invoices',
   'operating-expense',
   'production-cost',
   'monthly-performance',

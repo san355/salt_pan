@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
-  AlertTriangle, CheckCircle2, Clock, Droplets, Grid, History,
+  AlertTriangle, Clock, Droplets, Grid, History,
   Layers, List, MapPin, Mountain, Ruler, Search, Users,
 } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
@@ -101,34 +101,36 @@ export default function SaltPanGridPage() {
     return () => clearTimeout(t);
   }, [searchInput]);
 
-  const loadGrid = useCallback(async () => {
-    setLoading(true);
-    try {
-      const p = new URLSearchParams({
-        date: entryDate,
-        page: String(page),
-        limit: String(limit),
+  useEffect(() => {
+    let active = true;
+    const p = new URLSearchParams({
+      date: entryDate,
+      page: String(page),
+      limit: String(limit),
+    });
+    if (area) p.set('area', area);
+    if (sectionId) p.set('sectionId', sectionId);
+    if (panCategory !== 'ALL') p.set('panCategory', panCategory);
+    if (statusFilter !== 'ALL') p.set('status', statusFilter);
+    if (searchQuery) p.set('search', searchQuery);
+
+    axiosClient.get(`/location-plots/grid?${p.toString()}`)
+      .then((res) => {
+        if (!active) return;
+        const payload = res.data?.data || {};
+        setSummary(payload.summary || {});
+        setFilterOptions(payload.filters || { areas: [], sections: [] });
+        setRows(payload.rows || []);
+        setPagination(payload.pagination || { page: 1, limit, total: 0, totalPages: 1 });
+      })
+      .catch((err) => {
+        if (active) toast.error(getErrorMessage(err));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
-      if (area) p.set('area', area);
-      if (sectionId) p.set('sectionId', sectionId);
-      if (panCategory !== 'ALL') p.set('panCategory', panCategory);
-      if (statusFilter !== 'ALL') p.set('status', statusFilter);
-      if (searchQuery) p.set('search', searchQuery);
-
-      const res = await axiosClient.get(`/location-plots/grid?${p.toString()}`);
-      const payload = res.data?.data || {};
-      setSummary(payload.summary || {});
-      setFilterOptions(payload.filters || { areas: [], sections: [] });
-      setRows(payload.rows || []);
-      setPagination(payload.pagination || { page: 1, limit, total: 0, totalPages: 1 });
-    } catch (err) {
-      toast.error(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
+    return () => { active = false; };
   }, [entryDate, area, sectionId, panCategory, statusFilter, searchQuery, page, limit, toast]);
-
-  useEffect(() => { loadGrid(); }, [loadGrid]);
 
   const openPanDetail = async (pan) => {
     setSelectedPanId(pan.SaltpanId);
@@ -204,7 +206,7 @@ export default function SaltPanGridPage() {
           <div className="aerial-kpi-icon" style={{ background: '#ecfdf5', color: '#059669' }}><Grid size={20} /></div>
           <div>
             <div className="aerial-kpi-num">{formatNumber(summary.TotalPans, 0)}</div>
-            <div className="aerial-kpi-label">Total Pans (Pathi {summary.PatthyCount ?? 0} · Thippam {summary.TheppamCount ?? 0})</div>
+            <div className="aerial-kpi-label">Total Pans (Patthy {summary.PatthyCount ?? 0} · Theppam {summary.TheppamCount ?? 0})</div>
           </div>
         </button>
 
@@ -325,15 +327,15 @@ export default function SaltPanGridPage() {
           </div>
 
           <div className="form-group">
-            <label className="form-label">Pathi / Thippam</label>
+            <label className="form-label">Patthy / Theppam</label>
             <select
               className="form-control"
               value={panCategory}
               onChange={(e) => { setPanCategory(e.target.value); setPage(1); }}
             >
-              <option value="ALL">All (Pathi + Thippam)</option>
-              <option value="PATTHY">Pathi (Patthy)</option>
-              <option value="THEPPAM">Thippam (Theppam)</option>
+              <option value="ALL">All (Patthy + Theppam)</option>
+              <option value="PATTHY">Patthy</option>
+              <option value="THEPPAM">Theppam</option>
             </select>
           </div>
 
@@ -440,7 +442,7 @@ export default function SaltPanGridPage() {
                     <span>{group.areaId} — {group.sectionName}</span>
                   </div>
                   <span style={{ fontSize: 11.5, opacity: 0.9 }}>
-                    Pathi (SP): {patthyList.length} · Condenser/Theppam (R): {theppamList.length}
+                    Patthy (SP): {patthyList.length} · Condenser/Theppam (R): {theppamList.length}
                   </span>
                 </div>
 
@@ -547,7 +549,7 @@ export default function SaltPanGridPage() {
               {
                 key: 'PanCategory',
                 label: 'Type',
-                render: (r) => (r.PanCategory === 'THEPPAM' ? 'Thippam' : r.PanCategory === 'PATTHY' ? 'Pathi' : r.PanCategory),
+                render: (r) => (r.PanCategory === 'THEPPAM' ? 'Theppam' : r.PanCategory === 'PATTHY' ? 'Patthy' : r.PanCategory),
               },
               {
                 key: 'dims',
@@ -658,7 +660,7 @@ export default function SaltPanGridPage() {
                   <div>Area ID: <strong>{detailData.pan.Location || '—'}</strong></div>
                   <div>Section: <strong>{detailData.pan.SectionName || '—'}</strong></div>
                   <div>Pan ID: <strong>{detailData.pan.PanNumber}</strong> ({detailData.pan.PanName})</div>
-                  <div>Pan Type: <strong>{detailData.pan.PanCategory === 'THEPPAM' ? 'Thippam (Theppam)' : 'Pathi (Patthy)'}</strong></div>
+                  <div>Pan Type: <strong>{detailData.pan.PanCategory === 'THEPPAM' ? 'Theppam' : 'Patthy'}</strong></div>
                   <div>Dimensions (W × H): <strong>{detailData.pan.PanWidthM ?? '—'} m × {detailData.pan.PanHeightM ?? '—'} m</strong></div>
                   {detailData.pan.PanCategory !== 'THEPPAM' && (
                     <div>Grid Lines (V / H): <strong>{detailData.pan.VerticalLines ?? '—'} / {detailData.pan.HorizontalLines ?? '—'}</strong></div>

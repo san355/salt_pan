@@ -390,6 +390,93 @@ async function buildReportData(reportType, filters, user) {
       break;
     }
 
+    case 'sales-invoices': {
+      reportTitle = 'Sales Invoices & Customer Receivables Report';
+      columns = [
+        { key: 'InvoiceNumber', label: 'Invoice #', width: 15 },
+        { key: 'InvoiceDate', label: 'Date', width: 12 },
+        { key: 'CustomerName', label: 'Customer', width: 24 },
+        { key: 'SiteName', label: 'Site', width: 18 },
+        { key: 'ProductDetails', label: 'Products', width: 26 },
+        { key: 'LorryEmptyInCount', label: 'Empty In', width: 10, align: 'right' },
+        { key: 'StockLorryOutCount', label: 'Stock Out', width: 10, align: 'right' },
+        { key: 'TotalQuantityMT', label: 'Qty (MT)', width: 12, align: 'right' },
+        { key: 'GrandTotal', label: 'Grand Total (INR)', width: 15, align: 'right' },
+        { key: 'PaidTotal', label: 'Paid (INR)', width: 14, align: 'right' },
+        { key: 'OutstandingBalance', label: 'Outstanding (INR)', width: 16, align: 'right' },
+        { key: 'InvoiceStatus', label: 'Status', width: 12 },
+      ];
+      const res = await executeQuery(
+        `SELECT si.*,
+                (SELECT STRING_AGG(sii.ProductName + ' (' + CAST(CAST(sii.QuantityMT AS DECIMAL(14,3)) AS NVARCHAR(30)) + ')', ', ')
+                 FROM dbo.SalesInvoiceItems sii WHERE sii.SalesInvoiceId = si.SalesInvoiceId) AS ProductDetails
+         FROM dbo.SalesInvoices si
+         WHERE si.InvoiceDate BETWEEN @StartDate AND @EndDate
+           AND si.InvoiceStatus <> 'CANCELLED'
+         ORDER BY si.InvoiceDate DESC, si.SalesInvoiceId DESC`,
+        baseParams
+      );
+      rows = res.recordset.map((r) => ({
+        ...r,
+        InvoiceDate: fmtDate(r.InvoiceDate),
+        LorryEmptyInCount: Number(r.LorryEmptyInCount || 0),
+        StockLorryOutCount: Number(r.StockLorryOutCount || 0),
+        TotalQuantityMT: round(r.TotalQuantityMT, 3),
+        GrandTotal: round(r.GrandTotal, 2),
+        PaidTotal: round(Number(r.AdvanceAmount || 0) + Number(r.PaidAmount || 0), 2),
+        OutstandingBalance: round(r.OutstandingBalance, 2),
+      }));
+      totals = {
+        LorryEmptyInCount: rows.reduce((s, r) => s + r.LorryEmptyInCount, 0),
+        StockLorryOutCount: rows.reduce((s, r) => s + r.StockLorryOutCount, 0),
+        TotalQuantityMT: round(rows.reduce((s, r) => s + r.TotalQuantityMT, 0), 3),
+        GrandTotal: round(rows.reduce((s, r) => s + r.GrandTotal, 0), 2),
+        PaidTotal: round(rows.reduce((s, r) => s + r.PaidTotal, 0), 2),
+        OutstandingBalance: round(rows.reduce((s, r) => s + r.OutstandingBalance, 0), 2),
+      };
+      break;
+    }
+
+    case 'product-weighments': {
+      reportTitle = 'Product Weighbridge Weight & Cost Report';
+      columns = [
+        { key: 'SlipNumber', label: 'Slip #', width: 14 },
+        { key: 'EntryDate', label: 'Date', width: 12 },
+        { key: 'SiteName', label: 'Site Name', width: 20 },
+        { key: 'AreaPlotLabel', label: 'Area / Plot', width: 18 },
+        { key: 'PanNumber', label: 'Pan Number', width: 18 },
+        { key: 'ProductName', label: 'Product', width: 16 },
+        { key: 'WeightKg', label: 'Weight (KG)', width: 14, align: 'right' },
+        { key: 'WeightMT', label: 'Weight (MT)', width: 14, align: 'right' },
+        { key: 'RatePerMT', label: 'Rate/MT (INR)', width: 14, align: 'right' },
+        { key: 'TotalCost', label: 'Total Cost (INR)', width: 16, align: 'right' },
+      ];
+      const res = await executeQuery(
+        `SELECT pw.*
+         FROM dbo.ProductWeighments pw
+         WHERE pw.IsCancelled = 0
+           AND pw.EntryDate BETWEEN @StartDate AND @EndDate
+           AND (@SaltpanId IS NULL OR pw.SaltpanId = @SaltpanId)
+           AND (@ProductId IS NULL OR pw.ProductId = @ProductId)
+         ORDER BY pw.WeighedAt DESC`,
+        baseParams
+      );
+      rows = res.recordset.map((r) => ({
+        ...r,
+        EntryDate: fmtDate(r.EntryDate),
+        WeightKg: round(r.WeightKg, 3),
+        WeightMT: round(r.WeightMT, 3),
+        RatePerMT: round(r.RatePerMT, 2),
+        TotalCost: round(r.TotalCost, 2),
+      }));
+      totals = {
+        WeightKg: round(rows.reduce((s, r) => s + r.WeightKg, 0), 3),
+        WeightMT: round(rows.reduce((s, r) => s + r.WeightMT, 0), 3),
+        TotalCost: round(rows.reduce((s, r) => s + r.TotalCost, 0), 2),
+      };
+      break;
+    }
+
     case 'operating-expense': {
       reportTitle = 'Operating Expense Report';
       columns = [

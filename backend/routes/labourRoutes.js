@@ -18,5 +18,11 @@ router.get('/work-allocations', ctrl.listWorkAllocations);
 router.post('/work-allocations', requireRoles('SUPERVISOR'), validate(workAllocationSchema), ctrl.createWorkAllocation);
 
 router.get('/wages/monthly', ctrl.getMonthlyWageSummary);
+router.get('/wages/salary-ledger', ctrl.getSalaryLedgerSummary);
+router.post('/wages/payments', requireRoles('MANAGER', 'MD'), ctrl.recordSalaryPayment);
+
+router.get('/labour/permission-requests', ctrl.listWorkerPermissionRequests);
+router.post('/labour/permission-requests', requireRoles('SUPERVISOR'), ctrl.createWorkerPermissionRequest);
+router.post('/labour/permission-requests/:id/review', requireRoles('MANAGER'), ctrl.reviewWorkerPermissionRequest);
 
 module.exports = router;

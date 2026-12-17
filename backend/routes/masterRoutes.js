@@ -17,7 +17,7 @@ const {
   settingUpdateSchema,
 } = require('../validations/masterValidation');
 
-router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD'));
+router.use(authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'));
 
 // Saltpans
 router.get('/saltpans', ctrl.listSaltpans);
@@ -68,8 +68,8 @@ router.post('/vehicles', requireRoles('MD'), validate(vehicleSchema), ctrl.creat
 router.put('/vehicles/:id', requireRoles('MD'), validate(vehicleSchema), ctrl.updateVehicle);
 router.patch('/vehicles/:id/status', requireRoles('MD'), validate(statusToggleSchema), ctrl.toggleVehicleStatus);
 
-// Settings are available to all roles for reading; only MD can update them.
+// Settings are available to all roles for reading; MD and Manager can update operational thresholds.
 router.get('/settings', ctrl.getSettings);
-router.put('/settings', requireRoles('MD'), validate(settingUpdateSchema), ctrl.updateSettings);
+router.put('/settings', requireRoles('MD', 'MANAGER'), validate(settingUpdateSchema), ctrl.updateSettings);
 
 module.exports = router;

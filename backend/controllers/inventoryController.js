@@ -405,10 +405,115 @@ async function verifyStock(req, res, next) {
   }
 }
 
+async function setOpeningStock(req, res, next) {
+  try {
+    const productId = Number(req.body.productId);
+    const inputQty = Number(req.body.openingStockMT);
+    const mode = (req.body.mode || 'SET').toUpperCase();
+    const reason = (req.body.reason || 'Master Opening Stock Entry').trim();
+
+    if (!(inputQty >= 0)) {
+      throw new ApiError(400, 'Opening stock must be 0 or greater');
+    }
+
+    const updated = await withTransaction(async (tx, s) => {
+      const prodRes = await new s.Request(tx)
+        .input('ProductId', s.Int, productId)
+        .query(`SELECT ProductId, ProductName, Unit FROM dbo.Products WHERE ProductId = @ProductId AND IsActive = 1`);
+      const product = prodRes.recordset[0];
+      if (!product) throw new ApiError(404, 'Product not found');
+
+      let regRes = await new s.Request(tx)
+        .input('ProductId', s.Int, productId)
+        .query(`SELECT * FROM dbo.StockRegister WITH (UPDLOCK, HOLDLOCK) WHERE ProductId = @ProductId AND SaltpanId IS NULL`);
+
+      if (!regRes.recordset[0]) {
+        await new s.Request(tx)
+          .input('ProductId', s.Int, productId)
+          .input('UpdatedBy', s.Int, req.user.userId)
+          .query(`INSERT INTO dbo.StockRegister (ProductId, SaltpanId, UpdatedBy) VALUES (@ProductId, NULL, @UpdatedBy)`);
+        regRes = await new s.Request(tx)
+          .input('ProductId', s.Int, productId)
+          .query(`SELECT * FROM dbo.StockRegister WITH (UPDLOCK, HOLDLOCK) WHERE ProductId = @ProductId AND SaltpanId IS NULL`);
+      }
+
+      const reg = regRes.recordset[0];
+      const oldOpening = Number(reg.OpeningStockMT || 0);
+      const oldClosing = Number(reg.ClosingStockMT || 0);
+      const newOpening = mode === 'ADD'
+        ? Number((oldOpening + inputQty).toFixed(3))
+        : Number(inputQty.toFixed(3));
+      const delta = Number((newOpening - oldOpening).toFixed(3));
+      const newClosing = Number((oldClosing + delta).toFixed(3));
+
+      if (newClosing < 0) {
+        throw new ApiError(400, `Cannot reduce opening stock below dispatched quantity (resulting closing stock: ${newClosing} MT)`);
+      }
+
+      const updRes = await new s.Request(tx)
+        .input('StockId', s.Int, reg.StockId)
+        .input('Opening', s.Decimal(14, 3), newOpening)
+        .input('Closing', s.Decimal(14, 3), newClosing)
+        .input('UpdatedBy', s.Int, req.user.userId)
+        .query(`
+          UPDATE dbo.StockRegister
+          SET OpeningStockMT = @Opening,
+              ClosingStockMT = @Closing,
+              LastUpdatedAt = SYSUTCDATETIME(),
+              UpdatedBy = @UpdatedBy
+          OUTPUT INSERTED.*
+          WHERE StockId = @StockId
+        `);
+
+      if (Math.abs(delta) > 0) {
+        const txType = delta > 0 ? 'OPENING' : 'ADJUSTMENT_OUT';
+        await new s.Request(tx)
+          .input('ProductId', s.Int, productId)
+          .input('TransactionType', s.NVarChar(30), txType)
+          .input('QuantityMT', s.Decimal(14, 3), Math.abs(delta))
+          .input('BalanceBeforeMT', s.Decimal(14, 3), oldClosing)
+          .input('BalanceAfterMT', s.Decimal(14, 3), newClosing)
+          .input('ReferenceType', s.NVarChar(40), 'MASTER_OPENING_STOCK')
+          .input('ReferenceId', s.Int, reg.StockId)
+          .input('Reason', s.NVarChar(400), reason)
+          .input('UserId', s.Int, req.user.userId)
+          .query(`
+            INSERT INTO dbo.StockTransactions
+              (ProductId, SaltpanId, TransactionType, QuantityMT, BalanceBeforeMT, BalanceAfterMT,
+               ReferenceType, ReferenceId, Reason, CreatedBy, ApprovedBy)
+            VALUES
+              (@ProductId, NULL, @TransactionType, @QuantityMT, @BalanceBeforeMT, @BalanceAfterMT,
+               @ReferenceType, @ReferenceId, @Reason, @UserId, @UserId)
+          `);
+      }
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'OPENING_STOCK',
+        module: 'StockRegister',
+        recordId: reg.StockId,
+        previousValue: { openingMT: oldOpening, closingMT: oldClosing },
+        newValue: { openingMT: newOpening, closingMT: newClosing },
+        changeReason: reason,
+        ipAddress: req.clientIp,
+      });
+
+      return { ...updRes.recordset[0], ProductName: product.ProductName, Unit: product.Unit };
+    });
+
+    res.status(201).json({ success: true, message: 'Opening stock saved and mapped to Stock Register', data: updated });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getStock,
   listStockTransactions,
   adjustStock,
+  setOpeningStock,
   listDispatches,
   createDispatch,
   updateDispatchStatus,

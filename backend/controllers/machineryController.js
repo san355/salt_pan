@@ -4,6 +4,54 @@ const { logAudit } = require('../utils/auditLogger');
 const { createNotification } = require('../utils/notificationHelper');
 const { parsePagination, paginatedResponse } = require('../utils/queryPagination');
 const { getSaltpanScopeFilter, hasSaltpanAccess } = require('../middleware/rbac');
+const {
+  addDaysIso,
+  computeMachineMaintenanceState,
+  syncMachineMaintenanceAndSubstituteAlerts,
+} = require('../services/machineAlertService');
+
+function formatMachineTypeSlug(machineType) {
+  return String(machineType || 'general')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '') || 'general';
+}
+
+async function generateNextSbmCode(tx, s, yearValue, machineType = 'general') {
+  const year = parseInt(yearValue, 10) || new Date().getFullYear();
+  const typeSlug = formatMachineTypeSlug(machineType);
+  const prefix = `SBM(${year}/${typeSlug}/`;
+  const req = tx ? new s.Request(tx) : null;
+  const rows = req
+    ? (await req.input('Pattern', s.NVarChar(60), `${prefix}%`).query(`SELECT MachineCode FROM dbo.Machines WHERE LOWER(MachineCode) LIKE LOWER(@Pattern)`)).recordset
+    : (await executeQuery(`SELECT MachineCode FROM dbo.Machines WHERE LOWER(MachineCode) LIKE LOWER(@Pattern)`, [{ name: 'Pattern', type: sql.NVarChar(60), value: `${prefix}%` }])).recordset;
+
+  let maxNum = 0;
+  const re = /^SBM\(\d{4}\/[a-z0-9_-]+\/(\d+)\)$/i;
+  for (const r of rows) {
+    const m = String(r.MachineCode || '').trim().match(re);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `SBM(${year}/${typeSlug}/${String(maxNum + 1).padStart(3, '0')})`;
+}
+
+function normalizeSbmCode(rawCode) {
+  const trimmed = String(rawCode || '').trim();
+  if (!trimmed) return null;
+  const mTyped = trimmed.match(/^SBM\((\d{4})\/([A-Za-z0-9_-]+)\/(\d+)\)$/i);
+  if (mTyped) {
+    const slug = formatMachineTypeSlug(mTyped[2]);
+    return `SBM(${mTyped[1]}/${slug}/${mTyped[3].padStart(3, '0')})`;
+  }
+  const mLegacy = trimmed.match(/^SBM\((\d{4})\/(\d+)\)$/i);
+  if (mLegacy) {
+    return `SBM(${mLegacy[1]}/${mLegacy[2].padStart(3, '0')})`;
+  }
+  throw new ApiError(400, 'Machine code must follow format SBM(year/type/001), e.g. SBM(2026/pump/001)');
+}
 
 async function syncRepairCostToExpenseRegister({
   tx,
@@ -190,6 +238,20 @@ async function createMaintenanceLog(req, res, next) {
         throw new ApiError(400, 'Selected pan does not match the equipment assignment');
       }
 
+      const dupMaint = await new s.Request(tx)
+        .input('EquipmentId', s.Int, b.equipmentId)
+        .input('RequestDate', s.Date, b.requestDate)
+        .input('IssueDescription', s.NVarChar(500), String(b.issueDescription || '').trim().toLowerCase())
+        .query(`
+          SELECT TOP 1 MaintenanceId FROM dbo.MaintenanceLogs
+          WHERE EquipmentId = @EquipmentId AND RequestDate = @RequestDate
+            AND LOWER(LTRIM(RTRIM(IssueDescription))) = @IssueDescription
+            AND Status <> 'COMPLETED'
+        `);
+      if (dupMaint.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Maintenance request already exists for this equipment on ${b.requestDate}`);
+      }
+
       const ins = await new s.Request(tx)
         .input('EquipmentId', s.Int, b.equipmentId)
         .input('SaltpanId', s.Int, b.saltpanId || null)
@@ -277,9 +339,50 @@ async function updateMaintenanceLog(req, res, next) {
         .query(`UPDATE dbo.Equipment SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE EquipmentId = @EquipmentId`);
 
       const updatedMaint = upd.recordset[0];
+      const finalStatus = b.status || prev.Status;
+      const eqInfo = await new s.Request(tx).input('EqId', s.Int, prev.EquipmentId).query(`SELECT EquipmentName, EquipmentCode FROM dbo.Equipment WHERE EquipmentId = @EqId`);
+      const eqRow = eqInfo.recordset[0];
+      const eqLabel = eqRow ? `${eqRow.EquipmentName} (${eqRow.EquipmentCode})` : `Equipment #${prev.EquipmentId}`;
+
+      if (finalStatus === 'COMPLETED' && eqRow?.EquipmentCode) {
+        const maintDate = updatedMaint.CompletionDate || new Date().toISOString().slice(0, 10);
+        const mLookup = await new s.Request(tx)
+          .input('MachineCode', s.NVarChar(40), eqRow.EquipmentCode)
+          .query(`SELECT TOP 1 * FROM dbo.Machines WHERE IsActive = 1 AND MachineCode = @MachineCode`);
+        const mach = mLookup.recordset[0];
+        if (mach) {
+          const nextDue = mach.MaintenanceIntervalDays > 0 ? addDaysIso(maintDate, mach.MaintenanceIntervalDays) : null;
+          await new s.Request(tx)
+            .input('MachineId', s.Int, mach.MachineId)
+            .input('LastMaint', s.Date, maintDate)
+            .input('NextDue', s.Date, nextDue)
+            .input('ByUser', s.Int, req.user.userId)
+            .query(`
+              UPDATE dbo.Machines
+              SET LastMaintenanceDate = @LastMaint,
+                  NextMaintenanceDueDate = @NextDue,
+                  OperatingHoursSinceMaint = 0,
+                  MaintenanceStatus = 'UP_TO_DATE',
+                  LastMaintainedBy = @ByUser,
+                  LastMaintainedAt = SYSUTCDATETIME(),
+                  UpdatedAt = SYSUTCDATETIME()
+              WHERE MachineId = @MachineId
+            `);
+          for (const roleTarget of ['SUPERVISOR', 'MANAGER', 'MD']) {
+            await createNotification({
+              transaction: tx,
+              roleTarget,
+              title: `Machine Maintained: ${mach.MachineName} (${mach.MachineCode})`,
+              message: `${mach.MachineName} (${mach.MachineCode}) maintenance completed on ${String(maintDate).slice(0, 10)}. Status updated for all.${nextDue ? ` Next due: ${nextDue}.` : ''}`,
+              notificationType: 'ALERT',
+              relatedModule: 'MachinesMaintained',
+              relatedRecordId: mach.MachineId,
+            });
+          }
+        }
+      }
+
       if (Number(updatedMaint.RepairCost || 0) > 0) {
-        const eqInfo = await new s.Request(tx).input('EqId', s.Int, prev.EquipmentId).query(`SELECT EquipmentName, EquipmentCode FROM dbo.Equipment WHERE EquipmentId = @EqId`);
-        const eqLabel = eqInfo.recordset[0] ? `${eqInfo.recordset[0].EquipmentName} (${eqInfo.recordset[0].EquipmentCode})` : `Equipment #${prev.EquipmentId}`;
         await syncRepairCostToExpenseRegister({
           tx,
           s,
@@ -355,6 +458,22 @@ async function createBreakdown(req, res, next) {
       if (eqRes.recordset[0].SaltpanId && eqRes.recordset[0].SaltpanIsActive
         && Number(eqRes.recordset[0].SaltpanId) !== Number(b.saltpanId)) {
         throw new ApiError(400, 'Selected pan does not match the equipment assignment');
+      }
+
+      const bdDate = b.breakdownDate ? new Date(b.breakdownDate) : new Date();
+      const dupBd = await new s.Request(tx)
+        .input('EquipmentId', s.Int, b.equipmentId)
+        .input('BdDay', s.Date, bdDate.toISOString().slice(0, 10))
+        .input('ProblemDescription', s.NVarChar(500), String(b.problemDescription || '').trim().toLowerCase())
+        .query(`
+          SELECT TOP 1 BreakdownId FROM dbo.BreakdownRecords
+          WHERE EquipmentId = @EquipmentId
+            AND CAST(BreakdownDate AS DATE) = @BdDay
+            AND LOWER(LTRIM(RTRIM(ProblemDescription))) = @ProblemDescription
+            AND Status <> 'RESOLVED'
+        `);
+      if (dupBd.recordset[0]) {
+        throw new ApiError(409, 'Duplicate entry blocked: This breakdown has already been reported today');
       }
 
       const ins = await new s.Request(tx)
@@ -509,59 +628,91 @@ async function updateBreakdown(req, res, next) {
 
 async function listMachines(req, res, next) {
   try {
-    const rowsRes = await executeQuery(`
-      SELECT
-        m.MachineId,
-        m.MachineCode,
-        m.MachineName,
-        m.MachineType,
-        m.Location,
-        m.TotalCount,
-        m.Remarks,
-        m.IsActive,
-        m.CreatedAt,
-        cu.FullName AS CreatedByName,
-        latest.StatusLogId AS LatestStatusLogId,
-        latest.EntryDate AS LatestEntryDate,
-        ISNULL(latest.InUseCount, 0) AS LatestInUseCount,
-        ISNULL(latest.NotInUseCount, 0) AS LatestNotInUseCount,
-        ISNULL(latest.IssueNotWorkingCount, 0) AS LatestIssueNotWorkingCount,
-        latest.IssueDetails AS LatestIssueDetails,
-        ISNULL(latest.GivenForRepairCount, 0) AS LatestGivenForRepairCount,
-        ISNULL(latest.RepairCost, 0) AS LatestRepairCost,
-        latest.VendorOrTechnician AS LatestVendorOrTechnician,
-        ISNULL(latest.RepairStatus, 'NONE') AS LatestRepairStatus,
-        latest.ExpectedReturnDate AS LatestExpectedReturnDate,
-        latest.Remarks AS LatestLogRemarks,
-        latest.EnteredByName AS LatestEnteredByName,
-        latest.PanNumber AS LatestPanNumber,
-        ISNULL(agg.CumulativeRepairCost, 0) AS CumulativeRepairCost,
-        ISNULL(agg.LogCount, 0) AS LogCount
-      FROM dbo.Machines m
-      LEFT JOIN dbo.Users cu ON cu.UserId = m.CreatedBy
-      OUTER APPLY (
-        SELECT TOP 1
-          l.*,
-          u.FullName AS EnteredByName,
-          s.PanNumber
-        FROM dbo.MachineDailyStatusLogs l
-        LEFT JOIN dbo.Users u ON u.UserId = l.EnteredBy
-        LEFT JOIN dbo.Saltpans s ON s.SaltpanId = l.SaltpanId
-        WHERE l.MachineId = m.MachineId
-        ORDER BY l.EntryDate DESC, l.StatusLogId DESC
-      ) latest
-      OUTER APPLY (
+    await syncMachineMaintenanceAndSubstituteAlerts().catch((err) => {
+      console.error('[Machine Alert Sync Warning]', err.message);
+    });
+
+    const [rowsRes, typesRes] = await Promise.all([
+      executeQuery(`
         SELECT
-          ISNULL(SUM(l2.RepairCost), 0) AS CumulativeRepairCost,
-          COUNT(*) AS LogCount
-        FROM dbo.MachineDailyStatusLogs l2
-        WHERE l2.MachineId = m.MachineId
-      ) agg
-      WHERE m.IsActive = 1
-      ORDER BY m.MachineName ASC, m.MachineId ASC
-    `);
+          m.MachineId,
+          m.MachineCode,
+          m.MachineName,
+          m.MachineType,
+          m.Location,
+          m.TotalCount,
+          m.PurchaseDate,
+          m.PurchaseCost,
+          m.PurchasedFrom,
+          m.MaintenanceIntervalHours,
+          m.MaintenanceIntervalDays,
+          m.LastMaintenanceDate,
+          m.NextMaintenanceDueDate,
+          m.OperatingHoursSinceMaint,
+          m.MaintenanceStatus,
+          m.LastMaintainedAt,
+          lmu.FullName AS LastMaintainedByName,
+          m.Remarks,
+          m.IsActive,
+          m.CreatedAt,
+          cu.FullName AS CreatedByName,
+          latest.StatusLogId AS LatestStatusLogId,
+          latest.EntryDate AS LatestEntryDate,
+          ISNULL(latest.InUseCount, 0) AS LatestInUseCount,
+          ISNULL(latest.NotInUseCount, 0) AS LatestNotInUseCount,
+          ISNULL(latest.IssueNotWorkingCount, 0) AS LatestIssueNotWorkingCount,
+          latest.IssueDetails AS LatestIssueDetails,
+          ISNULL(latest.GivenForRepairCount, 0) AS LatestGivenForRepairCount,
+          ISNULL(latest.RepairCost, 0) AS LatestRepairCost,
+          latest.VendorOrTechnician AS LatestVendorOrTechnician,
+          ISNULL(latest.RepairStatus, 'NONE') AS LatestRepairStatus,
+          latest.ExpectedReturnDate AS LatestExpectedReturnDate,
+          latest.Remarks AS LatestLogRemarks,
+          latest.EnteredByName AS LatestEnteredByName,
+          latest.PanNumber AS LatestPanNumber,
+          ISNULL(agg.CumulativeRepairCost, 0) AS CumulativeRepairCost,
+          ISNULL(agg.LogCount, 0) AS LogCount
+        FROM dbo.Machines m
+        LEFT JOIN dbo.Users cu ON cu.UserId = m.CreatedBy
+        LEFT JOIN dbo.Users lmu ON lmu.UserId = m.LastMaintainedBy
+        OUTER APPLY (
+          SELECT TOP 1
+            l.*,
+            u.FullName AS EnteredByName,
+            s.PanNumber
+          FROM dbo.MachineDailyStatusLogs l
+          LEFT JOIN dbo.Users u ON u.UserId = l.EnteredBy
+          LEFT JOIN dbo.Saltpans s ON s.SaltpanId = l.SaltpanId
+          WHERE l.MachineId = m.MachineId
+          ORDER BY l.EntryDate DESC, l.StatusLogId DESC
+        ) latest
+        OUTER APPLY (
+          SELECT
+            ISNULL(SUM(l2.RepairCost), 0) AS CumulativeRepairCost,
+            COUNT(*) AS LogCount
+          FROM dbo.MachineDailyStatusLogs l2
+          WHERE l2.MachineId = m.MachineId
+        ) agg
+        WHERE m.IsActive = 1
+        ORDER BY m.MachineId DESC
+      `),
+      executeQuery(`
+        SELECT mt.*,
+               cu.FullName AS CreatedByName,
+               (SELECT COUNT(*)
+                FROM dbo.Machines m
+                WHERE m.IsActive = 1
+                  AND (UPPER(m.MachineType) = UPPER(mt.TypeCode)
+                       OR LOWER(m.MachineName) LIKE '%' + LOWER(mt.TypeName) + '%')) AS MachineCount
+        FROM dbo.MachineTypes mt
+        LEFT JOIN dbo.Users cu ON cu.UserId = mt.CreatedBy
+        WHERE mt.IsActive = 1
+        ORDER BY mt.TypeName ASC
+      `),
+    ]);
 
     const rows = rowsRes.recordset;
+    const machineTypes = typesRes.recordset;
     const summary = rows.reduce(
       (acc, r) => {
         acc.totalMachineTypes += 1;
@@ -571,6 +722,8 @@ async function listMachines(req, res, next) {
         acc.totalIssueNotWorking += Number(r.LatestIssueNotWorkingCount || 0);
         acc.totalGivenForRepair += Number(r.LatestGivenForRepairCount || 0);
         acc.totalRepairCost += Number(r.CumulativeRepairCost || 0);
+        if (r.MaintenanceStatus === 'DUE_SOON') acc.dueMaintenanceCount += 1;
+        if (r.MaintenanceStatus === 'OVERDUE') acc.overdueMaintenanceCount += 1;
         return acc;
       },
       {
@@ -581,10 +734,24 @@ async function listMachines(req, res, next) {
         totalIssueNotWorking: 0,
         totalGivenForRepair: 0,
         totalRepairCost: 0,
+        dueMaintenanceCount: 0,
+        overdueMaintenanceCount: 0,
+        zeroSubstituteTypeCount: machineTypes.filter((t) => Number(t.SubstituteCount || 0) === 0).length,
       }
     );
 
-    res.json({ success: true, data: rows, summary });
+    res.json({ success: true, data: rows, machineTypes, summary });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function getNextMachineCode(req, res, next) {
+  try {
+    const year = parseInt(req.query.year, 10) || new Date().getFullYear();
+    const machineType = (req.query.machineType || 'general').trim();
+    const machineCode = await generateNextSbmCode(null, sql, year, machineType);
+    res.json({ success: true, data: { year, machineType, machineCode } });
   } catch (err) {
     next(err);
   }
@@ -593,37 +760,145 @@ async function listMachines(req, res, next) {
 async function createMachine(req, res, next) {
   try {
     const b = req.body;
+    const purchaseYear = b.purchaseDate
+      ? new Date(b.purchaseDate).getFullYear()
+      : new Date().getFullYear();
+
     const created = await withTransaction(async (tx, s) => {
-      const dupRes = await new s.Request(tx)
-        .input('MachineName', s.NVarChar(150), b.machineName)
-        .query(`SELECT MachineId FROM dbo.Machines WHERE IsActive = 1 AND LOWER(MachineName) = LOWER(@MachineName)`);
-      if (dupRes.recordset.length > 0) {
-        throw new ApiError(409, `Machine "${b.machineName}" already exists`);
+      // Resolve MachineType first so machine code counter tracks per type
+      let resolvedType = (b.machineType || '').trim().toUpperCase();
+      if (!resolvedType || resolvedType === 'GENERAL') {
+        const mtRes = await new s.Request(tx).query(`SELECT TypeCode, TypeName FROM dbo.MachineTypes WHERE IsActive = 1`);
+        const lowerName = b.machineName.toLowerCase();
+        const match = mtRes.recordset.find((t) => lowerName.includes(t.TypeName.toLowerCase()) || lowerName.includes(t.TypeCode.toLowerCase()));
+        resolvedType = match ? match.TypeCode : 'GENERAL';
       }
 
-      const nextCodeNumRes = await new s.Request(tx).query(`SELECT ISNULL(MAX(MachineId), 0) + 1 AS NextId FROM dbo.Machines`);
-      const autoCode = (b.machineCode && b.machineCode.trim()) || `MCH-${String(nextCodeNumRes.recordset[0].NextId).padStart(3, '0')}`;
+      const normalized = normalizeSbmCode(b.machineCode);
+      const finalCode = normalized || (await generateNextSbmCode(tx, s, purchaseYear, resolvedType));
+
       const dupCode = await new s.Request(tx)
-        .input('MachineCode', s.NVarChar(30), autoCode)
+        .input('MachineCode', s.NVarChar(60), finalCode)
         .query(`SELECT MachineId FROM dbo.Machines WHERE IsActive = 1 AND LOWER(MachineCode) = LOWER(@MachineCode)`);
       if (dupCode.recordset.length > 0) {
-        throw new ApiError(409, `Duplicate entry blocked: Machine code "${autoCode}" already exists`);
+        throw new ApiError(409, `Duplicate entry blocked: Machine code "${finalCode}" already exists`);
       }
 
+      const supplier = (b.purchasedFrom || 'Master Entry').trim();
+      const dupMachine = await new s.Request(tx)
+        .input('MachineName', s.NVarChar(150), b.machineName.trim().toLowerCase())
+        .input('PurchaseDate', s.Date, b.purchaseDate)
+        .input('PurchasedFrom', s.NVarChar(150), supplier.toLowerCase())
+        .input('PurchaseCost', s.Decimal(14, 2), Number(b.purchaseCost || 0))
+        .query(`
+          SELECT TOP 1 MachineId FROM dbo.Machines
+          WHERE IsActive = 1
+            AND LOWER(LTRIM(RTRIM(MachineName))) = @MachineName
+            AND PurchaseDate = @PurchaseDate
+            AND LOWER(LTRIM(RTRIM(ISNULL(PurchasedFrom, '')))) = @PurchasedFrom
+            AND PurchaseCost = @PurchaseCost
+        `);
+      if (dupMachine.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Identical machine "${b.machineName}" purchase already exists`);
+      }
+
+      const effectiveLastMaintDate = b.lastMaintenanceDate || b.purchaseDate || new Date().toISOString().slice(0, 10);
+      const explicitNextMaint = b.nextMaintenanceDate ? String(b.nextMaintenanceDate).slice(0, 10) : null;
+      let intervalDays = Number(b.maintenanceIntervalDays || 0);
+      if (intervalDays === 0 && explicitNextMaint && effectiveLastMaintDate) {
+        const diff = Math.round(
+          (new Date(`${explicitNextMaint}T00:00:00Z`).getTime() - new Date(`${String(effectiveLastMaintDate).slice(0, 10)}T00:00:00Z`).getTime()) / 86400000
+        );
+        if (diff > 0) intervalDays = diff;
+      }
+      const maintState = computeMachineMaintenanceState({
+        PurchaseDate: b.purchaseDate,
+        LastMaintenanceDate: effectiveLastMaintDate,
+        NextMaintenanceDueDate: explicitNextMaint,
+        MaintenanceIntervalDays: intervalDays,
+        MaintenanceIntervalHours: Number(b.maintenanceIntervalHours || 0),
+        OperatingHoursSinceMaint: 0,
+      });
+
       const ins = await new s.Request(tx)
-        .input('MachineCode', s.NVarChar(30), autoCode)
-        .input('MachineName', s.NVarChar(150), b.machineName)
-        .input('MachineType', s.NVarChar(60), b.machineType || 'GENERAL')
+        .input('MachineCode', s.NVarChar(60), finalCode)
+        .input('MachineName', s.NVarChar(150), b.machineName.trim())
+        .input('MachineType', s.NVarChar(60), resolvedType)
         .input('Location', s.NVarChar(150), b.location || null)
-        .input('TotalCount', s.Int, b.totalCount)
+        .input('TotalCount', s.Int, Number(b.totalCount || 1))
+        .input('PurchaseDate', s.Date, b.purchaseDate)
+        .input('PurchaseCost', s.Decimal(14, 2), Number(b.purchaseCost || 0))
+        .input('PurchasedFrom', s.NVarChar(150), supplier)
+        .input('MaintenanceIntervalHours', s.Int, Number(b.maintenanceIntervalHours || 0))
+        .input('MaintenanceIntervalDays', s.Int, intervalDays)
+        .input('LastMaintenanceDate', s.Date, effectiveLastMaintDate)
+        .input('NextMaintenanceDueDate', s.Date, explicitNextMaint || maintState.nextDueDate)
+        .input('MaintenanceStatus', s.NVarChar(30), maintState.maintenanceStatus)
         .input('Remarks', s.NVarChar(400), b.remarks || null)
         .input('CreatedBy', s.Int, req.user.userId)
         .query(`
           INSERT INTO dbo.Machines
-            (MachineCode, MachineName, MachineType, Location, TotalCount, Remarks, CreatedBy)
+            (MachineCode, MachineName, MachineType, Location, TotalCount,
+             PurchaseDate, PurchaseCost, PurchasedFrom,
+             MaintenanceIntervalHours, MaintenanceIntervalDays, LastMaintenanceDate,
+             NextMaintenanceDueDate, MaintenanceStatus, Remarks, CreatedBy)
           OUTPUT INSERTED.*
           VALUES
-            (@MachineCode, @MachineName, @MachineType, @Location, @TotalCount, @Remarks, @CreatedBy)
+            (@MachineCode, @MachineName, @MachineType, @Location, @TotalCount,
+             @PurchaseDate, @PurchaseCost, @PurchasedFrom,
+             @MaintenanceIntervalHours, @MaintenanceIntervalDays, @LastMaintenanceDate,
+             @NextMaintenanceDueDate, @MaintenanceStatus, @Remarks, @CreatedBy)
+        `);
+      const createdMachine = ins.recordset[0];
+
+      // If initial Maintenance Cost > 0 was entered in Master Form, record status log & sync into Expenses & Accounts
+      const initMaintCost = Number(b.maintenanceCost || 0);
+      if (initMaintCost > 0) {
+        const maintDateStr = b.lastMaintenanceDate || b.purchaseDate || new Date().toISOString().slice(0, 10);
+        const logIns = await new s.Request(tx)
+          .input('MachineId', s.Int, createdMachine.MachineId)
+          .input('EntryDate', s.Date, maintDateStr)
+          .input('InUseCount', s.Int, Number(createdMachine.TotalCount || 1))
+          .input('RepairCost', s.Decimal(14, 2), initMaintCost)
+          .input('Vendor', s.NVarChar(150), supplier)
+          .input('Remarks', s.NVarChar(500), `Initial maintenance cost on Master entry (${finalCode})`)
+          .input('EnteredBy', s.Int, req.user.userId)
+          .query(`
+            INSERT INTO dbo.MachineDailyStatusLogs
+              (MachineId, EntryDate, InUseCount, NotInUseCount, IssueNotWorkingCount, GivenForRepairCount,
+               RepairCost, VendorOrTechnician, RepairStatus, Remarks, EnteredBy)
+            OUTPUT INSERTED.StatusLogId
+            VALUES
+              (@MachineId, @EntryDate, @InUseCount, 0, 0, 0,
+               @RepairCost, @Vendor, 'COMPLETED', @Remarks, @EnteredBy)
+          `);
+        await syncRepairCostToExpenseRegister({
+          tx,
+          s,
+          repairCost: initMaintCost,
+          expenseDate: maintDateStr,
+          saltpanId: null,
+          vendorName: supplier,
+          referenceNumber: `MCH-INIT-${createdMachine.MachineId}`,
+          description: `Machinery Maintenance Cost: ${createdMachine.MachineName} (${finalCode})`,
+          remarks: `Master Form entry (Log #${logIns.recordset[0].StatusLogId})`,
+          userId: req.user.userId,
+          autoApprove: ['MANAGER', 'MD', 'ADMIN'].includes(req.user.role),
+        });
+      }
+
+      // Sync to Equipment Master so it also appears in Equipment Master, Maintenance & Breakdown dropdowns
+      const eqType = ['PUMP', 'MOTOR', 'PIPELINE', 'VALVE', 'OTHER'].includes(resolvedType) ? resolvedType : 'OTHER';
+      await new s.Request(tx)
+        .input('EquipmentCode', s.NVarChar(30), finalCode.slice(0, 30))
+        .input('EquipmentType', s.NVarChar(30), eqType)
+        .input('EquipmentName', s.NVarChar(120), b.machineName.trim().slice(0, 120))
+        .input('Location', s.NVarChar(150), (b.location && b.location.trim()) || 'General')
+        .input('InstallationDate', s.Date, b.purchaseDate)
+        .query(`
+          IF NOT EXISTS (SELECT 1 FROM dbo.Equipment WHERE EquipmentCode = @EquipmentCode)
+          INSERT INTO dbo.Equipment (EquipmentCode, EquipmentType, EquipmentName, Location, InstallationDate, Status, IsActive)
+          VALUES (@EquipmentCode, @EquipmentType, @EquipmentName, @Location, @InstallationDate, 'WORKING', 1);
         `);
 
       await logAudit({
@@ -640,7 +915,274 @@ async function createMachine(req, res, next) {
       return ins.recordset[0];
     });
 
+    await syncMachineMaintenanceAndSubstituteAlerts().catch(() => {});
     res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function markMachineMaintained(req, res, next) {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const {
+      maintainedDate,
+      nextMaintenanceDate = null,
+      repairCost = 0,
+      assignedTechnician = null,
+      remarks = null,
+    } = req.body;
+    const doneDate = maintainedDate ? String(maintainedDate).slice(0, 10) : new Date().toISOString().slice(0, 10);
+    const explicitNextMaint = nextMaintenanceDate ? String(nextMaintenanceDate).slice(0, 10) : null;
+
+    const updated = await withTransaction(async (tx, s) => {
+      const mRes = await new s.Request(tx)
+        .input('Id', s.Int, id)
+        .query(`SELECT * FROM dbo.Machines WITH (UPDLOCK) WHERE MachineId = @Id AND IsActive = 1`);
+      const prev = mRes.recordset[0];
+      if (!prev) throw new ApiError(404, 'Machine not found');
+
+      let intervalDays = Number(prev.MaintenanceIntervalDays || 0);
+      if (explicitNextMaint) {
+        const diff = Math.round(
+          (new Date(`${explicitNextMaint}T00:00:00Z`).getTime() - new Date(`${doneDate}T00:00:00Z`).getTime()) / 86400000
+        );
+        if (diff > 0) intervalDays = diff;
+      }
+
+      const nextDue = explicitNextMaint || (intervalDays > 0 ? addDaysIso(doneDate, intervalDays) : null);
+      const maintState = computeMachineMaintenanceState({
+        PurchaseDate: prev.PurchaseDate,
+        LastMaintenanceDate: doneDate,
+        NextMaintenanceDueDate: nextDue,
+        MaintenanceIntervalDays: intervalDays,
+        MaintenanceIntervalHours: Number(prev.MaintenanceIntervalHours || 0),
+        OperatingHoursSinceMaint: 0,
+      });
+
+      const upd = await new s.Request(tx)
+        .input('Id', s.Int, id)
+        .input('LastMaint', s.Date, doneDate)
+        .input('NextDue', s.Date, nextDue)
+        .input('IntervalDays', s.Int, intervalDays)
+        .input('MaintStatus', s.NVarChar(30), maintState.maintenanceStatus)
+        .input('ByUser', s.Int, req.user.userId)
+        .query(`
+          UPDATE dbo.Machines
+          SET LastMaintenanceDate = @LastMaint,
+              NextMaintenanceDueDate = @NextDue,
+              MaintenanceIntervalDays = @IntervalDays,
+              OperatingHoursSinceMaint = 0,
+              MaintenanceStatus = @MaintStatus,
+              LastMaintainedBy = @ByUser,
+              LastMaintainedAt = SYSUTCDATETIME(),
+              UpdatedAt = SYSUTCDATETIME()
+          OUTPUT INSERTED.*
+          WHERE MachineId = @Id
+        `);
+
+      if (prev.MachineCode) {
+        await new s.Request(tx)
+          .input('EquipmentCode', s.NVarChar(30), prev.MachineCode.slice(0, 30))
+          .input('CompletionDate', s.Date, doneDate)
+          .input('ByUser', s.Int, req.user.userId)
+          .query(`
+            UPDATE dbo.Equipment SET Status = 'WORKING', UpdatedAt = SYSUTCDATETIME()
+            WHERE EquipmentCode = @EquipmentCode;
+            UPDATE ml
+            SET ml.Status = 'COMPLETED', ml.CompletionDate = @CompletionDate, ml.ApprovedBy = @ByUser, ml.UpdatedAt = SYSUTCDATETIME()
+            FROM dbo.MaintenanceLogs ml
+            INNER JOIN dbo.Equipment eq ON eq.EquipmentId = ml.EquipmentId
+            WHERE eq.EquipmentCode = @EquipmentCode AND ml.Status <> 'COMPLETED';
+          `);
+      }
+
+      if (Number(repairCost || 0) > 0) {
+        const maintLogIns = await new s.Request(tx)
+          .input('MachineId', s.Int, id)
+          .input('EntryDate', s.Date, doneDate)
+          .input('InUseCount', s.Int, Number(prev.TotalCount || 1))
+          .input('RepairCost', s.Decimal(14, 2), Number(repairCost))
+          .input('Vendor', s.NVarChar(150), assignedTechnician || null)
+          .input('Remarks', s.NVarChar(500), remarks || `Maintenance on ${doneDate}`)
+          .input('EnteredBy', s.Int, req.user.userId)
+          .query(`
+            INSERT INTO dbo.MachineDailyStatusLogs
+              (MachineId, EntryDate, InUseCount, NotInUseCount, IssueNotWorkingCount, GivenForRepairCount,
+               RepairCost, VendorOrTechnician, RepairStatus, Remarks, EnteredBy)
+            OUTPUT INSERTED.StatusLogId
+            VALUES
+              (@MachineId, @EntryDate, @InUseCount, 0, 0, 0,
+               @RepairCost, @Vendor, 'COMPLETED', @Remarks, @EnteredBy)
+          `);
+        await syncRepairCostToExpenseRegister({
+          tx,
+          s,
+          repairCost,
+          expenseDate: doneDate,
+          saltpanId: null,
+          vendorName: assignedTechnician || null,
+          referenceNumber: `MCH-MAINT-${id}-${maintLogIns.recordset[0].StatusLogId}`,
+          description: `Scheduled Maintenance: ${prev.MachineName} (${prev.MachineCode})`,
+          remarks,
+          userId: req.user.userId,
+          autoApprove: req.user.role !== 'SUPERVISOR',
+        });
+      }
+
+      for (const roleTarget of ['SUPERVISOR', 'MANAGER', 'MD']) {
+        await createNotification({
+          transaction: tx,
+          roleTarget,
+          title: `Machine Maintained: ${prev.MachineName} (${prev.MachineCode})`,
+          message: `${prev.MachineName} (${prev.MachineCode}) was maintained on ${doneDate} by ${req.user.fullName || req.user.username}.${nextDue ? ` Next due: ${nextDue}.` : ''} Status updated for all.`,
+          notificationType: 'ALERT',
+          relatedModule: 'MachinesMaintained',
+          relatedRecordId: id,
+        });
+      }
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'UPDATE',
+        module: 'MachinesMaintenance',
+        recordId: id,
+        previousValue: prev,
+        newValue: upd.recordset[0],
+        changeReason: remarks || 'Machine maintenance completed',
+        ipAddress: req.clientIp,
+      });
+
+      return upd.recordset[0];
+    });
+
+    res.json({ success: true, data: updated, message: 'Machine marked as maintained and all roles notified' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function listMachineTypes(req, res, next) {
+  try {
+    const r = await executeQuery(`
+      SELECT mt.*, cu.FullName AS CreatedByName
+      FROM dbo.MachineTypes mt
+      LEFT JOIN dbo.Users cu ON cu.UserId = mt.CreatedBy
+      WHERE mt.IsActive = 1
+      ORDER BY mt.TypeName ASC
+    `);
+    res.json({ success: true, data: r.recordset });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createMachineType(req, res, next) {
+  try {
+    const { typeName, substituteCount = 0, description = null } = req.body;
+    const cleanName = String(typeName).trim();
+    const typeCode = cleanName.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'GENERAL';
+
+    const created = await withTransaction(async (tx, s) => {
+      const dup = await new s.Request(tx)
+        .input('TypeCode', s.NVarChar(60), typeCode)
+        .input('TypeName', s.NVarChar(120), cleanName.toLowerCase())
+        .query(`
+          SELECT TOP 1 MachineTypeId FROM dbo.MachineTypes
+          WHERE IsActive = 1 AND (UPPER(TypeCode) = UPPER(@TypeCode) OR LOWER(LTRIM(RTRIM(TypeName))) = @TypeName)
+        `);
+      if (dup.recordset[0]) {
+        throw new ApiError(409, `Duplicate entry blocked: Machine type "${cleanName}" already exists`);
+      }
+
+      const ins = await new s.Request(tx)
+        .input('TypeCode', s.NVarChar(60), typeCode)
+        .input('TypeName', s.NVarChar(120), cleanName)
+        .input('SubstituteCount', s.Int, Number(substituteCount || 0))
+        .input('Description', s.NVarChar(300), description ? String(description).trim() : null)
+        .input('CreatedBy', s.Int, req.user.userId)
+        .query(`
+          INSERT INTO dbo.MachineTypes (TypeCode, TypeName, SubstituteCount, Description, CreatedBy)
+          OUTPUT INSERTED.*
+          VALUES (@TypeCode, @TypeName, @SubstituteCount, @Description, @CreatedBy)
+        `);
+
+      const row = ins.recordset[0];
+      if (Number(row.SubstituteCount) === 0) {
+        await createNotification({
+          transaction: tx,
+          roleTarget: 'MD',
+          title: `Zero Substitute Machines: ${row.TypeName}`,
+          message: `Substitute machines count for machine type "${row.TypeName}" is 0. Please arrange substitute/backup machinery.`,
+          notificationType: 'ALERT',
+          relatedModule: 'MachineTypesZeroSub',
+          relatedRecordId: row.MachineTypeId,
+        });
+      }
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'CREATE',
+        module: 'MachineTypes',
+        recordId: row.MachineTypeId,
+        newValue: row,
+        ipAddress: req.clientIp,
+      });
+
+      return row;
+    });
+
+    res.status(201).json({ success: true, data: created });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateMachineType(req, res, next) {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const { typeName, substituteCount, description } = req.body;
+    const updated = await withTransaction(async (tx, s) => {
+      const prevRes = await new s.Request(tx).input('Id', s.Int, id).query(`SELECT * FROM dbo.MachineTypes WITH (UPDLOCK) WHERE MachineTypeId = @Id AND IsActive = 1`);
+      const prev = prevRes.recordset[0];
+      if (!prev) throw new ApiError(404, 'Machine type not found');
+
+      const nextName = typeName ? String(typeName).trim() : prev.TypeName;
+      const nextSub = substituteCount !== undefined && substituteCount !== null ? Number(substituteCount) : prev.SubstituteCount;
+      const nextDesc = description !== undefined ? (description ? String(description).trim() : null) : prev.Description;
+
+      const upd = await new s.Request(tx)
+        .input('Id', s.Int, id)
+        .input('TypeName', s.NVarChar(120), nextName)
+        .input('SubstituteCount', s.Int, nextSub)
+        .input('Description', s.NVarChar(300), nextDesc)
+        .query(`
+          UPDATE dbo.MachineTypes
+          SET TypeName = @TypeName, SubstituteCount = @SubstituteCount, Description = @Description, UpdatedAt = SYSUTCDATETIME()
+          OUTPUT INSERTED.*
+          WHERE MachineTypeId = @Id
+        `);
+
+      if (nextSub === 0) {
+        await createNotification({
+          transaction: tx,
+          roleTarget: 'MD',
+          title: `Zero Substitute Machines: ${nextName}`,
+          message: `Substitute machines count for machine type "${nextName}" is 0. Please arrange substitute/backup machinery.`,
+          notificationType: 'ALERT',
+          relatedModule: 'MachineTypesZeroSub',
+          relatedRecordId: id,
+        });
+      }
+
+      return upd.recordset[0];
+    });
+
+    res.json({ success: true, data: updated });
   } catch (err) {
     next(err);
   }
@@ -764,24 +1306,37 @@ async function createMachineStatusLog(req, res, next) {
         .input('VendorOrTechnician', s.NVarChar(150), b.vendorOrTechnician || null)
         .input('RepairStatus', s.NVarChar(30), effectiveRepairStatus)
         .input('ExpectedReturnDate', s.Date, b.expectedReturnDate || null)
+        .input('OperatingHoursLogged', s.Decimal(10, 2), Number(b.operatingHoursLogged || 0))
         .input('Remarks', s.NVarChar(500), b.remarks || null)
         .input('EnteredBy', s.Int, req.user.userId)
         .query(`
           INSERT INTO dbo.MachineDailyStatusLogs
             (MachineId, SaltpanId, EntryDate, InUseCount, NotInUseCount, IssueNotWorkingCount, IssueDetails,
-             GivenForRepairCount, RepairCost, VendorOrTechnician, RepairStatus, ExpectedReturnDate, Remarks, EnteredBy)
+             GivenForRepairCount, RepairCost, VendorOrTechnician, RepairStatus, ExpectedReturnDate, OperatingHoursLogged, Remarks, EnteredBy)
           OUTPUT INSERTED.*
           VALUES
             (@MachineId, @SaltpanId, @EntryDate, @InUseCount, @NotInUseCount, @IssueNotWorkingCount, @IssueDetails,
-             @GivenForRepairCount, @RepairCost, @VendorOrTechnician, @RepairStatus, @ExpectedReturnDate, @Remarks, @EnteredBy)
+             @GivenForRepairCount, @RepairCost, @VendorOrTechnician, @RepairStatus, @ExpectedReturnDate, @OperatingHoursLogged, @Remarks, @EnteredBy)
         `);
+
+      if (Number(b.operatingHoursLogged || 0) > 0) {
+        await new s.Request(tx)
+          .input('MachineId', s.Int, b.machineId)
+          .input('Hrs', s.Decimal(10, 2), Number(b.operatingHoursLogged))
+          .query(`
+            UPDATE dbo.Machines
+            SET OperatingHoursSinceMaint = ISNULL(OperatingHoursSinceMaint, 0) + @Hrs,
+                UpdatedAt = SYSUTCDATETIME()
+            WHERE MachineId = @MachineId
+          `);
+      }
 
       if (Number(b.repairCost || 0) > 0) {
         await syncRepairCostToExpenseRegister({
           tx,
           s,
           repairCost: b.repairCost,
-          expenseDate,
+          expenseDate: entryDate,
           saltpanId: b.saltpanId || null,
           vendorName: b.vendorOrTechnician || null,
           referenceNumber: `MCH-LOG-${ins.recordset[0].StatusLogId}`,
@@ -821,6 +1376,7 @@ async function createMachineStatusLog(req, res, next) {
       return ins.recordset[0];
     });
 
+    await syncMachineMaintenanceAndSubstituteAlerts().catch(() => {});
     res.status(201).json({ success: true, data: created });
   } catch (err) {
     next(err);
@@ -835,7 +1391,12 @@ module.exports = {
   createBreakdown,
   updateBreakdown,
   listMachines,
+  getNextMachineCode,
   createMachine,
+  markMachineMaintained,
+  listMachineTypes,
+  createMachineType,
+  updateMachineType,
   listMachineStatusLogs,
   createMachineStatusLog,
 };

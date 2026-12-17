@@ -2,6 +2,9 @@ const { getPool, sql } = require('../config/db');
 const { triggerAlert, retryPendingAlerts } = require('../services/alertService');
 const { generateWeeklyAssignmentsInternal, getIsoWeekKey } = require('../controllers/auditController');
 const { createNotification } = require('../utils/notificationHelper');
+const { syncDailySalaryLedger } = require('./salaryLedgerService');
+const { syncMachineMaintenanceAndSubstituteAlerts } = require('./machineAlertService');
+const { syncSevenDayIntervalReminders } = require('./panIntervalReminderService');
 
 let schedulerHandle = null;
 
@@ -111,7 +114,16 @@ async function runBackgroundChecks() {
       }
     }
 
-    // 4. Retry pending alert deliveries
+    // 4. Sync daily worker salary ledger automatically
+    await syncDailySalaryLedger();
+
+    // 5. Evaluate machinery maintenance reminders, overdue escalations & zero-substitute MD alerts
+    await syncMachineMaintenanceAndSubstituteAlerts();
+
+    // 6. Evaluate 7-day Interval Pan Entry reminders for supervisors
+    await syncSevenDayIntervalReminders();
+
+    // 7. Retry pending alert deliveries
     await retryPendingAlerts();
   } catch (err) {
     console.error('[Background Scheduler Warning]', err.message);

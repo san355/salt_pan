@@ -35,6 +35,8 @@ const panTargetRoutes = require('./routes/panTargetRoutes');
 const panOperationsRoutes = require('./routes/panOperationsRoutes');
 const crystallizerCycleRoutes = require('./routes/crystallizerCycleRoutes');
 const mdAiRoutes = require('./routes/mdAiRoutes');
+const salesRoutes = require('./routes/salesRoutes');
+const productWeighmentRoutes = require('./routes/productWeighmentRoutes');
 const { startBackgroundScheduler, stopBackgroundScheduler } = require('./services/schedulerService');
 const { startReminderScheduler } = require('./services/reminderScheduler');
 
@@ -95,6 +97,8 @@ app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 // API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/products', productWeighmentRoutes);
+app.use('/api/sales', salesRoutes);
 app.use('/api', masterRoutes);
 app.use('/api/daily-entries', dailyEntriesRoutes);
 app.use('/api', waterRoutes);
