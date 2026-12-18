@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  AlertTriangle, CheckCircle2, ClipboardEdit, IndianRupee, Plus, Settings2, Wrench,
+  AlertTriangle, CheckCircle2, ClipboardEdit, IndianRupee, Plus, Settings2, Trash2, Wrench,
 } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
@@ -167,8 +167,24 @@ export default function MachineryPage() {
   };
 
   const canManage = user?.role === 'MANAGER';
+  const canDeleteMachine = ['MANAGER', 'MD', 'PA', 'ADMIN'].includes(user?.role);
   const canWrite = user?.role === 'SUPERVISOR';
   const canEnterStatus = ['SUPERVISOR', 'MANAGER'].includes(user?.role);
+
+  const handleDeleteMachine = async (machine) => {
+    if (!machine?.MachineId || saving) return;
+    if (!window.confirm(`Delete machinery "${machine.MachineName}" (${machine.MachineCode})?`)) return;
+    setSaving(true);
+    try {
+      await axiosClient.delete(`/machines/${machine.MachineId}`);
+      toast.success(`Machinery ${machine.MachineCode} deleted.`);
+      setRefreshVersion((v) => v + 1);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const openStatusModalForMachine = (machine = null) => {
     const targetMachine = machine || machines[0] || null;
@@ -930,29 +946,43 @@ export default function MachineryPage() {
                   )
                 ),
               },
-              ...(canEnterStatus
+              ...(canEnterStatus || canDeleteMachine
                 ? [{
                     key: 'actions',
                     label: 'Action',
                     render: (r) => (
                       <div className="flex-gap">
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => openStatusModalForMachine(r)}
-                        >
-                          <ClipboardEdit size={13} /> Update Status
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-teal btn-sm"
-                          onClick={() => {
-                            setMaintainedTarget(r);
-                            setMaintainedForm({ maintainedDate: todayIso(), repairCost: '0', assignedTechnician: '', remarks: '' });
-                          }}
-                        >
-                          <CheckCircle2 size={13} /> Maintained
-                        </button>
+                        {canEnterStatus && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => openStatusModalForMachine(r)}
+                            >
+                              <ClipboardEdit size={13} /> Update Status
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-teal btn-sm"
+                              onClick={() => {
+                                setMaintainedTarget(r);
+                                setMaintainedForm({ maintainedDate: todayIso(), repairCost: '0', assignedTechnician: '', remarks: '' });
+                              }}
+                            >
+                              <CheckCircle2 size={13} /> Maintained
+                            </button>
+                          </>
+                        )}
+                        {canDeleteMachine && (
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={saving}
+                            onClick={() => handleDeleteMachine(r)}
+                          >
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        )}
                       </div>
                     ),
                   }]

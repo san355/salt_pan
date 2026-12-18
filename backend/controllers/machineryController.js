@@ -1030,17 +1030,14 @@ async function markMachineMaintained(req, res, next) {
         });
       }
 
-      for (const roleTarget of ['SUPERVISOR', 'MANAGER', 'MD']) {
-        await createNotification({
-          transaction: tx,
-          roleTarget,
-          title: `Machine Maintained: ${prev.MachineName} (${prev.MachineCode})`,
-          message: `${prev.MachineName} (${prev.MachineCode}) was maintained on ${doneDate} by ${req.user.fullName || req.user.username}.${nextDue ? ` Next due: ${nextDue}.` : ''} Status updated for all.`,
-          notificationType: 'ALERT',
-          relatedModule: 'MachinesMaintained',
-          relatedRecordId: id,
-        });
-      }
+      // Clear any previous overdue/reminder notifications once machine is maintained
+      await new s.Request(tx)
+        .input('MachineId', s.Int, id)
+        .query(`
+          DELETE FROM dbo.Notifications
+          WHERE RelatedRecordId = @MachineId
+            AND RelatedModule IN ('MachinesMaintReminder', 'MachinesMaintOverdue', 'MachinesMaintained')
+        `);
 
       await logAudit({
         transaction: tx,
@@ -1111,15 +1108,17 @@ async function createMachineType(req, res, next) {
 
       const row = ins.recordset[0];
       if (Number(row.SubstituteCount) === 0) {
-        await createNotification({
-          transaction: tx,
-          roleTarget: 'MD',
-          title: `Zero Substitute Machines: ${row.TypeName}`,
-          message: `Substitute machines count for machine type "${row.TypeName}" is 0. Please arrange substitute/backup machinery.`,
-          notificationType: 'ALERT',
-          relatedModule: 'MachineTypesZeroSub',
-          relatedRecordId: row.MachineTypeId,
-        });
+        for (const roleTarget of ['MD', 'MANAGER', 'SUPERVISOR']) {
+          await createNotification({
+            transaction: tx,
+            roleTarget,
+            title: `Zero Substitute Machines: ${row.TypeName}`,
+            message: `Substitute machines count for machine type "${row.TypeName}" is 0. Please arrange substitute/backup machinery.`,
+            notificationType: 'ALERT',
+            relatedModule: 'MachineTypesZeroSub',
+            relatedRecordId: row.MachineTypeId,
+          });
+        }
       }
 
       await logAudit({
@@ -1383,6 +1382,45 @@ async function createMachineStatusLog(req, res, next) {
   }
 }
 
+async function deleteMachine(req, res, next) {
+  try {
+    const machineId = Number(req.params.id);
+    if (!Number.isInteger(machineId) || machineId <= 0) {
+      throw new ApiError(400, 'Invalid MachineId');
+    }
+
+    const removed = await withTransaction(async (tx, s) => {
+      const existingRes = await new s.Request(tx)
+        .input('MachineId', s.Int, machineId)
+        .query(`SELECT * FROM dbo.Machines WHERE MachineId = @MachineId AND IsActive = 1`);
+      const existing = existingRes.recordset[0];
+      if (!existing) throw new ApiError(404, 'Machine not found');
+
+      await new s.Request(tx)
+        .input('MachineId', s.Int, machineId)
+        .query(`UPDATE dbo.Machines SET IsActive = 0, UpdatedAt = SYSUTCDATETIME() WHERE MachineId = @MachineId`);
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'DELETE',
+        module: 'Machines',
+        recordId: machineId,
+        oldValue: existing,
+        ipAddress: req.clientIp,
+      });
+
+      return existing;
+    });
+
+    await syncMachineMaintenanceAndSubstituteAlerts().catch(() => {});
+    res.json({ success: true, message: `Machine ${removed.MachineCode} deleted`, data: { MachineId: machineId } });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listMaintenanceLogs,
   createMaintenanceLog,
@@ -1393,6 +1431,7 @@ module.exports = {
   listMachines,
   getNextMachineCode,
   createMachine,
+  deleteMachine,
   markMachineMaintained,
   listMachineTypes,
   createMachineType,

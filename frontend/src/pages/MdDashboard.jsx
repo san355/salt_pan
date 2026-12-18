@@ -103,7 +103,7 @@ function MdPieCard({ title, rows, metricLabel = 'MT', selectedName = null }) {
                   </Pie>
                   <Tooltip
                     formatter={(val, name, props) => [
-                      `${formatNumber(props?.payload?.metric ?? 0, 2)} ${metricLabel} (${props?.payload?.pct ?? 0}%)`,
+                      `${formatNumber(props?.payload?.metric ?? 0, 0)} ${metricLabel} (${props?.payload?.pct ?? 0}%)`,
                       props?.payload?.name || name,
                     ]}
                   />
@@ -122,7 +122,7 @@ function MdPieCard({ title, rows, metricLabel = 'MT', selectedName = null }) {
                     <span className="donut-legend-name">{entry.name}</span>
                   </span>
                   <span className="donut-legend-val">
-                    <strong>{entry.pct}%</strong> ({formatNumber(entry.metric, 1)} {metricLabel})
+                    <strong>{entry.pct}%</strong> ({formatNumber(entry.metric, 0)} {metricLabel})
                   </span>
                 </div>
               ))}
@@ -135,10 +135,10 @@ function MdPieCard({ title, rows, metricLabel = 'MT', selectedName = null }) {
 }
 
 function formatCompactInr(val) {
-  const num = Number(val || 0);
-  if (num >= 10000000) return `₹${(num / 10000000).toFixed(1)}Cr`;
-  if (num >= 100000) return `₹${(num / 100000).toFixed(1)}L`;
-  if (num >= 1000) return `₹${(num / 1000).toFixed(0)}K`;
+  const num = Math.round(Number(val || 0));
+  if (num >= 10000000) return `₹${Math.round(num / 10000000)}Cr`;
+  if (num >= 100000) return `₹${Math.round(num / 100000)}L`;
+  if (num >= 1000) return `₹${Math.round(num / 1000)}K`;
   return `₹${num}`;
 }
 
@@ -154,7 +154,7 @@ function ProductionHistogramCard({ title, data, xKey, isPreview, onOpen }) {
         <div style={{ cursor: 'pointer' }} onClick={onOpen}>
           <span className="card-title">{title}</span>
           <div style={{ fontSize: 11.5, color: 'var(--color-text-muted)', marginTop: 2 }}>
-            Total: <strong>{formatNumber(totalSalt, 1)} MT</strong> · <strong>{formatCompactInr(totalCost)}</strong>
+            Total: <strong>{formatNumber(totalSalt, 0)} MT</strong> | <strong>{formatCompactInr(totalCost)}</strong>
           </div>
         </div>
         <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
@@ -260,13 +260,13 @@ function ProductionCostTooltip({ active, payload, label }) {
       <div style={{ fontWeight: 700, color: '#0f2942', marginBottom: 4 }}>
         {label} {row.isVirtualPreview ? '(Virtual Sample)' : ''}
       </div>
-      <div>Salt Production: <strong>{formatNumber(row.SaltMT, 2)} MT</strong></div>
-      <div>Total Cost: <strong>{formatCurrency(row.CostAmount)}</strong></div>
+      <div>Salt Production: <strong>{formatNumber(row.SaltMT, 0)} MT</strong></div>
+      <div>Total Cost: <strong>{formatIntCurrency(row.CostAmount)}</strong></div>
       {Number(row.ProductionCostINR || 0) > 0 && (
-        <div style={{ color: '#475569', fontSize: 11 }}>MD Rate Cost: {formatCurrency(row.ProductionCostINR)}</div>
+        <div style={{ color: '#475569', fontSize: 11 }}>MD Rate Cost: {formatIntCurrency(row.ProductionCostINR)}</div>
       )}
       {Number(row.ExpenseINR || 0) > 0 && (
-        <div style={{ color: '#475569', fontSize: 11 }}>Expenses: {formatCurrency(row.ExpenseINR)}</div>
+        <div style={{ color: '#475569', fontSize: 11 }}>Expenses: {formatIntCurrency(row.ExpenseINR)}</div>
       )}
     </div>
   );
@@ -289,6 +289,8 @@ export default function MdDashboard() {
   const [tableAreaModal, setTableAreaModal] = useState(null);
   const [tableAreaPlots, setTableAreaPlots] = useState([]);
   const [tableAreaLoading, setTableAreaLoading] = useState(false);
+  const [histArea, setHistArea] = useState('');
+  const [areaHistCharts, setAreaHistCharts] = useState({ monthlyComparison: [], yearlyProduction: [] });
 
   const openTableAreaAnalytics = async (areaCode) => {
     setTableAreaModal(areaCode);
@@ -412,27 +414,49 @@ export default function MdDashboard() {
         </div>
 
         <div className="kpi-grid">
-          <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas · ${formatNumber(k.TotalAcres, 2)} Ac`} icon={Layers} variant="navy" onClick={() => navigate('/pan-data')} />
-          <KpiCard label="Patthy (Total / Active / Inactive)" value={`${k.TotalPatthy ?? 0} (${k.ActivePatthy ?? 0} / ${k.InactivePatthy ?? 0})`} icon={Layers} onClick={() => navigate('/pan-data')} />
-          <KpiCard label="Theppam (Total / Active / Inactive)" value={`${k.TotalTheppam ?? 0} (${k.ActiveTheppam ?? 0} / ${k.InactiveTheppam ?? 0})`} icon={Layers} onClick={() => navigate('/pan-data')} />
+          <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas | ${formatNumber(k.TotalAcres, 0)} Ac`} icon={Layers} variant="navy" onClick={() => navigate('/pan-data')} />
+          <KpiCard
+            label="Patthy"
+            value={(
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 14, lineHeight: 1.35 }}>
+                <div>Total: {k.TotalPatthy ?? 0}</div>
+                <div>Active: {k.ActivePatthy ?? 0}</div>
+                <div>Inactive: {k.InactivePatthy ?? 0}</div>
+              </div>
+            )}
+            icon={Layers}
+            onClick={() => navigate('/pan-data')}
+          />
+          <KpiCard
+            label="Theppam"
+            value={(
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 14, lineHeight: 1.35 }}>
+                <div>Total: {k.TotalTheppam ?? 0}</div>
+                <div>Active: {k.ActiveTheppam ?? 0}</div>
+                <div>Inactive: {k.InactiveTheppam ?? 0}</div>
+              </div>
+            )}
+            icon={Layers}
+            onClick={() => navigate('/pan-data')}
+          />
           <KpiCard
             label="Total Salt Production"
-            value={`${formatNumber(k.TotalSaltProductionMT, 2)} MT`}
-            meta={k.TopSaltProductionLine || 'All Areas'}
+            value={`${formatNumber(k.TotalSaltProductionMT, 0)} MT`}
+            meta={k.TopSaltProductionLine || 'Area: All, Plot: All, MT: 0'}
             icon={Factory}
             variant="teal"
             onClick={() => navigate('/salt-production')}
           />
           <KpiCard
             label="Active Pan Production"
-            value={`${formatNumber(k.ActivePanProductionMT, 2)} MT · ${formatIntCurrency(k.ActivePanProductionMoney)}`}
+            value={`${formatNumber(k.ActivePanProductionMT, 0)} MT | ${formatIntCurrency(k.ActivePanProductionMoney)}`}
             icon={Factory}
             variant={(k.ActiveProductionShortageMT ?? 0) > 0 ? 'warning' : 'teal'}
             onClick={() => navigate('/salt-production')}
           />
           <KpiCard
             label="Inactive Pan Production"
-            value={`${formatNumber(k.InactivePanProductionMT, 2)} MT · ${formatIntCurrency(k.InactivePanProductionMoney)}`}
+            value={`${formatNumber(k.InactivePanProductionMT, 0)} MT | ${formatIntCurrency(k.InactivePanProductionMoney)}`}
 
             icon={Factory}
             variant="navy"
@@ -440,7 +464,7 @@ export default function MdDashboard() {
           />
           <KpiCard
             label="Workers Present / Absent (Today)"
-            value={`Present: ${k.WorkersPresentToday ?? 0} · Absent: ${k.WorkersAbsentToday ?? 0}`}
+            value={`Present: ${k.WorkersPresentToday ?? 0} | Absent: ${k.WorkersAbsentToday ?? 0}`}
 
             icon={Users}
             variant={(k.WorkersAbsentToday ?? 0) > 0 ? 'warning' : 'teal'}
@@ -536,17 +560,17 @@ export default function MdDashboard() {
         </div>
 
         <div className="kpi-grid">
-          <KpiCard label="Opening Stock" value={`${formatNumber(k.TotalOpeningStockMT, 2)} MT · ${formatIntCurrency(k.OpeningStockCost)}`} meta={`Salt: ${formatNumber(k.TotalOpeningSaltStockMT, 2)} MT · Gypsum: ${formatNumber(k.TotalOpeningGypsumStockMT, 2)} MT`} icon={Layers} variant="navy" onClick={() => navigate('/inventory')} />
+          <KpiCard label="Opening Stock" value={`${formatNumber(k.TotalOpeningStockMT, 0)} MT | ${formatIntCurrency(k.OpeningStockCost)}`} meta={`Salt: ${formatNumber(k.TotalOpeningSaltStockMT, 0)} MT | Gypsum: ${formatNumber(k.TotalOpeningGypsumStockMT, 0)} MT`} icon={Layers} variant="navy" onClick={() => navigate('/inventory')} />
           <KpiCard
             label="Closing Stock (Salt & Gypsum)"
-            value={`${formatNumber(k.TotalStockMT, 2)} MT · ${formatIntCurrency(k.TotalStockCost)}`}
-            meta={`Opening (${formatNumber(k.TotalOpeningStockMT, 2)}) + In (${formatNumber(k.TotalStockInMT, 2)}) − Out (${formatNumber(k.TotalStockOutMT, 2)}) · Salt: ${formatNumber(k.TotalSaltStockMT, 2)} · Gypsum: ${formatNumber(k.TotalGypsumStockMT, 2)}`}
+            value={`${formatNumber(k.TotalStockMT, 0)} MT | ${formatIntCurrency(k.TotalStockCost)}`}
+            meta={`Opening (${formatNumber(k.TotalOpeningStockMT, 0)}) + In (${formatNumber(k.TotalStockInMT, 0)}) − Out (${formatNumber(k.TotalStockOutMT, 0)}) | Salt: ${formatNumber(k.TotalSaltStockMT, 0)} | Gypsum: ${formatNumber(k.TotalGypsumStockMT, 0)}`}
             icon={Layers}
             variant="teal"
             onClick={() => navigate('/inventory')}
           />
-          <KpiCard label="Load In" value={`${k.IncomingLoads ?? 0} · ${formatNumber(k.IncomingQtyMT, 2)} MT`} meta={`MD Cost: ${formatIntCurrency(k.IncomingCost)}`} icon={Activity} onClick={() => navigate('/inventory')} />
-          <KpiCard label="Load Out" value={`${k.OutgoingLoads ?? 0} · ${formatNumber(k.OutgoingQtyMT, 2)} MT`} meta={`MD Cost: ${formatIntCurrency(k.OutgoingCost)}`} icon={Activity} onClick={() => navigate('/dispatch')} />
+          <KpiCard label="Load In" value={`${formatNumber(k.IncomingQtyMT, 0)} MT`} meta={`MD Cost: ${formatIntCurrency(k.IncomingCost)}`} icon={Activity} onClick={() => navigate('/inventory')} />
+          <KpiCard label="Load Out" value={`${formatNumber(k.OutgoingQtyMT, 0)} MT`} meta={`MD Cost: ${formatIntCurrency(k.OutgoingCost)}`} icon={Activity} onClick={() => navigate('/dispatch')} />
           <KpiCard label="Total MD Cost" value={formatIntCurrency(k.TotalMDCost)} meta="Load In + Load Out + Opening Stock Cost" icon={IndianRupee} variant="navy" onClick={() => navigate('/expenses')} />
         </div>
 
@@ -610,37 +634,112 @@ export default function MdDashboard() {
           />
         </div>
 
-        <div className="card mb-3">
-          <div className="card-header">
-            <span className="card-title">Area-wise &amp; Acre-wise Salt Production</span>
-            <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click any row for Pie Charts &amp; Plot-wise Details</span>
+        {/* Area-wise Monthly & Yearly Histogram */}
+        <div className="card mb-4" style={{ padding: 14 }}>
+          <div className="flex-gap mb-3" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="card-title">Area-wise Monthly &amp; Yearly Histogram</span>
+            <select
+              className="form-select"
+              style={{ width: 'auto', minWidth: 180 }}
+              value={histArea}
+              onChange={(e) => {
+                const area = e.target.value;
+                setHistArea(area);
+                if (!area) {
+                  setAreaHistCharts({ monthlyComparison: [], yearlyProduction: [] });
+                  return;
+                }
+                axiosClient.get(`/dashboard/md?areaLocation=${encodeURIComponent(area)}`)
+                  .then((res) => {
+                    const ch = res.data?.data?.charts || {};
+                    setAreaHistCharts({
+                      monthlyComparison: ch.monthlyComparison || [],
+                      yearlyProduction: ch.yearlyProduction || [],
+                    });
+                  })
+                  .catch(() => {});
+              }}
+            >
+              <option value="">All Areas (Select Area)</option>
+              {(t.areaWiseProduction || []).map((a) => (
+                <option key={a.LocationCode} value={a.LocationCode}>{a.LocationCode}</option>
+              ))}
+            </select>
           </div>
-          <DataTable
-            keyField="AreaLocation"
-            rows={t.areaWiseProduction || []}
-            emptyMessage="No area production recorded."
-            onRowClick={(r) => openTableAreaAnalytics(r.AreaLocation)}
-            columns={[
-              {
-                key: 'AreaLocation',
-                label: 'Area',
-                render: (r) => (
-                  <button
-                    type="button"
-                    className="dash-link-btn"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openTableAreaAnalytics(r.AreaLocation);
-                    }}
-                  >
-                    {r.AreaLocation}
-                  </button>
-                ),
-              },
-              { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
-              { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 2) },
-            ]}
-          />
+          <div className="grid-2">
+            <ProductionHistogramCard
+              title={`${histArea || 'All Areas'} — Monthly Histogram`}
+              data={(histArea ? areaHistCharts.monthlyComparison : monthlyHistogramData)}
+              xKey="MonthKey"
+              isPreview={!histArea && !hasRealMonthly}
+              gradPrefix="areaMonthlyHist"
+              onOpen={() => navigate('/salt-production')}
+            />
+            <ProductionHistogramCard
+              title={`${histArea || 'All Areas'} — Yearly Histogram`}
+              data={(histArea ? areaHistCharts.yearlyProduction : yearlyHistogramData)}
+              xKey="YearNum"
+              isPreview={!histArea && !hasRealYearly}
+              gradPrefix="areaYearlyHist"
+              onOpen={() => navigate('/salt-production')}
+            />
+          </div>
+        </div>
+
+        <div className="grid-2 mb-3" style={{ alignItems: 'start' }}>
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title">Area-wise &amp; Acre-wise Salt Production</span>
+              <span style={{ fontSize: 11.5, color: 'var(--color-text-muted)' }}>Click any row for Plot-wise Details</span>
+            </div>
+            <DataTable
+              keyField="AreaLocation"
+              rows={t.areaWiseProduction || []}
+              emptyMessage="No area production recorded."
+              onRowClick={(r) => openTableAreaAnalytics(r.AreaLocation)}
+              columns={[
+                {
+                  key: 'AreaLocation',
+                  label: 'Area',
+                  render: (r) => (
+                    <button
+                      type="button"
+                      className="dash-link-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openTableAreaAnalytics(r.AreaLocation);
+                      }}
+                    >
+                      {r.AreaLocation}
+                    </button>
+                  ),
+                },
+                { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 0) },
+                { key: 'SaltMT', label: 'Salt (MT)', align: 'right', render: (r) => formatNumber(r.SaltMT, 0) },
+              ]}
+            />
+          </div>
+
+          <div className="space-y-3">
+            <MdPieCard
+              title="Area-wise Salt Production (Pie Chart)"
+              rows={(t.areaWiseProduction || []).map((a) => ({
+                name: a.AreaLocation,
+                metric: Number(a.SaltMT || 0),
+                fallback: Number(a.AreaAcres || 1),
+              }))}
+              onSelect={(name) => openTableAreaAnalytics(name)}
+            />
+            <MdPieCard
+              title="Area-wise Gypsum Production (Pie Chart)"
+              rows={(t.areaWiseProduction || []).map((a) => ({
+                name: a.AreaLocation,
+                metric: Number(a.GypsumMT || 0),
+                fallback: Number(a.AreaAcres || 1),
+              }))}
+              onSelect={(name) => openTableAreaAnalytics(name)}
+            />
+          </div>
         </div>
       </>
 
@@ -679,13 +778,7 @@ export default function MdDashboard() {
                 <div className="state-box-sm">Loading plot-wise production &amp; gypsum data...</div>
               ) : (
                 <>
-                  <div className="grid-3">
-                    <MdPieCard
-                      title="Area-wise Production (Pie Chart)"
-                      rows={areaPieRows}
-                      metricLabel="MT"
-                      selectedName={tableAreaModal}
-                    />
+                  <div className="grid-2">
                     <MdPieCard
                       title={`${tableAreaModal} — Plot-wise Production`}
                       rows={plotProdPieRows}
@@ -715,9 +808,9 @@ export default function MdDashboard() {
                           },
                           { key: 'PatthyCount', label: 'Pathi', align: 'right', render: (r) => r.PatthyCount ?? 0 },
                           { key: 'TheppamCount', label: 'Thippam', align: 'right', render: (r) => r.TheppamCount ?? 0 },
-                          { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 2) },
-                          { key: 'SaltVal', label: 'Salt Prod. (MT)', align: 'right', render: (r) => formatNumber(r.SaltVal, 2) },
-                          { key: 'GypsumVal', label: 'Gypsum (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.GypsumVal, 2)}</strong> },
+                          { key: 'AreaAcres', label: 'Acres', align: 'right', render: (r) => formatNumber(r.AreaAcres, 0) },
+                          { key: 'SaltVal', label: 'Salt Prod (MT)', align: 'right', render: (r) => formatNumber(r.SaltVal, 0) },
+                          { key: 'GypsumVal', label: 'Gypsum (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.GypsumVal, 0)}</strong> },
                         ]}
                       />
                     </div>

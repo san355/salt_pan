@@ -121,9 +121,31 @@ async function markAllNotificationsRead(req, res, next) {
   }
 }
 
+async function deleteNotification(req, res, next) {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid notification ID' });
+    }
+    await executeQuery(
+      `DELETE FROM dbo.Notifications
+       WHERE NotificationId = @Id AND (UserId = @UserId OR RoleTarget = @RoleName)`,
+      [
+        { name: 'Id', type: sql.BigInt, value: id },
+        { name: 'UserId', type: sql.Int, value: req.user.userId },
+        { name: 'RoleName', type: sql.NVarChar(30), value: req.user.role },
+      ]
+    );
+    res.json({ success: true, message: 'Notification deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listAuditLogs,
   listNotifications,
   markNotificationRead,
+  deleteNotification,
   markAllNotificationsRead,
 };

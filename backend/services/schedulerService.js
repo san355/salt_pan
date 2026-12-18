@@ -5,6 +5,7 @@ const { createNotification } = require('../utils/notificationHelper');
 const { syncDailySalaryLedger } = require('./salaryLedgerService');
 const { syncMachineMaintenanceAndSubstituteAlerts } = require('./machineAlertService');
 const { syncSevenDayIntervalReminders } = require('./panIntervalReminderService');
+const { syncMonthlyPipeReminders } = require('./panPipeReminderService');
 
 let schedulerHandle = null;
 
@@ -123,7 +124,10 @@ async function runBackgroundChecks() {
     // 6. Evaluate 7-day Interval Pan Entry reminders for supervisors
     await syncSevenDayIntervalReminders();
 
-    // 7. Retry pending alert deliveries
+    // 7. Evaluate Monthly Pipe Photo reminders for supervisors
+    await syncMonthlyPipeReminders();
+
+    // 8. Retry pending alert deliveries
     await retryPendingAlerts();
   } catch (err) {
     console.error('[Background Scheduler Warning]', err.message);

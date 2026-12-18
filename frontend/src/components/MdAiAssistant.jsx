@@ -38,8 +38,11 @@ export default function MdAiAssistant({ compact = false, onClose }) {
   ]);
   const [loading, setLoading] = useState(false);
   const [listening, setListening] = useState(false);
+  const [spokenText, setSpokenText] = useState('');
   const [error, setError] = useState('');
   const recognitionRef = useRef(null);
+  const finalTranscriptRef = useRef('');
+  const interimTranscriptRef = useRef('');
   const feedEndRef = useRef(null);
   const msgCounterRef = useRef(1);
 
@@ -61,15 +64,18 @@ export default function MdAiAssistant({ compact = false, onClose }) {
   }, [messages, loading]);
 
   useEffect(() => () => {
-    recognitionRef.current?.stop?.();
+    try {
+      recognitionRef.current?.abort?.();
+    } catch { /* ignore cleanup error */ }
   }, []);
 
-  const submitQuestion = async (rawText) => {
+  const submitQuestion = async (rawText, { keepSpoken = false } = {}) => {
     const q = (rawText ?? question).trim();
     if (!q || loading) return;
 
     setError('');
     setQuestion('');
+    if (!keepSpoken) setSpokenText('');
     const userMsgId = `u-${msgCounterRef.current++}`;
     const userMsg = { id: userMsgId, role: 'user', text: q };
     setMessages((prev) => [...prev, userMsg]);
@@ -103,29 +109,91 @@ export default function MdAiAssistant({ compact = false, onClose }) {
   };
 
   const toggleVoiceInput = () => {
-    if (!speechSupported) return;
+    if (!speechSupported) {
+      setError('Voice recognition is not supported in this browser. Please use Chrome or Edge.');
+      return;
+    }
     if (listening) {
-      recognitionRef.current?.stop();
+      try {
+        recognitionRef.current?.stop?.();
+      } catch { /* ignore stop errors */ }
       setListening(false);
       return;
     }
+
+    try {
+      recognitionRef.current?.abort?.();
+    } catch { /* ignore previous abort errors */ }
+
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     const rec = new SpeechRec();
     rec.lang = language === 'ta' ? 'ta-IN' : 'en-IN';
-    rec.interimResults = false;
+    rec.interimResults = true;
+    rec.continuous = false;
     rec.maxAlternatives = 1;
+
+    finalTranscriptRef.current = '';
+    interimTranscriptRef.current = '';
+    setError('');
+    setSpokenText('');
+
     rec.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || '';
-      if (transcript) {
-        setQuestion(transcript);
-        submitQuestion(transcript);
+      let finalStr = '';
+      let interimStr = '';
+      for (let i = 0; i < event.results.length; i += 1) {
+        const res = event.results[i];
+        const part = res?.[0]?.transcript || '';
+        if (res.isFinal) {
+          finalStr += `${part} `;
+        } else {
+          interimStr += `${part} `;
+        }
+      }
+      finalStr = finalStr.trim();
+      interimStr = interimStr.trim();
+      const combined = [finalStr, interimStr].filter(Boolean).join(' ').trim();
+      finalTranscriptRef.current = finalStr;
+      interimTranscriptRef.current = combined;
+      if (combined) {
+        setSpokenText(combined);
+        setQuestion(combined);
       }
     };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
+
+    rec.onerror = (event) => {
+      const code = event?.error;
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        setError('Microphone access was blocked. Allow microphone permission and try again.');
+      } else if (code === 'no-speech') {
+        setError('No voice detected. Please speak into the microphone and try again.');
+      } else if (code === 'audio-capture') {
+        setError('No working microphone was detected on this device.');
+      } else if (code === 'network') {
+        setError('Speech service requires an active connection; check mic/internet or type your question.');
+      } else if (code && code !== 'aborted') {
+        setError(`Voice input failed (${code}). Please try again.`);
+      }
+      setListening(false);
+    };
+
+    rec.onend = () => {
+      setListening(false);
+      const captured = (finalTranscriptRef.current || interimTranscriptRef.current || '').trim();
+      if (captured) {
+        setSpokenText(captured);
+        setQuestion(captured);
+        submitQuestion(captured, { keepSpoken: true });
+      }
+    };
+
     recognitionRef.current = rec;
-    setListening(true);
-    rec.start();
+    try {
+      setListening(true);
+      rec.start();
+    } catch (err) {
+      setListening(false);
+      setError(err?.message || 'Unable to start voice recognition.');
+    }
   };
 
   const speakAnswer = (text, lang) => {
@@ -301,6 +369,18 @@ export default function MdAiAssistant({ compact = false, onClose }) {
         {error && <div className="alert-banner danger" style={{ marginTop: 8 }}>{error}</div>}
         <div ref={feedEndRef} />
       </div>
+
+      {/* Live Spoken Words Banner */}
+      {(listening || spokenText) && (
+        <div className={`md-ai-voice-preview ${listening ? 'is-listening' : ''}`}>
+          <span className="md-ai-voice-label">
+            {listening ? (language === 'ta' ? 'கேட்கிறது...' : 'Listening...') : (language === 'ta' ? 'பேசியது:' : 'Spoken:')}
+          </span>
+          <span className="md-ai-voice-text">
+            {spokenText || (language === 'ta' ? 'உங்கள் கேள்வியைச் சொல்லுங்கள்...' : 'Speak your question now...')}
+          </span>
+        </div>
+      )}
 
       {/* Input Bar */}
       <form className="md-ai-input-bar" onSubmit={handleSubmit}>

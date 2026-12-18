@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Check, Plus, ShieldAlert, Users, Wallet, X } from 'lucide-react';
+import { Check, Plus, ShieldAlert, Trash2, Users, Wallet, X } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -327,6 +327,40 @@ export default function LabourPage() {
     }
   };
 
+  const getNextEmployeeCode = (list = employees) => {
+    const nums = (list || [])
+      .map((em) => {
+        const m = String(em.EmployeeCode || '').match(/(\d+)$/);
+        return m ? parseInt(m[1], 10) : 0;
+      })
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const nextNum = nums.length ? Math.max(...nums) + 1 : 101;
+    return `EMP-${String(nextNum).padStart(3, '0')}`;
+  };
+
+  const openAddEmployeeModal = () => {
+    setEmpForm((prev) => ({
+      ...prev,
+      employeeCode: getNextEmployeeCode(employees),
+    }));
+    setEmpModal(true);
+  };
+
+  const handleDeleteEmployee = async (emp) => {
+    if (!emp?.EmployeeId || saving) return;
+    if (!window.confirm(`Delete employee "${emp.Name}" (${emp.EmployeeCode})?`)) return;
+    setSaving(true);
+    try {
+      await axiosClient.delete(`/employees/${emp.EmployeeId}`);
+      toast.success(`Employee ${emp.EmployeeCode} deleted`);
+      loadEmployees();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleAddEmployee = async (e) => {
     e.preventDefault();
     if (saving) return;
@@ -391,7 +425,7 @@ export default function LabourPage() {
         actions={
           <div className="flex-gap">
             {canManageEmployees && (
-              <button type="button" className="btn btn-primary" onClick={() => setEmpModal(true)}>
+              <button type="button" className="btn btn-primary" onClick={openAddEmployeeModal}>
                 <Plus size={15} /> Add Employee
               </button>
             )}
@@ -407,9 +441,6 @@ export default function LabourPage() {
                 </button>
                 <button type="button" className="btn btn-outline" onClick={() => setAbsenceModal(true)}>
                   <Plus size={15} /> Update Absence
-                </button>
-                <button type="button" className="btn btn-outline" onClick={() => setAllocModal(true)}>
-                  <Plus size={15} /> Work Allocation
                 </button>
                 <button type="button" className="btn btn-teal" onClick={() => setAttModal(true)}>
                   <Users size={15} /> Mark Daily Attendance
@@ -427,10 +458,6 @@ export default function LabourPage() {
         </button>
         <button type="button" className={`tab-btn ${tab === 'absences' ? 'active' : ''}`} onClick={() => switchTab('absences')}>Absences ({absenceData.totalAbsences})</button>
         <button type="button" className={`tab-btn ${tab === 'employees' ? 'active' : ''}`} onClick={() => switchTab('employees')}>Workers (Area-wise)</button>
-        {canManageEmployees && (
-          <button type="button" className={`tab-btn ${tab === 'supervisors' ? 'active' : ''}`} onClick={() => switchTab('supervisors')}>Area-wise Supervisors</button>
-        )}
-        <button type="button" className={`tab-btn ${tab === 'allocations' ? 'active' : ''}`} onClick={() => switchTab('allocations')}>Work Allocations</button>
         <button type="button" className={`tab-btn ${tab === 'wages' ? 'active' : ''}`} onClick={() => switchTab('wages')}>Salary &amp; Wage Ledger</button>
       </div>
 
@@ -575,32 +602,6 @@ export default function LabourPage() {
         </div>
       )}
 
-      {tab === 'supervisors' && canManageEmployees && (
-        <div className="card">
-          <div className="card-header">
-            <span className="card-title">Area-wise Supervisors ({areaSupervisors.filter((s) => !areaFilter || s.AreaLocation === areaFilter).length})</span>
-            <select className="form-control" style={{ width: 200 }} value={areaFilter} onChange={(e) => setAreaFilter(e.target.value)}>
-              <option value="">All Areas</option>
-              {[...new Set(areaSupervisors.map((s) => s.AreaLocation).filter(Boolean))].map((loc) => (
-                <option key={loc} value={loc}>{loc}</option>
-              ))}
-            </select>
-          </div>
-          <DataTable
-            keyField="UserId"
-            loading={loading}
-            rows={areaSupervisors.filter((s) => !areaFilter || s.AreaLocation === areaFilter)}
-            columns={[
-              { key: 'AreaLocation', label: 'Area / Location' },
-              { key: 'FullName', label: 'Supervisor Name' },
-              { key: 'Username', label: 'Username' },
-              { key: 'PanNumber', label: 'Assigned Pan', render: (r) => r.PanNumber ? `${r.PanNumber} (${r.PanName})` : 'Not Assigned' },
-              { key: 'Email', label: 'Email' },
-            ]}
-          />
-        </div>
-      )}
-
       {tab === 'employees' && (
         <div className="space-y-4">
           {canManageEmployees && (
@@ -658,27 +659,23 @@ export default function LabourPage() {
               { key: 'EmploymentType', label: 'Type' },
               { key: 'WageRate', label: 'Daily Wage', align: 'right', render: (r) => formatCurrency(r.WageRate) },
               { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
+              ...(canManageEmployees ? [{
+                key: 'actions',
+                label: 'Action',
+                render: (r) => (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={saving}
+                    onClick={() => handleDeleteEmployee(r)}
+                  >
+                    <Trash2 size={13} /> Delete
+                  </button>
+                ),
+              }] : []),
             ]}
           />
         </div>
-        </div>
-      )}
-
-      {tab === 'allocations' && (
-        <div className="card">
-          <DataTable
-            keyField="AllocationId"
-            loading={loading}
-            rows={allocations}
-            columns={[
-              { key: 'AllocationDate', label: 'Date', render: (r) => formatDate(r.AllocationDate) },
-              { key: 'EmployeeName', label: 'Employee', render: (r) => `${r.EmployeeCode} — ${r.EmployeeName}` },
-              { key: 'PanNumber', label: 'Saltpan', render: (r) => `${r.PanNumber} (${r.PanName})` },
-              { key: 'TaskTitle', label: 'Task' },
-              { key: 'WorkDescription', label: 'Description', render: (r) => r.WorkDescription || '-' },
-              { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
-            ]}
-          />
         </div>
       )}
 
@@ -815,8 +812,8 @@ export default function LabourPage() {
         <form onSubmit={handleAddEmployee}>
           <div className="form-grid mb-4">
             <div className="form-group">
-              <label className="form-label">Employee Code *</label>
-              <input className="form-control" required placeholder="e.g. EMP-101" value={empForm.employeeCode} onChange={(e) => setEmpForm({ ...empForm, employeeCode: e.target.value })} />
+              <label className="form-label">Employee Code (Auto Generated) *</label>
+              <input className="form-control" required placeholder="EMP-101" value={empForm.employeeCode} onChange={(e) => setEmpForm({ ...empForm, employeeCode: e.target.value })} />
             </div>
             <div className="form-group">
               <label className="form-label">Full Name *</label>

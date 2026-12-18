@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Boxes, CalendarClock, ClipboardPlus, RefreshCw, Wrench } from 'lucide-react';
+import { Boxes, CalendarClock, ClipboardPlus, RefreshCw, Trash2, Wrench } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -13,6 +13,7 @@ import { formatCurrency, formatDate, formatDateTime, formatNumber, todayIso } fr
 const EMPTY_MACHINE_FORM = () => ({
   machineName: '',
   machineCode: '',
+  machineType: 'NORMAL',
   purchaseDate: todayIso(),
   purchaseCost: '',
   totalCount: '1',
@@ -44,6 +45,8 @@ export default function MasterFormPage() {
     const t = searchParams.get('tab');
     if (user?.role === 'MD' && t === 'users') return 'users';
     if (['MD', 'MANAGER'].includes(user?.role) && t === 'settings') return 'settings';
+    if (t === 'machinery') return 'machinery';
+    if (t === 'opening-stock') return 'opening-stock';
     return 'assets';
   });
 
@@ -51,9 +54,14 @@ export default function MasterFormPage() {
     const t = searchParams.get('tab');
     if (isMd && t === 'users') setMasterTab('users');
     else if (canManageSystemSettings && t === 'settings') setMasterTab('settings');
+    else if (t === 'machinery') setMasterTab('machinery');
+    else if (t === 'opening-stock') setMasterTab('opening-stock');
+    else setMasterTab('assets');
   }, [canManageSystemSettings, isMd, searchParams]);
 
   const [machines, setMachines] = useState([]);
+  const [machineTypes, setMachineTypes] = useState([]);
+  const [machineLogs, setMachineLogs] = useState([]);
   const [products, setProducts] = useState([]);
   const [stockRows, setStockRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -66,6 +74,24 @@ export default function MasterFormPage() {
 
   const [stockForm, setStockForm] = useState(EMPTY_STOCK_FORM);
   const [savingStock, setSavingStock] = useState(false);
+  const [subForm, setSubForm] = useState({ typeName: '', substituteCount: '1', description: '' });
+  const [savingSub, setSavingSub] = useState(false);
+  const [deletingMachineId, setDeletingMachineId] = useState(null);
+
+  const handleDeleteMachine = async (machine) => {
+    if (!machine?.MachineId || deletingMachineId) return;
+    if (!window.confirm(`Delete machinery "${machine.MachineName}" (${machine.MachineCode})?`)) return;
+    setDeletingMachineId(machine.MachineId);
+    try {
+      await axiosClient.delete(`/machines/${machine.MachineId}`);
+      toast.success(`Machinery ${machine.MachineCode} deleted.`);
+      await loadMasterData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setDeletingMachineId(null);
+    }
+  };
 
   const fetchNextMachineCode = useCallback(async () => {
     try {
@@ -80,15 +106,19 @@ export default function MasterFormPage() {
   const loadMasterData = useCallback(async () => {
     setLoading(true);
     try {
-      const [mRes, nRes, pRes, sRes] = await Promise.all([
+      const [mRes, nRes, pRes, sRes, lRes, mtRes] = await Promise.all([
         axiosClient.get('/machines'),
         axiosClient.get('/machines/next-code'),
         axiosClient.get('/products', { params: { limit: 50 } }),
         axiosClient.get('/stock', { params: { scope: 'central' } }),
+        axiosClient.get('/machine-status-logs', { params: { limit: 50 } }).catch(() => ({ data: { data: [] } })),
+        axiosClient.get('/machine-types').catch(() => ({ data: { data: [] } })),
       ]);
 
       const machList = mRes.data?.data || [];
       setMachines(machList);
+      setMachineLogs(lRes.data?.data || []);
+      setMachineTypes(mtRes.data?.data || []);
 
       const nextCode = nRes.data?.data?.machineCode || '';
       setMachineForm((prev) => ({ ...prev, machineCode: nextCode }));
@@ -130,6 +160,7 @@ export default function MasterFormPage() {
       const payload = {
         machineName: machineForm.machineName.trim(),
         machineCode: machineForm.machineCode.trim() || undefined,
+        machineType: machineForm.machineType || 'NORMAL',
         purchaseDate: machineForm.purchaseDate || todayIso(),
         purchaseCost: machineForm.purchaseCost !== '' ? Number(machineForm.purchaseCost) : 0,
         totalCount: machineForm.totalCount !== '' ? Math.max(1, Number(machineForm.totalCount)) : 1,
@@ -180,6 +211,29 @@ export default function MasterFormPage() {
     }
   };
 
+  const handleSaveSubMachine = async (e) => {
+    e.preventDefault();
+    if (!subForm.typeName.trim()) {
+      toast.error('Please enter Machine Type / Substitute Name.');
+      return;
+    }
+    setSavingSub(true);
+    try {
+      await axiosClient.post('/machine-types', {
+        typeName: subForm.typeName.trim(),
+        substituteCount: Number(subForm.substituteCount || 0),
+        description: subForm.description.trim() || null,
+      });
+      toast.success('Substitute machinery added.');
+      setSubForm({ typeName: '', substituteCount: '1', description: '' });
+      await loadMasterData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSavingSub(false);
+    }
+  };
+
   const handleSaveOpeningStock = async (e) => {
     e.preventDefault();
     if (!stockForm.productId) {
@@ -227,7 +281,7 @@ export default function MasterFormPage() {
         )}
       />
 
-      {canManageSystemSettings && (
+      {!searchParams.get('tab') && canManageSystemSettings && (
         <div className="tab-bar mb-4">
           <button
             type="button"
@@ -271,7 +325,8 @@ export default function MasterFormPage() {
       ) : (
         <>
 
-      <div className="grid-2 mb-4" style={{ alignItems: 'start' }}>
+          {!isMd && (masterTab === 'assets' || masterTab === 'machinery') && (
+            <div className="space-y-4 mb-4">
         {/* ── 1. New Machinery Entry Form ── */}
         <div className="card">
           <div className="card-header">
@@ -285,86 +340,100 @@ export default function MasterFormPage() {
               <RefreshCw size={12} /> Auto No
             </button>
           </div>
-          <form onSubmit={handleSaveMachine}>
-            <div className="form-grid">
-              <div className="form-group">
-                <label className="form-label">Machinery Name *</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="e.g. Submersible Pump 15HP"
-                  value={machineForm.machineName}
-                  onChange={(e) => setMachineForm({ ...machineForm, machineName: e.target.value })}
-                  required
-                />
+          <div className="card-body">
+            <form onSubmit={handleSaveMachine}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
+                <div className="form-group">
+                  <label className="form-label">Machinery Name *</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="e.g. Submersible Pump 15HP"
+                    value={machineForm.machineName}
+                    onChange={(e) => setMachineForm({ ...machineForm, machineName: e.target.value })}
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Machinery No (Auto Generated)</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    value={machineForm.machineCode}
+                    onChange={(e) => setMachineForm({ ...machineForm, machineCode: e.target.value })}
+                    placeholder="SBM(2026/001)"
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Category *</label>
+                  <select
+                    className="form-control"
+                    value={machineForm.machineType}
+                    onChange={(e) => setMachineForm({ ...machineForm, machineType: e.target.value })}
+                  >
+                    <option value="NORMAL">Normal</option>
+                    <option value="SUBSTITUTE">Substitute</option>
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Bought Date *</label>
+                  <input
+                    type="date"
+                    className="form-control"
+                    value={machineForm.purchaseDate}
+                    onChange={(e) => setMachineForm({ ...machineForm, purchaseDate: e.target.value })}
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Cost (₹) *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    className="form-control"
+                    placeholder="0.00"
+                    value={machineForm.purchaseCost}
+                    onChange={(e) => setMachineForm({ ...machineForm, purchaseCost: e.target.value })}
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Units</label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    className="form-control"
+                    value={machineForm.totalCount}
+                    onChange={(e) => setMachineForm({ ...machineForm, totalCount: e.target.value })}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Area / Location (Optional)</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="Area / Site"
+                    value={machineForm.location}
+                    onChange={(e) => setMachineForm({ ...machineForm, location: e.target.value })}
+                  />
+                </div>
               </div>
 
-              <div className="form-group">
-                <label className="form-label">Machinery No (Auto Generated)</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  value={machineForm.machineCode}
-                  onChange={(e) => setMachineForm({ ...machineForm, machineCode: e.target.value })}
-                  placeholder="SBM(2026/001)"
-                />
+              <div className="mt-3" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="submit" className="btn btn-primary" disabled={savingMachine}>
+                  <ClipboardPlus size={14} /> {savingMachine ? 'Saving Machinery...' : 'Save New Machinery'}
+                </button>
               </div>
-
-              <div className="form-group">
-                <label className="form-label">Bought Date *</label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={machineForm.purchaseDate}
-                  onChange={(e) => setMachineForm({ ...machineForm, purchaseDate: e.target.value })}
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Cost (₹) *</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  className="form-control"
-                  placeholder="0.00"
-                  value={machineForm.purchaseCost}
-                  onChange={(e) => setMachineForm({ ...machineForm, purchaseCost: e.target.value })}
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Units</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  className="form-control"
-                  value={machineForm.totalCount}
-                  onChange={(e) => setMachineForm({ ...machineForm, totalCount: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Area / Location (Optional)</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Area / Site"
-                  value={machineForm.location}
-                  onChange={(e) => setMachineForm({ ...machineForm, location: e.target.value })}
-                />
-              </div>
-            </div>
-
-            <div className="mt-3" style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="btn btn-primary" disabled={savingMachine}>
-                <ClipboardPlus size={14} /> {savingMachine ? 'Saving Machinery...' : 'Save New Machinery'}
-              </button>
-            </div>
-          </form>
+            </form>
+          </div>
         </div>
 
         {/* ── 2. Machinery Maintenance Entry Form ── */}
@@ -373,102 +442,106 @@ export default function MasterFormPage() {
             <span className="card-title"><CalendarClock size={15} /> Machinery Maintenance Entry</span>
             <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Syncs Cost to Expenses &amp; MD Dashboard</span>
           </div>
-          <form onSubmit={handleSaveMaintenance}>
-            <div className="form-grid">
-              <div className="form-group" style={{ gridColumn: '1 / -1' }}>
-                <label className="form-label">Choose Machine *</label>
-                <select
-                  className="form-control"
-                  value={maintForm.machineId}
-                  onChange={(e) => setMaintForm({ ...maintForm, machineId: e.target.value })}
-                  required
+          <div className="card-body">
+            <form onSubmit={handleSaveMaintenance}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
+                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                  <label className="form-label">Choose Machine *</label>
+                  <select
+                    className="form-control"
+                    value={maintForm.machineId}
+                    onChange={(e) => setMaintForm({ ...maintForm, machineId: e.target.value })}
+                    required
+                  >
+                    {machines.length === 0 && <option value="">No machines available</option>}
+                    {machines.map((m) => (
+                      <option key={m.MachineId} value={m.MachineId}>
+                        {m.MachineCode} — {m.MachineName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Last Maintenance Date *</label>
+                  <input
+                    type="date"
+                    className="form-control"
+                    value={maintForm.maintainedDate}
+                    onChange={(e) => setMaintForm({ ...maintForm, maintainedDate: e.target.value })}
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Maintenance Date</label>
+                  <input
+                    type="date"
+                    className="form-control"
+                    value={maintForm.nextMaintenanceDate}
+                    onChange={(e) => setMaintForm({ ...maintForm, nextMaintenanceDate: e.target.value })}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Maintenance Cost (₹)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    className="form-control"
+                    placeholder="0.00"
+                    value={maintForm.repairCost}
+                    onChange={(e) => setMaintForm({ ...maintForm, repairCost: e.target.value })}
+                  />
+                </div>
+
+                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                  <label className="form-label">Remarks (Optional)</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="Service notes"
+                    value={maintForm.remarks}
+                    onChange={(e) => setMaintForm({ ...maintForm, remarks: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              {selectedMachine && (
+                <div
+                  className="mt-3"
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: 'var(--color-bg)',
+                    border: '1px solid var(--color-border)',
+                    fontSize: 12.5,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                  }}
                 >
-                  {machines.length === 0 && <option value="">No machines available</option>}
-                  {machines.map((m) => (
-                    <option key={m.MachineId} value={m.MachineId}>
-                      {m.MachineCode} — {m.MachineName}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <span>Last Maint: <strong>{formatDate(selectedMachine.LastMaintenanceDate)}</strong></span>
+                  <span>Next Maint: <strong>{formatDate(selectedMachine.NextMaintenanceDueDate)}</strong></span>
+                  <span>Total Maint. Cost: <strong>{formatCurrency(selectedMachine.CumulativeRepairCost)}</strong></span>
+                </div>
+              )}
 
-              <div className="form-group">
-                <label className="form-label">Last Maintenance Date *</label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={maintForm.maintainedDate}
-                  onChange={(e) => setMaintForm({ ...maintForm, maintainedDate: e.target.value })}
-                  required
-                />
+              <div className="mt-3" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="submit" className="btn btn-primary" disabled={savingMaint || machines.length === 0}>
+                  <CalendarClock size={14} /> {savingMaint ? 'Saving Maintenance...' : 'Save Maintenance'}
+                </button>
               </div>
-
-              <div className="form-group">
-                <label className="form-label">Maintenance Date</label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={maintForm.nextMaintenanceDate}
-                  onChange={(e) => setMaintForm({ ...maintForm, nextMaintenanceDate: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Maintenance Cost (₹)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  className="form-control"
-                  placeholder="0.00"
-                  value={maintForm.repairCost}
-                  onChange={(e) => setMaintForm({ ...maintForm, repairCost: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label className="form-label">Remarks (Optional)</label>
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Service notes"
-                  value={maintForm.remarks}
-                  onChange={(e) => setMaintForm({ ...maintForm, remarks: e.target.value })}
-                />
-              </div>
-            </div>
-
-            {selectedMachine && (
-              <div
-                className="mt-3"
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  background: 'var(--color-bg)',
-                  border: '1px solid var(--color-border)',
-                  fontSize: 12.5,
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 8,
-                }}
-              >
-                <span>Last Maint: <strong>{formatDate(selectedMachine.LastMaintenanceDate)}</strong></span>
-                <span>Next Maint: <strong>{formatDate(selectedMachine.NextMaintenanceDueDate)}</strong></span>
-                <span>Total Maint. Cost: <strong>{formatCurrency(selectedMachine.CumulativeRepairCost)}</strong></span>
-              </div>
-            )}
-
-            <div className="mt-3" style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="btn btn-primary" disabled={savingMaint || machines.length === 0}>
-                <CalendarClock size={14} /> {savingMaint ? 'Saving Maintenance...' : 'Save Maintenance'}
-              </button>
-            </div>
-          </form>
+            </form>
+          </div>
         </div>
       </div>
+          )}
 
       {/* ── 3. Opening Stock Entry Form ── */}
+      {(masterTab === 'assets' || masterTab === 'opening-stock') && (
       <div className="card mb-4">
         <div className="card-header">
           <span className="card-title"><Boxes size={15} /> Opening Stock Entry</span>
@@ -562,35 +635,97 @@ export default function MasterFormPage() {
           </div>
         </form>
       </div>
+      )}
 
-      {/* ── Synced Machinery Master Register ── */}
+      {/* ── Synced Machinery Master Register & Substitute Register ── */}
+      {(masterTab === 'assets' || masterTab === 'machinery') && (() => {
+        const normalMachines = machines.filter((m) => String(m.MachineType || '').toUpperCase() !== 'SUBSTITUTE');
+        const substituteMachines = machines.filter((m) => String(m.MachineType || '').toUpperCase() === 'SUBSTITUTE');
+        const machineCols = [
+          { key: 'MachineCode', label: 'Machinery No', render: (r) => <strong>{r.MachineCode}</strong> },
+          { key: 'MachineName', label: 'Name' },
+          { key: 'PurchaseDate', label: 'Bought Date', render: (r) => formatDate(r.PurchaseDate) },
+          { key: 'PurchaseCost', label: 'Cost', align: 'right', render: (r) => formatCurrency(r.PurchaseCost) },
+          { key: 'NextMaintenanceDueDate', label: 'Maintenance Date', render: (r) => formatDate(r.NextMaintenanceDueDate) },
+          { key: 'LastMaintenanceDate', label: 'Last Maintenance', render: (r) => formatDate(r.LastMaintenanceDate) },
+          { key: 'CumulativeRepairCost', label: 'Maint. Cost', align: 'right', render: (r) => formatCurrency(r.CumulativeRepairCost) },
+          {
+            key: 'MaintenanceStatus',
+            label: 'Status',
+            render: (r) => <StatusBadge status={r.MaintenanceStatus || (r.IsActive ? 'WORKING' : 'INACTIVE')} />,
+          },
+          {
+            key: 'actions',
+            label: 'Action',
+            render: (r) => (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={deletingMachineId === r.MachineId}
+                onClick={() => handleDeleteMachine(r)}
+              >
+                <Trash2 size={13} /> {deletingMachineId === r.MachineId ? 'Deleting...' : 'Delete'}
+              </button>
+            ),
+          },
+        ];
+        return (
+        <>
       <div className="card mb-4">
         <div className="card-header">
-          <span className="card-title">Machinery Master Register ({machines.length})</span>
+          <span className="card-title">Machinery Master Register ({normalMachines.length})</span>
           <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Live synced with Equipment Master &amp; Expenses</span>
         </div>
         <DataTable
           loading={loading}
-          rows={machines}
-          emptyMessage="No machinery added yet."
-          columns={[
-            { key: 'MachineCode', label: 'Machinery No', render: (r) => <strong>{r.MachineCode}</strong> },
-            { key: 'MachineName', label: 'Name' },
-            { key: 'PurchaseDate', label: 'Bought Date', render: (r) => formatDate(r.PurchaseDate) },
-            { key: 'PurchaseCost', label: 'Cost', align: 'right', render: (r) => formatCurrency(r.PurchaseCost) },
-            { key: 'NextMaintenanceDueDate', label: 'Maintenance Date', render: (r) => formatDate(r.NextMaintenanceDueDate) },
-            { key: 'LastMaintenanceDate', label: 'Last Maintenance', render: (r) => formatDate(r.LastMaintenanceDate) },
-            { key: 'CumulativeRepairCost', label: 'Maint. Cost', align: 'right', render: (r) => formatCurrency(r.CumulativeRepairCost) },
-            {
-              key: 'MaintenanceStatus',
-              label: 'Status',
-              render: (r) => <StatusBadge status={r.MaintenanceStatus || (r.IsActive ? 'WORKING' : 'INACTIVE')} />,
-            },
-          ]}
+          rows={normalMachines}
+          emptyMessage="No normal machinery added yet."
+          columns={machineCols}
         />
       </div>
 
+      <div className="card mb-4">
+        <div className="card-header">
+          <span className="card-title">Substitute Machinery Register ({substituteMachines.length})</span>
+          <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Substitute / Backup Machinery (Date &amp; Cost)</span>
+        </div>
+        <DataTable
+          loading={loading}
+          rows={substituteMachines}
+          emptyMessage="No substitute machinery added yet."
+          columns={machineCols}
+        />
+      </div>
+
+      <div className="card mb-4">
+        <div className="card-header">
+          <span className="card-title">Machinery History ({machineLogs.length})</span>
+          <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Maintenance &amp; Status History</span>
+        </div>
+        <DataTable
+          keyField="StatusLogId"
+          loading={loading}
+          rows={machineLogs}
+          emptyMessage="No machinery history recorded yet."
+          columns={[
+            { key: 'LogDate', label: 'Date', render: (r) => formatDate(r.LogDate || r.CreatedAt) },
+            { key: 'MachineCode', label: 'Machinery No', render: (r) => <strong>{r.MachineCode || '-'}</strong> },
+            { key: 'MachineName', label: 'Machine' },
+            { key: 'InUseCount', label: 'In Use', align: 'right', render: (r) => r.InUseCount ?? 0 },
+            { key: 'IssueNotWorkingCount', label: 'Not Working', align: 'right', render: (r) => r.IssueNotWorkingCount ?? 0 },
+            { key: 'GivenForRepairCount', label: 'Sent Repair', align: 'right', render: (r) => r.GivenForRepairCount ?? 0 },
+            { key: 'RepairCost', label: 'Maint. Cost', align: 'right', render: (r) => formatCurrency(r.RepairCost) },
+            { key: 'RepairStatus', label: 'Status', render: (r) => <StatusBadge status={r.RepairStatus || 'COMPLETED'} /> },
+            { key: 'Remarks', label: 'Remarks', render: (r) => r.IssueDetails || r.Remarks || '-' },
+          ]}
+        />
+      </div>
+        </>
+        );
+      })()}
+
       {/* ── Synced Central Stock Register ── */}
+      {(masterTab === 'assets' || masterTab === 'opening-stock') && (
       <div className="card">
         <div className="card-header">
           <span className="card-title">Central Stock Register (Opening &amp; Closing Stock)</span>
@@ -610,6 +745,7 @@ export default function MasterFormPage() {
           ]}
         />
       </div>
+      )}
         </>
       )}
     </div>

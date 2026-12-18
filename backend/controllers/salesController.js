@@ -141,7 +141,7 @@ async function listSalesInvoices(req, res, next) {
       executeQuery(
         `SELECT si.*,
                 u.FullName AS CreatedByName,
-                (SELECT STRING_AGG(sii.ProductName + ' (' + CAST(CAST(sii.QuantityMT AS DECIMAL(14,3)) AS NVARCHAR(30)) + ' ' + sii.Unit + ')', ', ')
+                (SELECT STRING_AGG(CAST(sii.ProductName + ' (' + CAST(CAST(sii.QuantityMT AS DECIMAL(14,3)) AS NVARCHAR(30)) + ' ' + sii.Unit + ')' AS NVARCHAR(MAX)), ', ')
                  FROM dbo.SalesInvoiceItems sii WHERE sii.SalesInvoiceId = si.SalesInvoiceId) AS ProductDetails
          FROM dbo.SalesInvoices si
          INNER JOIN dbo.Users u ON u.UserId = si.CreatedBy

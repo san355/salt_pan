@@ -14,6 +14,9 @@ router.post('/upload-photo', requireRoles('SUPERVISOR', 'MANAGER', 'ADMIN'), upl
 });
 router.post('/entries', requireRoles('SUPERVISOR', 'MANAGER', 'ADMIN'), ctrl.submitPanEntry);
 router.post('/entries/:id/review', requireRoles('MANAGER', 'ADMIN'), ctrl.reviewPanEntry);
+router.get('/pipe-inspections', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.listPipeInspections);
+router.post('/pipe-inspections', requireRoles('SUPERVISOR'), ctrl.createPipeInspection);
+router.patch('/pipe-inspections/:id/cleaned', requireRoles('SUPERVISOR'), ctrl.markPipeCleaned);
 router.get('/alerts', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getAlerts);
 router.post('/alerts/:alertId/acknowledge', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.acknowledgeAlert);
 

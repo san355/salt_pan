@@ -408,7 +408,7 @@ async function buildReportData(reportType, filters, user) {
       ];
       const res = await executeQuery(
         `SELECT si.*,
-                (SELECT STRING_AGG(sii.ProductName + ' (' + CAST(CAST(sii.QuantityMT AS DECIMAL(14,3)) AS NVARCHAR(30)) + ')', ', ')
+                (SELECT STRING_AGG(CAST(sii.ProductName + ' (' + CAST(CAST(sii.QuantityMT AS DECIMAL(14,3)) AS NVARCHAR(30)) + ')' AS NVARCHAR(MAX)), ', ')
                  FROM dbo.SalesInvoiceItems sii WHERE sii.SalesInvoiceId = si.SalesInvoiceId) AS ProductDetails
          FROM dbo.SalesInvoices si
          WHERE si.InvoiceDate BETWEEN @StartDate AND @EndDate

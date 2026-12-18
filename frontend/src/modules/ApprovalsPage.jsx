@@ -212,7 +212,6 @@ export default function ApprovalsPage() {
           columns={[
             { key: 'ApprovalId', label: 'ID' },
             { key: 'ModuleName', label: 'Module' },
-            { key: 'RecordId', label: 'Record #' },
             { key: 'PanNumber', label: 'Saltpan', render: (r) => r.PanNumber ? `${r.PanNumber} (${r.PanName})` : 'Common' },
             { key: 'SubmittedByName', label: 'Submitted By' },
             { key: 'SubmittedAt', label: 'Submitted At', render: (r) => formatDateTime(r.SubmittedAt) },
@@ -222,9 +221,6 @@ export default function ApprovalsPage() {
               label: 'Actions',
               render: (r) => (
                 <div className="flex-gap">
-                  <button type="button" className="btn btn-outline btn-sm" onClick={() => openDetail(r.ApprovalId)}>
-                    <Eye size={13} /> Inspect
-                  </button>
                   {canDecide && r.CurrentStatus === 'SUBMITTED' && (
                     <>
                       <button type="button" className="btn btn-success btn-sm" onClick={() => handleApprove(r.ApprovalId)}>

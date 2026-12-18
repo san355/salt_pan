@@ -30,6 +30,59 @@ function readAreasCache() {
   }
 }
 
+function PipeInspectionCard({ rows = [], title = 'Monthly Pipe Details (AI Dirt Detection)', showPanColumn = true }) {
+  const uploadedRows = rows.filter((p) => Boolean(p?.PhotoUrl && String(p.PhotoUrl).trim()));
+  if (uploadedRows.length === 0) return null;
+  const dirtyCount = uploadedRows.filter((p) => p.AiStatus === 'DIRTY').length;
+
+  const cols = [
+    { key: 'InspectionDate', label: 'Date', render: (r) => formatDate(r.InspectionDate) },
+    ...(showPanColumn
+      ? [{
+          key: 'PanNumber',
+          label: 'Plot / Pan',
+          render: (r) => `${r.PlotName ? `${r.PlotName} • ` : ''}${r.PanNumber}${r.PanCategory ? ` (${r.PanCategory === 'THEPPAM' ? 'Theppam' : 'Patthy'})` : ''}`,
+        }]
+      : []),
+    {
+      key: 'PhotoUrl',
+      label: 'Pipe Photo',
+      render: (r) => (
+        <a href={r.PhotoUrl} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <img src={r.PhotoUrl} alt="Pipe" style={{ width: 40, height: 40, objectFit: 'cover', borderRadius: 6, border: '1px solid #cbd5e1' }} />
+          <span>View</span>
+        </a>
+      ),
+    },
+    {
+      key: 'AiStatus',
+      label: 'AI Detection',
+      render: (r) => (
+        <span className={`status-badge ${r.AiStatus === 'DIRTY' ? 'badge-danger' : 'badge-success'}`}>
+          {r.AiStatus} ({r.DirtPercentage}%)
+        </span>
+      ),
+    },
+    { key: 'DetectedDetails', label: 'AI Findings' },
+    { key: 'ActionRecommendation', label: 'Action Required' },
+    { key: 'UploadedByName', label: 'Supervisor', render: (r) => r.UploadedByName || '-' },
+  ];
+
+  return (
+    <div className="card">
+      <div className="card-header">
+        <span className="card-title">{title}</span>
+        <span style={{ fontSize: 12, color: dirtyCount > 0 ? '#b91c1c' : 'var(--color-text-muted)', fontWeight: dirtyCount > 0 ? 700 : 400 }}>
+          {dirtyCount > 0 ? `${dirtyCount} dirty pipe(s) requiring cleaning` : `${uploadedRows.length} clean pipe photo(s)`}
+        </span>
+      </div>
+      <div className="dash-table-scroll">
+        <DataTable keyField="InspectionId" rows={uploadedRows} columns={cols} />
+      </div>
+    </div>
+  );
+}
+
 const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
   { startDate = null, endDate = null },
   ref
@@ -144,7 +197,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
     const rows = areas.map((a) => ({
       ...a,
       name: a.areaCode,
-      pct: totalSaltMT > 0 ? Number(((Number(a.saltMT || 0) / totalSaltMT) * 100).toFixed(1)) : 0,
+      pct: totalSaltMT > 0 ? Number(((Number(a.saltMT || 0) / totalSaltMT) * 100).toFixed(0)) : 0,
     }));
     const topArea = rows.reduce((best, cur) => (cur.saltMT > (best?.saltMT ?? -1) ? cur : best), rows[0] || null);
     return { totalSaltMT, rows, topArea };
@@ -178,7 +231,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
         ...p,
         name: p.PlotName,
         saltMT,
-        pct: totalAreaSaltMT > 0 ? Number(((saltMT / totalAreaSaltMT) * 100).toFixed(1)) : 0,
+        pct: totalAreaSaltMT > 0 ? Number(((saltMT / totalAreaSaltMT) * 100).toFixed(0)) : 0,
       };
     });
     const topPlot = rows.reduce((best, cur) => (cur.saltMT > (best?.saltMT ?? -1) ? cur : best), rows[0] || null);
@@ -261,9 +314,12 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
 
   const renderShortCodeCell = (pan, shortCode, isTheppam) => {
     const fullName = pan.PanName || pan.PanNumber;
-    const health = pan.PanHealthStatus || (
-      pan.GridStatus === 'ALERT' ? 'RED' : pan.GridStatus === 'PENDING' ? 'YELLOW' : 'GREEN'
-    );
+    const isDirtyPipe = Boolean(pan.LatestPipePhotoUrl && pan.LatestPipeAiStatus === 'DIRTY');
+    const health = isDirtyPipe
+      ? 'RED'
+      : (pan.PanHealthStatus || (
+          pan.GridStatus === 'ALERT' ? 'RED' : pan.GridStatus === 'PENDING' ? 'YELLOW' : 'GREEN'
+        ));
     const healthClass =
       health === 'RED'
         ? 'vp-cell-invalid'
@@ -271,14 +327,14 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
           ? 'vp-cell-warning'
           : (isTheppam ? 'vp-cell-theppam' : 'vp-cell-patthy');
     const healthLabel =
-      health === 'RED' ? 'Notice' : health === 'YELLOW' ? 'Warning / Unapproved' : 'All OK';
+      isDirtyPipe ? 'Invalid (Dirty Pipe)' : health === 'RED' ? 'Notice' : health === 'YELLOW' ? 'Warning / Unapproved' : 'All OK';
     return (
       <button
         key={pan.SaltpanId}
         type="button"
         onClick={() => openPanDetailsPopup(pan, shortCode)}
         className={`vp-cell ${healthClass}`}
-        title={`${fullName} (${healthLabel}) — Click for details${Number(pan.TotalSaltMT || 0) > 0 ? ` · Salt: ${formatNumber(pan.TotalSaltMT, 2)} MT` : ''}`}
+        title={`${fullName} (${healthLabel}) — Click for details${Number(pan.TotalSaltMT || 0) > 0 ? ` | Salt: ${formatNumber(pan.TotalSaltMT, 0)} MT` : ''}`}
       >
         <span className="vp-cell-code">{shortCode}</span>
       </button>
@@ -294,7 +350,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
           <div className="area-legend-inline">
             <span className="plot-legend-item is-green"><i /> OK</span>
             <span className="plot-legend-item is-yellow"><i /> Warning</span>
-            <span className="plot-legend-item is-red"><i /> Invalid</span>
+            <span className="plot-legend-item is-red"><i /> Notice</span>
           </div>
         </div>
         <div className="card-body" style={{ padding: '8px 10px' }}>
@@ -345,7 +401,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
             <div className="plot-legend-strip">
               <span className="plot-legend-item is-green"><i /> All OK</span>
               <span className="plot-legend-item is-yellow"><i /> Warning (Manager Unapproved / Machinery Maint.)</span>
-              <span className="plot-legend-item is-red"><i /> Supervisor Invalidation</span>
+              <span className="plot-legend-item is-red"><i /> Supervisor Notice</span>
             </div>
 
             {plotShareData.rows.length === 0 ? (
@@ -430,7 +486,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                     <div className="area-legend-inline">
                       <span className="plot-legend-item is-green"><i /> OK</span>
                       <span className="plot-legend-item is-yellow"><i /> Warning</span>
-                      <span className="plot-legend-item is-red"><i /> Invalid</span>
+                      <span className="plot-legend-item is-red"><i /> Notice</span>
                     </div>
                   </div>
                   <div
@@ -488,9 +544,6 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
         wide
       >
         {inspectedPan && (() => {
-          const health = inspectedPan.PanHealthStatus || (
-            inspectedPan.GridStatus === 'ALERT' ? 'RED' : inspectedPan.GridStatus === 'PENDING' ? 'YELLOW' : 'GREEN'
-          );
           const invalidRows = (panDetailData?.validationResults || []).filter(
             (v) => v.Severity !== 'NORMAL' && v.Status !== 'NORMAL'
           );
@@ -500,6 +553,17 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
           );
           const pendingApprovals = panDetailData?.pendingApprovals || [];
           const maintIssues = panDetailData?.machineryIssues || [];
+          const panPipes = (panDetailData?.pipeInspections || []).filter((p) => Boolean(p?.PhotoUrl && String(p.PhotoUrl).trim()));
+          const latestDirtyPipe = panPipes[0]?.AiStatus === 'DIRTY'
+            ? panPipes[0]
+            : (inspectedPan.LatestPipePhotoUrl && inspectedPan.LatestPipeAiStatus === 'DIRTY'
+                ? { DirtPercentage: inspectedPan.LatestPipeDirtPct }
+                : null);
+          const health = latestDirtyPipe
+            ? 'RED'
+            : (inspectedPan.PanHealthStatus || (
+                inspectedPan.GridStatus === 'ALERT' ? 'RED' : inspectedPan.GridStatus === 'PENDING' ? 'YELLOW' : 'GREEN'
+              ));
 
           return (
             <div className="space-y-3">
@@ -508,12 +572,14 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                   <AlertTriangle size={18} style={{ flexShrink: 0 }} />
                   <div>
                     <div style={{ fontWeight: 800 }}>
-                      INVALID: Supervisor entry validation failed for {inspectedPan.PanName || inspectedPan.PanNumber}
+                      INVALID: {inspectedPan.PanName || inspectedPan.PanNumber}
                     </div>
                     <div style={{ fontSize: 12.5, marginTop: 2 }}>
-                      {invalidRows.length > 0
-                        ? `${invalidRows.length} invalid rule(s): ${invalidRows.slice(0, 3).map((r) => `${r.RuleName} (${r.ActualValue} vs ${r.ExpectedValue || '-'})`).join('; ')}`
-                        : (alerts[0]?.Message || 'Out-of-range or critical invalid supervisor submission detected.')}
+                      {latestDirtyPipe
+                        ? `Pipe is DIRTY (${latestDirtyPipe.DirtPercentage ?? 0}% dirt detected by AI) — pipe cleaning and clean photo upload required.`
+                        : invalidRows.length > 0
+                          ? `${invalidRows.length} invalid rule(s): ${invalidRows.slice(0, 3).map((r) => `${r.RuleName} (${r.ActualValue} vs ${r.ExpectedValue || '-'})`).join('; ')}`
+                          : (alerts[0]?.Message || 'Out-of-range or critical invalid supervisor submission detected.')}
                     </div>
                   </div>
                 </div>
@@ -537,10 +603,40 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                 <div className="alert-banner success" style={{ marginBottom: 0 }}>
                   <CheckCircle2 size={18} style={{ flexShrink: 0 }} />
                   <div>
-                    <strong>All OK:</strong> No invalid or warning items on this pan.
+                    <strong>All OK:</strong> No notice or warning items on this pan.
                   </div>
                 </div>
               )}
+
+              {/* Alter Patthy / Theppam Name */}
+              <div className="card" style={{ padding: 12 }}>
+                <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>Alter Patthy / Theppam Name</div>
+                <form
+                  className="flex-gap"
+                  style={{ flexWrap: 'wrap', alignItems: 'center' }}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const nextName = (e.target.elements.panNameInput?.value || '').trim();
+                    if (!nextName) return;
+                    try {
+                      await axiosClient.put(`/location-plots/pan-name/${panPopup.SaltpanId}`, { panName: nextName });
+                      toast.success('Pan name updated');
+                      setPanPopup((prev) => (prev ? { ...prev, PanName: nextName } : prev));
+                    } catch (err) {
+                      toast.error(getErrorMessage(err));
+                    }
+                  }}
+                >
+                  <input
+                    name="panNameInput"
+                    className="form-input"
+                    style={{ flex: 1, minWidth: 180 }}
+                    defaultValue={panPopup?.PanName || panPopup?.PanNumber || ''}
+                    placeholder="Enter new Patthy / Theppam name"
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm">Update Name</button>
+                </form>
+              </div>
 
               {panDetailLoading ? (
                 <div className="state-box-sm">Loading invalid / warning details...</div>
@@ -548,7 +644,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                 <div className="space-y-3">
                   {invalidRows.length > 0 && (
                     <div className="card">
-                      <div className="card-header"><span className="card-title">Invalid Validation Details</span></div>
+                      <div className="card-header"><span className="card-title">Notice Validation Details</span></div>
                       <div className="dash-table-scroll">
                         <DataTable
                           keyField="ValidationId"
@@ -556,7 +652,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                           columns={[
                             { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
                             { key: 'SupervisorName', label: 'Supervisor' },
-                            { key: 'RuleName', label: 'Invalid Field / Rule' },
+                            { key: 'RuleName', label: 'Notice Field / Rule' },
                             { key: 'ActualValue', label: 'Actual', render: (r) => <strong>{r.ActualValue ?? '-'}</strong> },
                             { key: 'ExpectedValue', label: 'Expected', render: (r) => r.ExpectedValue ?? '-' },
                             { key: 'Severity', label: 'Severity', render: (r) => <StatusBadge status={r.Severity} /> },
@@ -633,6 +729,12 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                       </div>
                     </div>
                   )}
+
+                  <PipeInspectionCard
+                    title={`${inspectedPan.PanNumber} — Monthly Pipe Details`}
+                    rows={panPipes}
+                    showPanColumn={false}
+                  />
                 </div>
               )}
             </div>

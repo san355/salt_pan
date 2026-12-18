@@ -42,6 +42,7 @@ router.patch('/crystallizers/:id/status', requireRoles('MD'), validate(statusTog
 router.get('/employees', ctrl.listEmployees);
 router.post('/employees', requireRoles('MANAGER', 'MD', 'ADMIN'), validate(employeeSchema), ctrl.createEmployee);
 router.put('/employees/:id', requireRoles('MANAGER', 'MD', 'ADMIN'), validate(employeeSchema), ctrl.updateEmployee);
+router.delete('/employees/:id', requireRoles('MANAGER', 'MD', 'ADMIN'), ctrl.deleteEmployee);
 router.patch('/employees/:id/status', requireRoles('MANAGER', 'MD', 'ADMIN'), validate(statusToggleSchema), ctrl.toggleEmployeeStatus);
 
 // Equipment

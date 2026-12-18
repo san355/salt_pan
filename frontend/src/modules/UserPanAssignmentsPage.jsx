@@ -5,7 +5,6 @@ import { useToast } from '../hooks/useToast';
 import DataTable from '../components/DataTable';
 import Modal from '../components/Modal';
 import PageHeader from '../components/PageHeader';
-import { formatPanLabel } from '../utils/panDisplay';
 import { useAuth } from '../hooks/useAuth';
 
 export default function UserPanAssignmentsPage() {
@@ -13,7 +12,7 @@ export default function UserPanAssignmentsPage() {
   const { toast } = useToast();
   const toastRef = useRef(toast);
   const [users, setUsers] = useState([]);
-  const [pans, setPans] = useState([]);
+  const [panDataPlots, setPanDataPlots] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
@@ -22,38 +21,60 @@ export default function UserPanAssignmentsPage() {
 
   useEffect(() => { toastRef.current = toast; }, [toast]);
 
-  useEffect(() => {
-    let active = true;
+  const loadAssignments = () => {
+    setLoading(true);
     Promise.all([
       axiosClient.get('/users/assignment-options'),
-      axiosClient.get('/saltpans?panCategory=PLOT_MASTER&limit=200'),
+      axiosClient.get('/location-plots/pan-data'),
     ])
       .then(([usersResponse, pansResponse]) => {
-        if (!active) return;
         setUsers(usersResponse.data.data || []);
-        setPans(pansResponse.data.data || []);
+        setPanDataPlots(pansResponse.data.data || []);
       })
       .catch((error) => {
-        if (active) toastRef.current.error(getErrorMessage(error));
+        toastRef.current.error(getErrorMessage(error));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        setLoading(false);
       });
-    return () => { active = false; };
+  };
+
+  useEffect(() => {
+    loadAssignments();
   }, []);
 
-  const openAssignments = (user) => {
-    setEditingUser(user);
-    const validIds = (user.assignedSaltpans || [])
-      .map((pan) => pan.SaltpanId)
-      .filter((id) => pans.some((p) => p.SaltpanId === id));
-    setSelectedIds([...new Set(validIds)]);
+  const seenPlotPanIds = new Set();
+  const plotsByArea = panDataPlots.reduce((acc, pl) => {
+    if (!pl.SaltpanId || seenPlotPanIds.has(pl.SaltpanId)) return acc;
+    seenPlotPanIds.add(pl.SaltpanId);
+    const area = pl.LocationCode || 'Other';
+    if (!acc[area]) acc[area] = [];
+    acc[area].push(pl);
+    return acc;
+  }, {});
+
+  const openAssignments = (targetUser) => {
+    setEditingUser(targetUser);
+    const uniqueIds = [...new Set(
+      (targetUser.assignedSaltpans || [])
+        .map((pan) => Number(pan.SaltpanId))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    )];
+    setSelectedIds(uniqueIds);
   };
 
   const togglePan = (saltpanId) => {
-    setSelectedIds((current) => current.includes(saltpanId)
+    setSelectedIds((current) => (current.includes(saltpanId)
       ? current.filter((id) => id !== saltpanId)
-      : [...current, saltpanId]);
+      : [...current, saltpanId]));
+  };
+
+  const toggleAreaSelection = (areaPlots) => {
+    const ids = areaPlots.map((pl) => pl.SaltpanId).filter(Boolean);
+    const allSelected = ids.length > 0 && ids.every((id) => selectedIds.includes(id));
+    setSelectedIds((current) => (allSelected
+      ? current.filter((id) => !ids.includes(id))
+      : [...new Set([...current, ...ids])]));
   };
 
   const saveAssignments = async (event) => {
@@ -61,15 +82,11 @@ export default function UserPanAssignmentsPage() {
     if (!editingUser) return;
     setSaving(true);
     try {
-      const uniqueIds = [...new Set(selectedIds)];
+      const uniqueIds = [...new Set(selectedIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))];
       await axiosClient.put(`/users/${editingUser.UserId}/pan-assignments`, { assignedSaltpanIds: uniqueIds });
       toast.success(`Assigned pans updated for ${editingUser.FullName}`);
       setEditingUser(null);
-      setUsers((current) => current.map((user) => (
-        user.UserId === editingUser.UserId
-          ? { ...user, assignedSaltpans: pans.filter((pan) => selectedIds.includes(pan.SaltpanId)) }
-          : user
-      )));
+      loadAssignments();
     } catch (error) {
       toast.error(getErrorMessage(error));
     } finally {
@@ -82,7 +99,7 @@ export default function UserPanAssignmentsPage() {
       <PageHeader
         title="Supervisor Pan Assignments"
         subtitle={canAssign
-          ? 'Assign original Location/Plot records to Supervisors. Supervisors can enter only assigned pans.'
+          ? 'Assign Area & Plot records (from Pan Data) to Supervisors. Supervisors can enter only assigned pans.'
           : 'View Supervisor assignments. Only Managers can change pan access.'}
       />
       <div className="card">
@@ -94,13 +111,17 @@ export default function UserPanAssignmentsPage() {
           columns={[
             { key: 'FullName', label: 'Supervisor' },
             { key: 'Username', label: 'Username' },
-            { key: 'IsActive', label: 'Account', render: (row) => row.IsActive ? 'Active' : 'Inactive' },
+            { key: 'IsActive', label: 'Account', render: (row) => (row.IsActive ? 'Active' : 'Inactive') },
             {
               key: 'assignedSaltpans',
-              label: 'Assigned location plots',
-              render: (row) => row.assignedSaltpans.length
-                ? row.assignedSaltpans.map((pan) => formatPanLabel(pan)).join('; ')
-                : 'No pans assigned',
+              label: 'Assigned Plots (Pan Data)',
+              render: (row) => {
+                const list = row.assignedSaltpans || [];
+                if (!list.length) return 'No pans assigned';
+                return list
+                  .map((p) => (p.LocationCode && p.PlotName ? `${p.LocationCode} — ${p.PlotName}` : (p.PanName || p.PanNumber)))
+                  .join(', ');
+              },
             },
             {
               key: 'actions',
@@ -115,32 +136,53 @@ export default function UserPanAssignmentsPage() {
         />
       </div>
 
-      {canAssign && <Modal
-        isOpen={Boolean(editingUser)}
-        onClose={() => { if (!saving) setEditingUser(null); }}
-        title={editingUser ? `Assign pans — ${editingUser.FullName}` : ''}
-        footer={null}
-      >
-        <form onSubmit={saveAssignments}>
-          <div className="text-muted mb-3">Select the location/plot records this Supervisor may maintain.</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 8, maxHeight: 420, overflowY: 'auto', padding: 10, border: '1px solid var(--color-border)', borderRadius: 6 }}>
-            {pans.map((pan) => (
-              <label key={pan.SaltpanId} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12.5 }}>
-                <input
-                  type="checkbox"
-                  checked={selectedIds.includes(pan.SaltpanId)}
-                  onChange={() => togglePan(pan.SaltpanId)}
-                />
-                <span>{formatPanLabel(pan)}</span>
-              </label>
-            ))}
-          </div>
-          <div className="flex-gap mt-4" style={{ justifyContent: 'flex-end' }}>
-            <button type="button" className="btn btn-outline" disabled={saving} onClick={() => setEditingUser(null)}>Cancel</button>
-            <button type="submit" className="btn btn-teal" disabled={saving}>{saving ? 'Saving...' : 'Save assignments'}</button>
-          </div>
-        </form>
-      </Modal>}
+      {canAssign && (
+        <Modal
+          isOpen={Boolean(editingUser)}
+          onClose={() => { if (!saving) setEditingUser(null); }}
+          title={editingUser ? `Assign Plots & Pans — ${editingUser.FullName}` : ''}
+          footer={null}
+        >
+          <form onSubmit={saveAssignments}>
+            <div className="text-muted mb-3">Select Area or individual Plots this Supervisor may maintain.</div>
+            <div style={{ maxHeight: 360, overflowY: 'auto', padding: 10, border: '1px solid var(--color-border)', borderRadius: 6, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {Object.keys(plotsByArea).length === 0 ? (
+                <div className="text-muted" style={{ fontSize: 12 }}>No Pan Data plots available. Add Areas &amp; Plots in Daily Pan Reports first.</div>
+              ) : Object.entries(plotsByArea).map(([areaName, areaPlots]) => {
+                const allAreaSelected = areaPlots.every((pl) => selectedIds.includes(pl.SaltpanId));
+                return (
+                  <div key={areaName} style={{ borderBottom: '1px solid var(--color-border)', paddingBottom: 8 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, marginBottom: 6, color: 'var(--color-text)' }}>
+                      <input
+                        type="checkbox"
+                        checked={allAreaSelected}
+                        onChange={() => toggleAreaSelection(areaPlots)}
+                      />
+                      <span>Area: {areaName} ({areaPlots.length} Plots)</span>
+                    </label>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 6, paddingLeft: 18 }}>
+                      {areaPlots.map((pl) => (
+                        <label key={pl.PlotId} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(pl.SaltpanId)}
+                            onChange={() => togglePan(pl.SaltpanId)}
+                          />
+                          <span>{pl.PlotName} (P:{pl.PatthyCount || 0} / T:{pl.TheppamCount || 0})</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex-gap mt-4" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-outline" disabled={saving} onClick={() => setEditingUser(null)}>Cancel</button>
+              <button type="submit" className="btn btn-teal" disabled={saving}>{saving ? 'Saving...' : 'Save assignments'}</button>
+            </div>
+          </form>
+        </Modal>
+      )}
     </div>
   );
 }

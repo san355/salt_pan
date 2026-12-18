@@ -3,6 +3,7 @@ const ApiError = require('../utils/apiError');
 const { logAudit } = require('../utils/auditLogger');
 const { triggerAlert, getOperationalRules } = require('../services/alertService');
 const { getSaltpanScopeFilter, hasSaltpanAccess } = require('../middleware/rbac');
+const { resolveUploadFilePath } = require('../services/pipeInspectionService');
 
 const PDF_OBSERVATIONS = [
   'KKS is the largest recorded production location, with 478 Patthy and 303 Theppam.',
@@ -609,7 +610,11 @@ async function generatePlotPans(req, res, next) {
 async function listPanData(req, res, next) {
   try {
     const { syncSevenDayIntervalReminders } = require('../services/panIntervalReminderService');
-    await syncSevenDayIntervalReminders().catch(() => {});
+    const { syncMonthlyPipeReminders } = require('../services/panPipeReminderService');
+    await Promise.all([
+      syncSevenDayIntervalReminders().catch(() => {}),
+      syncMonthlyPipeReminders().catch(() => {}),
+    ]);
     const includePans = req.query.includePans === '1' || req.query.includePans === 'true';
     const locationCode = (req.query.locationCode || '').trim() || null;
     const startDate = (req.query.startDate || '').trim() || null;
@@ -673,6 +678,18 @@ async function listPanData(req, res, next) {
                  INNER JOIN dbo.Saltpans s ON s.SaltpanId = pa.SaltpanId
                  WHERE s.IsActive = 1 AND (s.PlotId = lp.PlotId OR s.SaltpanId = lp.SaltpanId)
                    AND pa.IsAcknowledged = 0 AND pa.Severity = 'CRITICAL')
+                +
+                (SELECT COUNT(*)
+                 FROM dbo.Saltpans spipe
+                 OUTER APPLY (
+                   SELECT TOP 1 pi.AiStatus
+                   FROM dbo.PanPipeInspections pi
+                   WHERE pi.SaltpanId = spipe.SaltpanId
+                     AND ISNULL(LTRIM(RTRIM(pi.PhotoUrl)), '') <> ''
+                   ORDER BY pi.InspectionDate DESC, pi.InspectionId DESC
+                 ) lpipe
+                 WHERE spipe.IsActive = 1 AND (spipe.PlotId = lp.PlotId OR spipe.SaltpanId = lp.SaltpanId)
+                   AND lpipe.AiStatus = 'DIRTY')
               ) AS InvalidCount,
               (
                 (SELECT COUNT(*)
@@ -783,6 +800,14 @@ async function listPanData(req, res, next) {
                 s.Latitude, s.Longitude, s.GpsAccuracyM, s.GpsRegisteredAt,
                 s.WaterSupplyDone, s.WaterSuppliedDate, s.ExpectedHarvestDate,
                 s.LastIntervalEntryDate, s.NextIntervalDueDate,
+                s.LastPipeInspectionDate, s.NextPipeInspectionDueDate, s.LatestPipeCondition,
+                pipeLatest.InspectionId AS LatestPipeInspectionId,
+                pipeLatest.InspectionMonth AS LatestPipeMonth,
+                pipeLatest.PhotoUrl AS LatestPipePhotoUrl,
+                pipeLatest.AiStatus AS LatestPipeAiStatus,
+                pipeLatest.DirtPercentage AS LatestPipeDirtPct,
+                pipeLatest.DetectedDetails AS LatestPipeDetails,
+                pipeLatest.ActionRecommendation AS LatestPipeAction,
                 le.PanEntryId AS LatestEntryId, le.EntryDate AS LatestEntryDate,
                 ieToday.PanEntryId AS TodayIntervalEntryId,
                 ieLatest.PanWidthM AS SupWidthM, ieLatest.PanHeightM AS SupHeightM,
@@ -795,7 +820,7 @@ async function listPanData(req, res, next) {
                 le.DensityPhotoUrl, le.TemperaturePhotoUrl,
                 le.DensityPhotoLat, le.DensityPhotoLng, le.TemperaturePhotoLat, le.TemperaturePhotoLng,
                 COALESCE(le.ValidationStatus, ieLatest.ValidationStatus) AS LatestValidationStatus,
-                (SELECT STRING_AGG(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')', '; ')
+                (SELECT STRING_AGG(CAST(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')' AS NVARCHAR(MAX)), '; ')
                  FROM dbo.ProductionValidationResults pvr
                  WHERE pvr.PanEntryId = le.PanEntryId AND pvr.Severity <> 'NORMAL') AS LatestInvalidFields
          FROM dbo.Saltpans s
@@ -817,13 +842,33 @@ async function listPanData(req, res, next) {
            WHERE e3.SaltpanId = s.SaltpanId AND e3.IsDraft = 0 AND e3.EntryType = 'INTERVAL'
            ORDER BY e3.EntryDate DESC, e3.CreatedAt DESC
          ) ieLatest
+         OUTER APPLY (
+           SELECT TOP 1 pi.*
+           FROM dbo.PanPipeInspections pi
+           WHERE pi.SaltpanId = s.SaltpanId
+             AND ISNULL(LTRIM(RTRIM(pi.PhotoUrl)), '') <> ''
+           ORDER BY pi.InspectionDate DESC, pi.InspectionId DESC
+         ) pipeLatest
          WHERE s.IsActive = 1 AND s.PlotId IS NOT NULL AND s.PanCategory IN ('PATTHY', 'THEPPAM')
            AND (@LocationCode IS NULL OR s.Location = @LocationCode)
          ORDER BY s.PanCategory, s.SaltpanId`,
         [{ name: 'LocationCode', type: sql.NVarChar(150), value: locationCode }]
       );
       const map = {};
-      for (const pan of pansRes.recordset) {
+      for (const rawPan of pansRes.recordset) {
+        const hasValidPipe = Boolean(rawPan.LatestPipePhotoUrl && resolveUploadFilePath(rawPan.LatestPipePhotoUrl));
+        const pan = hasValidPipe
+          ? rawPan
+          : {
+              ...rawPan,
+              LatestPipeInspectionId: null,
+              LatestPipeMonth: null,
+              LatestPipePhotoUrl: null,
+              LatestPipeAiStatus: null,
+              LatestPipeDirtPct: null,
+              LatestPipeDetails: null,
+              LatestPipeAction: null,
+            };
         if (!map[pan.PlotId]) map[pan.PlotId] = [];
         map[pan.PlotId].push(pan);
       }
@@ -841,18 +886,19 @@ async function listPanData(req, res, next) {
 async function getPanRecords(req, res, next) {
   try {
     const saltpanId = parseInt(req.params.saltpanId, 10);
-    const [panRes, entriesRes] = await Promise.all([
+    const [panRes, entriesRes, pipeRes] = await Promise.all([
       executeQuery(
         `SELECT SaltpanId, PanNumber, PanName, Location, PanCategory, PlotId,
                 PanWidthM, PanHeightM, VerticalLines, HorizontalLines,
                 WaterLevelMinCm, WaterLevelMaxCm,
-                Latitude, Longitude, GpsAccuracyM, GpsRegisteredAt
+                Latitude, Longitude, GpsAccuracyM, GpsRegisteredAt,
+                LastPipeInspectionDate, NextPipeInspectionDueDate, LatestPipeCondition
          FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`,
         [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
       ),
       executeQuery(
         `SELECT e.*, u.FullName AS SupervisorName,
-                (SELECT STRING_AGG(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')', '; ')
+                (SELECT STRING_AGG(CAST(pvr.RuleName + ': ' + pvr.ActualValue + ' (expected ' + ISNULL(pvr.ExpectedValue, '-') + ')' AS NVARCHAR(MAX)), '; ')
                  FROM dbo.ProductionValidationResults pvr
                  WHERE pvr.PanEntryId = e.PanEntryId AND pvr.Severity <> 'NORMAL') AS InvalidFields
          FROM dbo.PanDailyEntries e
@@ -861,13 +907,25 @@ async function getPanRecords(req, res, next) {
          ORDER BY e.EntryDate DESC, e.CreatedAt DESC`,
         [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
       ),
+      executeQuery(
+        `SELECT TOP 24 p.*, u.FullName AS UploadedByName
+         FROM dbo.PanPipeInspections p
+         LEFT JOIN dbo.Users u ON u.UserId = p.UploadedBy
+         WHERE p.SaltpanId = @SaltpanId
+           AND ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''
+         ORDER BY p.InspectionDate DESC, p.InspectionId DESC`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
     ]);
+
+    const pipeInspections = (pipeRes.recordset || []).filter((r) => Boolean(resolveUploadFilePath(r.PhotoUrl)));
 
     res.json({
       success: true,
       data: {
         pan: panRes.recordset[0] || null,
         records: entriesRes.recordset,
+        pipeInspections,
       },
     });
   } catch (err) {
@@ -1424,6 +1482,9 @@ async function getSaltPanGrid(req, res, next) {
           le.IsDraft,
           le.IsPoisonCritical,
           ISNULL(al.ActiveAlerts, 0) AS ActiveAlertCount,
+          pipeLatest.AiStatus AS LatestPipeAiStatus,
+          pipeLatest.PhotoUrl AS LatestPipePhotoUrl,
+          pipeLatest.DirtPercentage AS LatestPipeDirtPct,
           (
             CASE WHEN EXISTS (
               SELECT 1 FROM dbo.PanDailyEntries e2
@@ -1435,6 +1496,8 @@ async function getSaltPanGrid(req, res, next) {
               SELECT 1 FROM dbo.ProductionAlerts pa2
               WHERE pa2.SaltpanId = s.SaltpanId AND pa2.IsAcknowledged = 0 AND pa2.Severity = 'CRITICAL'
             ) THEN 1 ELSE 0 END
+            +
+            CASE WHEN pipeLatest.AiStatus = 'DIRTY' THEN 1 ELSE 0 END
           ) AS PanInvalidCount,
           (
             CASE WHEN EXISTS (
@@ -1468,7 +1531,8 @@ async function getSaltPanGrid(req, res, next) {
             ) THEN 1 ELSE 0 END
           ) AS PanWarningCount,
           CASE
-            WHEN EXISTS (
+            WHEN pipeLatest.AiStatus = 'DIRTY'
+              OR EXISTS (
               SELECT 1 FROM dbo.PanDailyEntries e2
               WHERE e2.SaltpanId = s.SaltpanId AND e2.IsDraft = 0
                 AND (e2.IsPoisonCritical = 1 OR e2.ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'REJECTED', 'BELOW TARGET', 'ABOVE TARGET', 'INVALID'))
@@ -1500,7 +1564,8 @@ async function getSaltPanGrid(req, res, next) {
             ELSE 'GREEN'
           END AS PanHealthStatus,
           CASE
-            WHEN ISNULL(al.ActiveAlerts, 0) > 0
+            WHEN pipeLatest.AiStatus = 'DIRTY'
+              OR ISNULL(al.ActiveAlerts, 0) > 0
               OR le.IsPoisonCritical = 1
               OR le.ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'WARNING', 'BELOW TARGET', 'ABOVE TARGET', 'REJECTED')
               OR s.Status IN ('MAINTENANCE', 'BREAKDOWN')
@@ -1528,6 +1593,13 @@ async function getSaltPanGrid(req, res, next) {
           FROM dbo.ProductionAlerts pa
           WHERE pa.SaltpanId = s.SaltpanId AND pa.IsAcknowledged = 0
         ) al
+        OUTER APPLY (
+          SELECT TOP 1 pi.AiStatus, pi.PhotoUrl, pi.DirtPercentage
+          FROM dbo.PanPipeInspections pi
+          WHERE pi.SaltpanId = s.SaltpanId
+            AND ISNULL(LTRIM(RTRIM(pi.PhotoUrl)), '') <> ''
+          ORDER BY pi.InspectionDate DESC, pi.InspectionId DESC
+        ) pipeLatest
         WHERE s.IsActive = 1
           AND ISNULL(s.PanCategory, '') <> 'PLOT_MASTER'
           AND (${roleScopeClause})
@@ -1709,7 +1781,7 @@ async function getSaltPanDetail(req, res, next) {
     const entryIds = entriesRes.recordset.map((e) => String(e.PanEntryId));
     const entryIdList = entryIds.length ? entryIds.map((x) => `'${x}'`).join(',') : "'-1'";
 
-    const [auditRes, correctionsRes, validationsRes, approvalsRes, maintRes] = await Promise.all([
+    const [auditRes, correctionsRes, validationsRes, approvalsRes, maintRes, pipeRes] = await Promise.all([
       executeQuery(
         `SELECT TOP 30 AuditId, Username, Action, Module, RecordId, PreviousValue, NewValue, ChangeReason, CreatedAt
          FROM dbo.AuditLogs
@@ -1757,7 +1829,22 @@ async function getSaltPanDetail(req, res, next) {
          WHERE eq.SaltpanId = @SaltpanId AND ml.Status IN ('PENDING', 'IN_PROGRESS')`,
         [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
       ),
+      executeQuery(
+        `IF OBJECT_ID('dbo.PanPipeInspections', 'U') IS NOT NULL
+         BEGIN
+           SELECT TOP 24 p.*, u.FullName AS UploadedByName
+           FROM dbo.PanPipeInspections p
+           LEFT JOIN dbo.Users u ON u.UserId = p.UploadedBy
+           WHERE p.SaltpanId = @SaltpanId
+             AND ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''
+           ORDER BY p.InspectionDate DESC, p.InspectionId DESC
+         END
+         ELSE SELECT TOP 0 CAST(NULL AS INT) AS InspectionId`,
+        [{ name: 'SaltpanId', type: sql.Int, value: saltpanId }]
+      ),
     ]);
+
+    const pipeInspections = (pipeRes.recordset || []).filter((r) => Boolean(resolveUploadFilePath(r.PhotoUrl)));
 
     res.json({
       success: true,
@@ -1769,6 +1856,7 @@ async function getSaltPanDetail(req, res, next) {
         validationResults: validationsRes.recordset,
         pendingApprovals: approvalsRes.recordset,
         machineryIssues: maintRes.recordset,
+        pipeInspections,
         auditHistory: auditRes.recordset,
         corrections: correctionsRes.recordset,
       },

@@ -309,6 +309,17 @@
   background: var(--color-surface-alt);
 }
 
+.sidebar-link-no-hover,
+.sidebar-link-no-hover:hover,
+.sidebar-link-no-hover:focus,
+.sidebar-link-no-hover:focus-visible,
+.sidebar-link-no-hover.active {
+  background: transparent !important;
+  color: var(--sidebar-text) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
 .badge-count {
   position: absolute;
   top: -5px;
@@ -1412,6 +1423,33 @@
 
 .md-ai-corner-box .md-ai-input-bar {
   padding: 8px 10px;
+}
+
+.md-ai-voice-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 12px;
+  background: #f0f9ff;
+  border-top: 1px solid #bae6fd;
+  font-size: 12px;
+  color: #0369a1;
+}
+
+.md-ai-voice-preview.is-listening {
+  background: #fef2f2;
+  border-top-color: #fecaca;
+  color: #b91c1c;
+}
+
+.md-ai-voice-label {
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.md-ai-voice-text {
+  font-weight: 600;
+  word-break: break-word;
 }
 
 .md-ai-corner-box .md-ai-lang-select {

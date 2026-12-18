@@ -3,6 +3,8 @@ const { getSaltpanScopeFilter } = require('../middleware/rbac');
 const { round, calculateTargetAchievement, calculateCostPerMT } = require('../utils/calculations');
 const { syncDailySalaryLedger } = require('../services/salaryLedgerService');
 const { syncSevenDayIntervalReminders } = require('../services/panIntervalReminderService');
+const { syncMonthlyPipeReminders } = require('../services/panPipeReminderService');
+const { resolveUploadFilePath } = require('../services/pipeInspectionService');
 
 function getDateWindow(query = {}) {
   const today = new Date().toISOString().slice(0, 10);
@@ -19,7 +21,10 @@ function getDateWindow(query = {}) {
 // ============================================================================
 async function getSupervisorDashboard(req, res, next) {
   try {
-    await syncSevenDayIntervalReminders().catch(() => {});
+    await Promise.all([
+      syncSevenDayIntervalReminders().catch(() => {}),
+      syncMonthlyPipeReminders().catch(() => {}),
+    ]);
     const today = new Date().toISOString().slice(0, 10);
     const scope = getSaltpanScopeFilter(req.user, 'SaltpanId');
     const panFilter = scope.clause;
@@ -94,6 +99,7 @@ async function getSupervisorDashboard(req, res, next) {
         `SELECT TOP 50 NotificationId, Title, Message, NotificationType, RelatedModule, RelatedRecordId, IsRead, CreatedAt
          FROM dbo.Notifications
          WHERE (UserId = @UserId OR RoleTarget IN ('SUPERVISOR', 'ALL'))
+           AND ISNULL(RelatedModule, '') NOT IN ('PanPipeInspections', 'PanPipeMonthlyReminder')
          ORDER BY CreatedAt DESC`,
         [{ name: 'UserId', type: sql.Int, value: req.user.userId }]
       ),
@@ -262,7 +268,7 @@ async function getManagerDashboard(req, res, next) {
        ORDER BY a.SubmittedAt DESC`
     );
 
-    const [recentWaterRes, recentBrineRes, recentGypsumRes, workerPermRes] = await Promise.all([
+    const [recentWaterRes, recentBrineRes, recentGypsumRes, workerPermRes, pipeInspectionsRes] = await Promise.all([
       executeQuery(
         `SELECT TOP 6 we.WaterEntryId, we.EntryDate, we.IntakeKL, we.WaterLevelCm, we.Status,
                 ISNULL(s.PanNumber, 'Reservoir') AS PanNumber, s.Location
@@ -296,7 +302,22 @@ async function getManagerDashboard(req, res, next) {
          WHERE w.Status = 'PENDING'
          ORDER BY w.RequestDate DESC, w.RequestId DESC`
       ),
+      executeQuery(
+        `IF OBJECT_ID('dbo.PanPipeInspections', 'U') IS NOT NULL
+         BEGIN
+           SELECT TOP 25 p.*, s.PanNumber, s.PanName, s.Location, u.FullName AS UploadedByName
+           FROM dbo.PanPipeInspections p
+           INNER JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId
+           INNER JOIN dbo.Users u ON u.UserId = p.UploadedBy
+           WHERE ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''
+           ORDER BY p.InspectionDate DESC, p.InspectionId DESC
+         END
+         ELSE SELECT TOP 0 CAST(NULL AS INT) AS InspectionId`
+      ),
     ]);
+
+    const pipeInspections = (pipeInspectionsRes.recordset || []).filter((p) => Boolean(resolveUploadFilePath(p.PhotoUrl)));
+    const dirtyPipesCount = pipeInspections.filter((p) => p.AiStatus === 'DIRTY').length;
 
     res.json({
       success: true,
@@ -306,11 +327,13 @@ async function getManagerDashboard(req, res, next) {
         kpis: {
           ...kpiRes.recordset[0],
           PendingWorkerPermissionsCount: workerPermRes.recordset.length,
+          DirtyPipesCount: dirtyPipesCount,
           MonthlyTargetMT: monthlyTargetMT,
           TargetAchievementPct: calculateTargetAchievement(monthlySaltMT, monthlyTargetMT),
         },
         pendingQueue: pendingQueue.recordset,
         pendingWorkerPermissions: workerPermRes.recordset,
+        pipeInspections,
         assignedPlots: assignedPlots.map((pl) => ({
           ...pl,
           Pans: assignedPans.filter((p) => p.PlotId === pl.PlotId),
@@ -377,6 +400,7 @@ async function getMdDashboard(req, res, next) {
       machineRowsRes,
       machineTypesRes,
       workerPermPendingRes,
+      mdPipeInspectionsRes,
     ] = await Promise.all([
       syncDailySalaryLedger(today),
       executeQuery(
@@ -706,7 +730,21 @@ async function getMdDashboard(req, res, next) {
         WHERE w.Status = 'PENDING'
         ORDER BY w.RequestDate DESC, w.RequestId DESC
       `),
+      executeQuery(`
+        IF OBJECT_ID('dbo.PanPipeInspections', 'U') IS NOT NULL
+        BEGIN
+          SELECT TOP 25 p.*, s.PanNumber, s.PanName, s.Location, u.FullName AS UploadedByName
+          FROM dbo.PanPipeInspections p
+          INNER JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId
+          INNER JOIN dbo.Users u ON u.UserId = p.UploadedBy
+          WHERE ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''
+          ORDER BY p.InspectionDate DESC, p.InspectionId DESC
+        END
+        ELSE SELECT TOP 0 CAST(NULL AS INT) AS InspectionId
+      `),
     ]);
+
+    const mdPipeInspections = (mdPipeInspectionsRes.recordset || []).filter((p) => Boolean(resolveUploadFilePath(p.PhotoUrl)));
 
     const k = kpiRes.recordset[0];
     const productionCostPerMT = calculateCostPerMT(k.OperatingExpenses, k.MonthlySaltProductionMT);
@@ -879,6 +917,8 @@ async function getMdDashboard(req, res, next) {
           ActiveTheppam: ps.ActiveTheppam || 0,
           InactiveTheppam: ps.InactiveTheppam || 0,
           TotalSaltProductionMT: round(totalSaltMT, 3),
+          DirtyPipesCount: mdPipeInspections.filter((p) => p.AiStatus === 'DIRTY').length,
+          MonthlyPipeInspectionsCount: mdPipeInspections.length,
           ActivePanProductionMT: activeProdMT,
           ActivePanProductionMoney: activeProdMoney,
           InactivePanProductionMT: inactiveProdMT,
@@ -921,8 +961,8 @@ async function getMdDashboard(req, res, next) {
               sectionProdRes.recordset?.[0] || null
             );
             return topSec
-              ? `${topSec.AreaLocation} · ${topSec.SectionName}: ${round(topSec.SaltMT, 2)} MT`
-              : `All Areas: ${round(totalSaltMT, 2)} MT`;
+              ? `Area: ${topSec.AreaLocation}, Plot: ${topSec.SectionName}, MT: ${Math.round(Number(topSec.SaltMT || 0))}`
+              : `Area: All, Plot: All, MT: ${Math.round(Number(totalSaltMT || 0))}`;
           })(),
           TotalOpeningStockMT: round(totalOpeningStockMT, 3),
           TotalOpeningSaltStockMT: round(totalOpeningSaltStockMT, 3),
@@ -961,6 +1001,7 @@ async function getMdDashboard(req, res, next) {
           recentDailyReports: recentDailyReports.recordset,
           pendingApprovals: pendingApprovalsList.recordset,
           pendingWorkerPermissions: workerPermPendingRes.recordset,
+          pipeInspections: mdPipeInspections,
           machineryBreakdowns: breakdownsList.recordset,
           machineStatus: machineRows,
           substituteMachinery: substituteTypes,

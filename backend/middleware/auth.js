@@ -34,7 +34,7 @@ async function authenticate(req, res, next) {
 
     const userRes = await executeQuery(
       `SELECT u.UserId, u.EmployeeId, u.Username, u.Email, u.FullName, u.IsActive, u.MustChangePassword, r.RoleName,
-              (SELECT STRING_AGG(CAST(x.SaltpanId AS NVARCHAR(20)), ',')
+              (SELECT STRING_AGG(CAST(x.SaltpanId AS NVARCHAR(MAX)), ',')
                FROM (
                  SELECT DISTINCT usa.SaltpanId
                  FROM dbo.UserSaltpanAssignments usa

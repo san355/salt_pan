@@ -2,6 +2,8 @@ const { getPool, sql } = require('../config/db');
 const { applyStockMovement } = require('../services/stockService');
 const { createNotification } = require('../utils/notificationHelper');
 const { getOperationalRules } = require('../services/alertService');
+const { hasSaltpanAccess } = require('../middleware/rbac');
+const { analyzePipeImage, resolveUploadFilePath } = require('../services/pipeInspectionService');
 
 function haversineMeters(lat1, lon1, lat2, lon2) {
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -980,6 +982,322 @@ exports.acknowledgeAlert = async (req, res, next) => {
       `);
     res.json({ success: true, message: 'Alert acknowledged' });
   } catch (err) {
+    next(err);
+  }
+};
+
+exports.listPipeInspections = async (req, res, next) => {
+  try {
+    const pool = await getPool();
+    const saltpanId = req.query.saltpanId ? Number(req.query.saltpanId) : null;
+    const aiStatus = (req.query.aiStatus || '').trim().toUpperCase() || null;
+    const conds = ["ISNULL(LTRIM(RTRIM(p.PhotoUrl)), '') <> ''"];
+    const request = pool.request()
+      .input('SaltpanId', sql.Int, saltpanId)
+      .input('AiStatus', sql.NVarChar(20), aiStatus);
+
+    if (saltpanId) conds.push('p.SaltpanId = @SaltpanId');
+    if (aiStatus) conds.push('p.AiStatus = @AiStatus');
+
+    if (req.user.role === 'SUPERVISOR') {
+      const assignedIds = (req.user.assignedSaltpanIds || []).map(Number).filter(Boolean);
+      if (assignedIds.length === 0) {
+        return res.json({ success: true, data: [] });
+      }
+      conds.push(`p.SaltpanId IN (${assignedIds.join(',')})`);
+    }
+
+    const r = await request.query(`
+      SELECT TOP 100 p.*, s.PanNumber, s.PanName, s.Location, s.PlotId, s.PanCategory,
+             lp.PlotName, u.FullName AS UploadedByName
+      FROM dbo.PanPipeInspections p
+      INNER JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId
+      LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
+      INNER JOIN dbo.Users u ON u.UserId = p.UploadedBy
+      WHERE ${conds.join(' AND ')}
+      ORDER BY p.InspectionDate DESC, p.InspectionId DESC
+    `);
+
+    const rowsWithPhoto = (r.recordset || []).filter((row) => Boolean(resolveUploadFilePath(row.PhotoUrl)));
+    res.json({ success: true, data: rowsWithPhoto });
+  } catch (err) {
+    next(err);
+  }
+};
+
+exports.createPipeInspection = async (req, res, next) => {
+  const pool = await getPool();
+  const transaction = new sql.Transaction(pool);
+  try {
+    const {
+      saltpanId,
+      inspectionDate,
+      photoUrl,
+      remarks = null,
+      clientMetrics = null,
+    } = req.body;
+
+    const sid = Number(saltpanId);
+    const trimmedPhotoUrl = String(photoUrl || '').trim();
+    if (!sid || !trimmedPhotoUrl) {
+      return res.status(400).json({ success: false, message: 'saltpanId and an uploaded pipe photoUrl are required' });
+    }
+    if (!resolveUploadFilePath(trimmedPhotoUrl)) {
+      return res.status(400).json({ success: false, message: 'Uploaded pipe photo file not found on server. Please upload a valid pipe photo first.' });
+    }
+    if (!hasSaltpanAccess(req.user, sid)) {
+      return res.status(403).json({ success: false, message: 'You do not have access to the selected saltpan' });
+    }
+
+    const iDate = inspectionDate || new Date().toISOString().slice(0, 10);
+    const iMonth = String(iDate).slice(0, 7);
+
+    // Run AI Dirt Detection on the uploaded pipe photo
+    const ai = await analyzePipeImage({ photoUrl: trimmedPhotoUrl, clientMetrics });
+
+    await transaction.begin();
+
+    // Prevent exact duplicate CLEAN pipe submission in the same month (allow re-upload if previous was DIRTY or needs cleaning)
+    const dupRes = await new sql.Request(transaction)
+      .input('SaltpanId', sql.Int, sid)
+      .input('InspectionMonth', sql.Char(7), iMonth)
+      .input('PhotoUrl', sql.NVarChar(500), photoUrl)
+      .query(`
+        SELECT TOP 1 InspectionId, AiStatus, PhotoUrl
+        FROM dbo.PanPipeInspections
+        WHERE SaltpanId = @SaltpanId AND InspectionMonth = @InspectionMonth
+        ORDER BY InspectionId DESC
+      `);
+    const prevSameMonth = dupRes.recordset[0];
+    if (prevSameMonth && prevSameMonth.PhotoUrl === photoUrl) {
+      await transaction.rollback();
+      return res.status(409).json({
+        success: false,
+        message: 'Duplicate entry blocked: This exact pipe photo has already been analyzed for this month.',
+      });
+    }
+    if (prevSameMonth && prevSameMonth.AiStatus === 'CLEAN' && ai.aiStatus === 'CLEAN') {
+      await transaction.rollback();
+      return res.status(409).json({
+        success: false,
+        message: `Duplicate entry blocked: A CLEAN monthly pipe inspection is already recorded for ${iMonth}.`,
+      });
+    }
+
+    const panRes = await new sql.Request(transaction)
+      .input('SaltpanId', sql.Int, sid)
+      .query(`SELECT PanNumber, PanName, Location FROM dbo.Saltpans WHERE SaltpanId = @SaltpanId`);
+    const pan = panRes.recordset[0] || {};
+
+    const ins = await new sql.Request(transaction)
+      .input('SaltpanId', sql.Int, sid)
+      .input('InspectionDate', sql.Date, iDate)
+      .input('InspectionMonth', sql.Char(7), iMonth)
+      .input('PhotoUrl', sql.NVarChar(500), photoUrl)
+      .input('AiStatus', sql.NVarChar(20), ai.aiStatus)
+      .input('DirtPercentage', sql.Decimal(5, 2), ai.dirtPercentage)
+      .input('CleanPercentage', sql.Decimal(5, 2), ai.cleanPercentage)
+      .input('ConfidencePct', sql.Decimal(5, 2), ai.confidencePct)
+      .input('AnalysisEngine', sql.NVarChar(40), ai.analysisEngine)
+      .input('DetectedDetails', sql.NVarChar(1000), ai.detectedDetails)
+      .input('ActionRecommendation', sql.NVarChar(500), ai.actionRecommendation)
+      .input('Remarks', sql.NVarChar(500), remarks || null)
+      .input('UploadedBy', sql.Int, req.user.userId)
+      .query(`
+        INSERT INTO dbo.PanPipeInspections
+          (SaltpanId, InspectionDate, InspectionMonth, PhotoUrl, AiStatus, DirtPercentage, CleanPercentage,
+           ConfidencePct, AnalysisEngine, DetectedDetails, ActionRecommendation, Remarks, UploadedBy)
+        OUTPUT INSERTED.*
+        VALUES
+          (@SaltpanId, @InspectionDate, @InspectionMonth, @PhotoUrl, @AiStatus, @DirtPercentage, @CleanPercentage,
+           @ConfidencePct, @AnalysisEngine, @DetectedDetails, @ActionRecommendation, @Remarks, @UploadedBy)
+      `);
+    const saved = ins.recordset[0];
+
+    const nextDue = new Date(`${iDate}T00:00:00Z`);
+    nextDue.setUTCMonth(nextDue.getUTCMonth() + 1);
+    const nextDueIso = nextDue.toISOString().slice(0, 10);
+
+    await new sql.Request(transaction)
+      .input('SaltpanId', sql.Int, sid)
+      .input('InspectionDate', sql.Date, iDate)
+      .input('NextDue', sql.Date, nextDueIso)
+      .input('Condition', sql.NVarChar(20), ai.aiStatus)
+      .query(`
+        UPDATE dbo.Saltpans
+        SET LastPipeInspectionDate = @InspectionDate,
+            NextPipeInspectionDueDate = @NextDue,
+            LatestPipeCondition = @Condition,
+            UpdatedAt = SYSUTCDATETIME()
+        WHERE SaltpanId = @SaltpanId
+      `);
+
+    const panLabel = `${pan.Location || ''} ${pan.PanNumber || sid}`.trim();
+    const mgrMdTitle = `Monthly Pipe AI Check (${ai.aiStatus}) — ${panLabel}`;
+    const mgrMdMsg = `Supervisor ${req.user.fullName || req.user.username} uploaded pipe photo (${photoUrl}) on ${iDate}. AI Verdict: ${ai.aiStatus} (${ai.dirtPercentage}% dirt). ${ai.detectedDetails}`;
+
+    for (const roleTarget of ['MANAGER', 'MD']) {
+      await createNotification({
+        transaction,
+        roleTarget,
+        title: mgrMdTitle,
+        message: mgrMdMsg,
+        notificationType: 'ALERT',
+        relatedModule: 'PanPipeInspections',
+        relatedRecordId: saved.InspectionId,
+      });
+    }
+
+    if (ai.aiStatus === 'DIRTY') {
+      await createNotification({
+        transaction,
+        userId: req.user.userId,
+        title: `Clean Pipe Required — ${panLabel}`,
+        message: ai.actionRecommendation,
+        notificationType: 'ALERT',
+        relatedModule: 'PanPipeInspections',
+        relatedRecordId: saved.InspectionId,
+      });
+    }
+
+    await transaction.commit();
+
+    res.status(201).json({
+      success: true,
+      data: saved,
+      message: ai.aiStatus === 'DIRTY'
+        ? `AI detected the pipe is DIRTY (${ai.dirtPercentage}% dirt). Please clean the pipe and upload a clean photo! Details sent to Manager & MD.`
+        : `AI verified pipe is CLEAN (${ai.cleanPercentage}% clear). Inspection details & photo sent to Manager & MD.`,
+    });
+  } catch (err) {
+    try { await transaction.rollback(); } catch (_) {}
+    next(err);
+  }
+};
+
+exports.markPipeCleaned = async (req, res, next) => {
+  const pool = await getPool();
+  const transaction = new sql.Transaction(pool);
+  try {
+    const inspectionId = Number(req.params.id);
+    const proofPhotoUrl = String(req.body?.proofPhotoUrl || req.body?.photoUrl || '').trim();
+    const remarks = req.body?.remarks ? String(req.body.remarks).trim() : 'Cleaned pipe proof photo uploaded';
+    const clientMetrics = req.body?.clientMetrics || null;
+
+    if (!proofPhotoUrl) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please upload a photo of the cleaned pipe as proof before marking pipe cleaned.',
+      });
+    }
+    if (!resolveUploadFilePath(proofPhotoUrl)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Cleaned pipe proof photo file was not found on the server. Please upload a valid photo.',
+      });
+    }
+
+    const existing = await pool.request()
+      .input('Id', sql.Int, inspectionId)
+      .query(`SELECT p.*, s.PanNumber, s.Location FROM dbo.PanPipeInspections p INNER JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId WHERE p.InspectionId = @Id`);
+    const row = existing.recordset[0];
+    if (!row) return res.status(404).json({ success: false, message: 'Pipe inspection record not found' });
+    if (!hasSaltpanAccess(req.user, row.SaltpanId)) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this saltpan' });
+    }
+
+    const ai = await analyzePipeImage({ photoUrl: proofPhotoUrl, clientMetrics });
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const iMonth = todayStr.slice(0, 7);
+    const nextDue = new Date(`${todayStr}T00:00:00Z`);
+    nextDue.setUTCMonth(nextDue.getUTCMonth() + 1);
+    const nextDueStr = nextDue.toISOString().slice(0, 10);
+
+    await transaction.begin();
+
+    const upd = await new sql.Request(transaction)
+      .input('Id', sql.Int, inspectionId)
+      .input('ProofPhotoUrl', sql.NVarChar(500), proofPhotoUrl)
+      .query(`
+        UPDATE dbo.PanPipeInspections
+        SET SupervisorCleaned = 1,
+            CleanedProofPhotoUrl = @ProofPhotoUrl,
+            CleanedAt = SYSUTCDATETIME(),
+            UpdatedAt = SYSUTCDATETIME()
+        OUTPUT INSERTED.*
+        WHERE InspectionId = @Id
+      `);
+
+    // Insert a fresh AI-verified inspection row for the uploaded cleaned proof photo
+    const insRes = await new sql.Request(transaction)
+      .input('SaltpanId', sql.Int, row.SaltpanId)
+      .input('InspectionDate', sql.Date, todayStr)
+      .input('InspectionMonth', sql.Char(7), iMonth)
+      .input('PhotoUrl', sql.NVarChar(500), proofPhotoUrl)
+      .input('AiStatus', sql.NVarChar(20), ai.aiStatus)
+      .input('DirtPercentage', sql.Decimal(5, 2), ai.dirtPercentage)
+      .input('CleanPercentage', sql.Decimal(5, 2), ai.cleanPercentage)
+      .input('ConfidencePct', sql.Decimal(5, 2), ai.confidencePct)
+      .input('AnalysisEngine', sql.NVarChar(40), ai.analysisEngine)
+      .input('DetectedDetails', sql.NVarChar(1000), ai.detectedDetails)
+      .input('ActionRecommendation', sql.NVarChar(500), ai.actionRecommendation)
+      .input('Remarks', sql.NVarChar(500), remarks)
+      .input('UploadedBy', sql.Int, req.user.userId)
+      .query(`
+        INSERT INTO dbo.PanPipeInspections (
+          SaltpanId, InspectionDate, InspectionMonth, PhotoUrl,
+          AiStatus, DirtPercentage, CleanPercentage, ConfidencePct, AnalysisEngine,
+          DetectedDetails, ActionRecommendation, SupervisorCleaned, Remarks, UploadedBy
+        )
+        OUTPUT INSERTED.*
+        VALUES (
+          @SaltpanId, @InspectionDate, @InspectionMonth, @PhotoUrl,
+          @AiStatus, @DirtPercentage, @CleanPercentage, @ConfidencePct, @AnalysisEngine,
+          @DetectedDetails, @ActionRecommendation, 0, @Remarks, @UploadedBy
+        )
+      `);
+    const proofInspection = insRes.recordset[0];
+
+    await new sql.Request(transaction)
+      .input('SaltpanId', sql.Int, row.SaltpanId)
+      .input('InspectionDate', sql.Date, todayStr)
+      .input('NextDue', sql.Date, nextDueStr)
+      .input('Condition', sql.NVarChar(20), ai.aiStatus)
+      .query(`
+        UPDATE dbo.Saltpans
+        SET LastPipeInspectionDate = @InspectionDate,
+            NextPipeInspectionDueDate = @NextDue,
+            LatestPipeCondition = @Condition,
+            UpdatedAt = SYSUTCDATETIME()
+        WHERE SaltpanId = @SaltpanId
+      `);
+
+    await transaction.commit();
+
+    const panLabel = `${row.Location || ''} ${row.PanNumber}`.trim();
+    for (const roleTarget of ['MANAGER', 'MD']) {
+      await createNotification({
+        roleTarget,
+        title: `Pipe Cleaned With Proof (${ai.aiStatus}) — ${panLabel}`,
+        message: `Supervisor ${req.user.fullName || req.user.username} marked pipe #${inspectionId} (${panLabel}) cleaned and uploaded proof photo (${proofPhotoUrl}). AI verdict: ${ai.aiStatus} (${ai.dirtPercentage}% dirt).`,
+        notificationType: 'ALERT',
+        relatedModule: 'PanPipeInspections',
+        relatedRecordId: proofInspection.InspectionId,
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        cleanedRecord: upd.recordset[0],
+        proofInspection,
+      },
+      message: ai.aiStatus === 'CLEAN'
+        ? `Pipe marked cleaned and AI verified CLEAN proof photo (${ai.cleanPercentage}% clear). Manager & MD notified.`
+        : `Cleaned proof photo uploaded, but AI still detected DIRT (${ai.dirtPercentage}%). Please clean thoroughly and upload a cleaner photo.`,
+    });
+  } catch (err) {
+    try { await transaction.rollback(); } catch (_) {}
     next(err);
   }
 };

@@ -84,7 +84,7 @@ export default function ManagerDashboard() {
       <div className="kpi-grid">
         <KpiCard
           label="Assigned Plots & Pans"
-          value={`${k.AssignedPlotsCount ?? 0} Plots · ${k.AssignedSaltpans ?? 0} Pans`}
+          value={`${k.AssignedPlotsCount ?? 0} Plots | ${k.AssignedSaltpans ?? 0} Pans`}
           meta="Assigned by MD — open Daily Pan Reports"
           icon={MapPin}
           variant="navy"
@@ -94,10 +94,10 @@ export default function ManagerDashboard() {
         <KpiCard label="Pending Verification" value={k.PendingVerifications} icon={CheckSquare} variant={k.PendingVerifications > 0 ? 'warning' : 'teal'} onClick={() => navigate('/approvals')} />
         <KpiCard label="Approved Reports" value={k.ApprovedReports} icon={CheckCircle2} variant="teal" onClick={() => navigate('/approvals')} />
         <KpiCard label="Rejected Reports" value={k.RejectedReports} icon={AlertTriangle} variant={k.RejectedReports > 0 ? 'danger' : 'teal'} onClick={() => navigate('/approvals')} />
-        <KpiCard label="Monthly Salt Production" value={`${formatNumber(k.MonthlySaltMT, 2)} MT`} meta={`Today: ${formatNumber(k.TodaySaltMT, 2)} MT`} icon={Factory} variant="navy" onClick={() => navigate('/salt-production')} />
+        <KpiCard label="Monthly Salt Production" value={`${formatNumber(k.MonthlySaltMT, 0)} MT`} meta={`Today: ${formatNumber(k.TodaySaltMT, 0)} MT`} icon={Factory} variant="navy" onClick={() => navigate('/salt-production')} />
         <KpiCard label="Workers Present Today" value={k.WorkersPresentToday} icon={Users} variant="teal" onClick={() => navigate('/labour')} />
         <KpiCard label="Worker Absent (Today)" value={k.WorkersAbsentToday ?? 0} meta="Click to manage attendance & absence" icon={UserX} variant={(k.WorkersAbsentToday ?? 0) > 0 ? 'danger' : 'teal'} onClick={() => navigate('/labour')} />
-        <KpiCard label="Gypsum" value={`${formatNumber(k.MonthlyGypsumMT, 2)} MT`} meta={`Today: ${formatNumber(k.TodayGypsumMT, 2)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
+        <KpiCard label="Gypsum" value={`${formatNumber(k.MonthlyGypsumMT, 0)} MT`} meta={`Today: ${formatNumber(k.TodayGypsumMT, 0)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
       </div>
 
       <DashboardAreaPlotSection ref={areaSectionRef} />
@@ -173,7 +173,7 @@ export default function ManagerDashboard() {
           columns={[
             { key: 'RequestDate', label: 'Date', render: (r) => formatDate(r.RequestDate) },
             { key: 'RequestedByName', label: 'Supervisor' },
-            { key: 'AreaLocation', label: 'Area / Pan', render: (r) => `${r.AreaLocation || r.Location || '-'}${r.PanNumber ? ` • ${r.PanNumber}` : ''}` },
+            { key: 'AreaLocation', label: 'Area / Pan', render: (r) => `${r.AreaLocation || r.Location || '-'}${r.PanNumber ? ` / ${r.PanNumber}` : ''}` },
             { key: 'RequestedWorkersCount', label: 'Workers Needed', align: 'right', render: (r) => <strong>{r.RequestedWorkersCount}</strong> },
             { key: 'Reason', label: 'Reason' },
             {
@@ -239,7 +239,7 @@ export default function ManagerDashboard() {
             { key: 'PanNumber', label: 'Saltpan', render: (r) => r.PanNumber ? `${r.PanNumber} (${r.PanName})` : 'Common' },
             { key: 'SubmittedByName', label: 'Submitted By' },
             { key: 'SubmittedAt', label: 'Submitted At', render: (r) => formatDateTime(r.SubmittedAt) },
-            { key: 'SaltProductionMT', label: 'Salt (MT)', align: 'right', render: (r) => r.SaltProductionMT !== null ? formatNumber(r.SaltProductionMT, 2) : '-' },
+            { key: 'SaltProductionMT', label: 'Salt (MT)', align: 'right', render: (r) => r.SaltProductionMT !== null ? formatNumber(r.SaltProductionMT, 0) : '-' },
             { key: 'CurrentStatus', label: 'Status', render: (r) => <StatusBadge status={r.CurrentStatus} /> },
           ]}
         />
@@ -259,7 +259,7 @@ export default function ManagerDashboard() {
           columns={[
             { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
             { key: 'PanNumber', label: 'Pan' },
-            { key: 'CollectedQuantityMT', label: 'Collected (MT)', align: 'right', render: (r) => formatNumber(r.CollectedQuantityMT, 2) },
+            { key: 'CollectedQuantityMT', label: 'Collected (MT)', align: 'right', render: (r) => formatNumber(r.CollectedQuantityMT, 0) },
             { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
           ]}
         />

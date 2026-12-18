@@ -10,7 +10,8 @@ import ConfirmDialog from '../components/ConfirmDialog';
 export default function PanDataPage() {
   const { user } = useAuth();
   const isManager = user?.role === 'MANAGER' || user?.role === 'ADMIN';
-  const canRegisterGps = ['MANAGER', 'MD', 'ADMIN'].includes(user?.role);
+  const isMd = user?.role === 'MD';
+  const canRegisterGps = isManager;
   const isSupervisor = user?.role === 'SUPERVISOR';
   const { toast } = useToast();
   const toastRef = useRef(toast);
@@ -34,6 +35,7 @@ export default function PanDataPage() {
   const [selectedPlotId, setSelectedPlotId] = useState(null);
   const [selectedPan, setSelectedPan] = useState(null);
   const [panRecords, setPanRecords] = useState([]);
+  const [pipeInspections, setPipeInspections] = useState([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
 
   // Manager dimension, lines & GPS one-time setup with Edit toggle + Pan Name alter
@@ -83,6 +85,16 @@ export default function PanDataPage() {
     panWidthM: '',
     temperatureC: '',
   });
+  const [pipeForm, setPipeForm] = useState({
+    inspectionDate: new Date().toISOString().slice(0, 10),
+    photoUrl: '',
+    remarks: '',
+    clientMetrics: null,
+  });
+  const [pipeAiResult, setPipeAiResult] = useState(null);
+  const [uploadingPipe, setUploadingPipe] = useState(false);
+  const [cleanedProofTarget, setCleanedProofTarget] = useState(null);
+  const [uploadingCleanedProof, setUploadingCleanedProof] = useState(false);
 
   const [deleteTarget, setDeleteTarget] = useState(null);
 
@@ -221,12 +233,22 @@ export default function PanDataPage() {
       panWidthM: pan.SupWidthM ?? '',
       temperatureC: pan.LatestTemp ?? '',
     });
+    setPipeForm({
+      inspectionDate: new Date().toISOString().slice(0, 10),
+      photoUrl: '',
+      remarks: '',
+      clientMetrics: null,
+    });
+    setPipeAiResult(null);
+    setCleanedProofTarget(null);
     setRecordsLoading(true);
     try {
       const r = await axiosClient.get(`/location-plots/pan-records/${pan.SaltpanId}`);
       setPanRecords(r.data?.data?.records || []);
+      setPipeInspections(r.data?.data?.pipeInspections || []);
     } catch {
       setPanRecords([]);
+      setPipeInspections([]);
     } finally {
       setRecordsLoading(false);
     }
@@ -332,8 +354,153 @@ export default function PanDataPage() {
     }
   };
 
+  const computeCanvasDirtMetrics = (fileOrBlob) => new Promise((resolve) => {
+    try {
+      const img = new Image();
+      const objUrl = URL.createObjectURL(fileOrBlob);
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          const size = 96;
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, size, size);
+          const { data } = ctx.getImageData(0, 0, size, size);
+          let dirt = 0;
+          const total = size * size;
+          for (let i = 0; i < data.length; i += 4) {
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+            const isDark = lum < 0.27;
+            const isMud = r > g && g >= b - 5 && (r - b) >= 20 && lum >= 0.12 && lum < 0.68;
+            const isAlgae = g > r + 10 && g > b + 10 && lum < 0.55;
+            if (isDark || isMud || isAlgae) dirt += 1;
+          }
+          URL.revokeObjectURL(objUrl);
+          resolve({ dirtPercentage: Number(((dirt / total) * 100).toFixed(2)) });
+        } catch {
+          URL.revokeObjectURL(objUrl);
+          resolve(null);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(null);
+      };
+      img.src = objUrl;
+    } catch {
+      resolve(null);
+    }
+  });
+
+  const handleSavePipeInspection = async (e) => {
+    e.preventDefault();
+    if (!selectedPan || !isSupervisor || saving) return;
+    if (!pipeForm.photoUrl) {
+      toastRef.current.error('Please upload or capture a pipe photo first');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await axiosClient.post('/pan-operations/pipe-inspections', {
+        saltpanId: selectedPan.SaltpanId,
+        inspectionDate: pipeForm.inspectionDate,
+        photoUrl: pipeForm.photoUrl,
+        remarks: pipeForm.remarks || null,
+        clientMetrics: pipeForm.clientMetrics,
+      });
+      const saved = res.data?.data;
+      setPipeAiResult(saved);
+      if (saved?.AiStatus === 'DIRTY') {
+        toastRef.current.error(res.data?.message || 'AI detected pipe is DIRTY! Please clean it.');
+      } else {
+        toastRef.current.success(res.data?.message || 'AI verified pipe is CLEAN!');
+      }
+      const r = await axiosClient.get(`/location-plots/pan-records/${selectedPan.SaltpanId}`);
+      setPipeInspections(r.data?.data?.pipeInspections || []);
+      await loadData();
+    } catch (err) {
+      toastRef.current.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMarkPipeCleaned = async (e) => {
+    e?.preventDefault?.();
+    if (!cleanedProofTarget || saving) return;
+    if (!cleanedProofTarget.photoUrl) {
+      toastRef.current.error('Please upload or capture a photo of the cleaned pipe as proof first');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await axiosClient.patch(`/pan-operations/pipe-inspections/${cleanedProofTarget.inspectionId}/cleaned`, {
+        proofPhotoUrl: cleanedProofTarget.photoUrl,
+        remarks: cleanedProofTarget.remarks || null,
+        clientMetrics: cleanedProofTarget.clientMetrics,
+      });
+      const proofStatus = res.data?.data?.proofInspection?.AiStatus;
+      if (proofStatus === 'DIRTY') {
+        toastRef.current.error(res.data?.message || 'Cleaned proof uploaded, but AI still detected dirt.');
+      } else {
+        toastRef.current.success(res.data?.message || 'Pipe marked cleaned with proof photo and verified!');
+      }
+      setCleanedProofTarget(null);
+      const r = await axiosClient.get(`/location-plots/pan-records/${selectedPan.SaltpanId}`);
+      setPipeInspections(r.data?.data?.pipeInspections || []);
+      await loadData();
+    } catch (err) {
+      toastRef.current.error(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const uploadPipeFileWithMetrics = async (file) => {
+    const fd = new FormData();
+    fd.append('photo', file);
+    const [up, clientMetrics] = await Promise.all([
+      axiosClient.post('/pan-operations/upload-photo', fd, { headers: { 'Content-Type': 'multipart/form-data' } }),
+      computeCanvasDirtMetrics(file),
+    ]);
+    return { photoUrl: up.data?.data?.url || '', clientMetrics };
+  };
+
   const handlePhotoUpload = async (file, field) => {
     if (!file) return;
+    if (field === 'pipePhotoUrl') {
+      setUploadingPipe(true);
+      try {
+        const { photoUrl, clientMetrics } = await uploadPipeFileWithMetrics(file);
+        setPipeForm((f) => ({ ...f, photoUrl, clientMetrics }));
+        setPipeAiResult(null);
+        toastRef.current.success('Pipe photo uploaded — click "Upload & Run AI Pipe Check"');
+      } catch (err) {
+        toastRef.current.error(getErrorMessage(err));
+      } finally {
+        setUploadingPipe(false);
+      }
+      return;
+    }
+
+    if (field === 'cleanedPipeProofUrl') {
+      setUploadingCleanedProof(true);
+      try {
+        const { photoUrl, clientMetrics } = await uploadPipeFileWithMetrics(file);
+        setCleanedProofTarget((t) => (t ? { ...t, photoUrl, clientMetrics } : t));
+        toastRef.current.success('Cleaned pipe proof photo uploaded — click "Submit Proof & Mark Cleaned"');
+      } catch (err) {
+        toastRef.current.error(getErrorMessage(err));
+      } finally {
+        setUploadingCleanedProof(false);
+      }
+      return;
+    }
+
     const latField = field === 'densityPhotoUrl' ? 'densityPhotoLat' : 'temperaturePhotoLat';
     const lngField = field === 'densityPhotoUrl' ? 'densityPhotoLng' : 'temperaturePhotoLng';
 
@@ -566,24 +733,25 @@ export default function PanDataPage() {
   const isTheppamPan = selectedPan?.PanCategory === 'THEPPAM';
   const showValidationColors = !isSupervisor;
 
-<<<<<<< HEAD
   const renderAnimatedPanCell = (pan, idx, isPatthy) => {
     const shortCode = isPatthy ? `P${idx + 1}` : `T${idx + 1}`;
     const fullName = pan.PanName || pan.PanNumber;
-=======
-  const renderTile = (pan, idx, isPatthy) => {
-    const hasDim = pan.PanWidthM && pan.PanHeightM;
->>>>>>> 0edff7be1f1957e11724c9518fc508ed46beb417
     const hasEntry = Boolean(pan.LatestEntryId);
+    const isDirtyPipe = Boolean(pan.LatestPipePhotoUrl && pan.LatestPipeAiStatus === 'DIRTY');
+    const hasCleanPipe = Boolean(pan.LatestPipePhotoUrl && pan.LatestPipeAiStatus === 'CLEAN');
     const isAlert = pan.LatestValidationStatus && !['NORMAL', 'WITHIN RANGE', 'APPROVED'].includes(pan.LatestValidationStatus);
-    const healthClass = showValidationColors
-      ? (isAlert || !hasEntry
-        ? 'vp-cell-invalid'
-        : (!isPatthy ? 'vp-cell-theppam' : 'vp-cell-patthy'))
-      : (!isPatthy ? 'vp-cell-theppam' : 'vp-cell-patthy');
-    const healthLabel = showValidationColors
-      ? (isAlert ? 'Notice' : (!hasEntry ? 'Notice (No Daily Entry)' : 'Submitted / OK'))
-      : (hasEntry ? 'Entered' : 'Pending Entry');
+    const healthClass = isDirtyPipe
+      ? 'vp-cell-invalid'
+      : showValidationColors
+        ? (isAlert || !hasEntry
+          ? 'vp-cell-invalid'
+          : (!isPatthy ? 'vp-cell-theppam' : 'vp-cell-patthy'))
+        : (!isPatthy ? 'vp-cell-theppam' : 'vp-cell-patthy');
+    const healthLabel = isDirtyPipe
+      ? `Invalid — Dirty Pipe (${pan.LatestPipeDirtPct ?? 0}%)`
+      : showValidationColors
+        ? (isAlert ? 'Notice' : (!hasEntry ? 'Notice (No Daily Entry)' : 'Submitted / OK'))
+        : (hasEntry ? 'Entered' : 'Pending Entry');
 
     return (
       <button
@@ -591,10 +759,10 @@ export default function PanDataPage() {
         type="button"
         onClick={() => openPanPopup(pan)}
         className={`vp-cell ${healthClass}`}
-        title={`${fullName} (${healthLabel}) — Click to ${isSupervisor ? 'enter details' : 'view / configure'}`}
+        title={`${fullName} (${healthLabel})${hasCleanPipe ? ' · Pipe: CLEAN' : ''} — Click to ${isSupervisor ? 'enter details' : 'view / configure'}`}
       >
         <span className="vp-cell-code">
-          {shortCode}{hasEntry ? ' ✓' : ''}
+          {shortCode}{hasEntry ? ' ✓' : ''}{isDirtyPipe ? ' (Dirty Pipe)' : hasCleanPipe ? ' ·Pipe' : ''}
         </span>
       </button>
     );
@@ -638,6 +806,7 @@ export default function PanDataPage() {
 
       {isSupervisor && (() => {
         const todayStr = new Date().toISOString().slice(0, 10);
+        const currentMonth = todayStr.slice(0, 7);
         const allAssignedPans = Object.values(plotPansMap).flat();
         const dueHarvestPans = allAssignedPans.filter((p) => {
           if (p.PanCategory !== 'PATTHY' || !p.WaterSupplyDone || !p.ExpectedHarvestDate) return false;
@@ -646,6 +815,11 @@ export default function PanDataPage() {
         const dueIntervalPans = allAssignedPans.filter((p) => {
           if (!p.LastIntervalEntryDate || !p.NextIntervalDueDate) return true;
           return String(p.NextIntervalDueDate).slice(0, 10) <= todayStr;
+        });
+        const duePipePans = allAssignedPans.filter((p) => {
+          if (p.LatestPipeCondition === 'DIRTY') return true;
+          if (!p.LastPipeInspectionDate) return true;
+          return String(p.LastPipeInspectionDate).slice(0, 7) < currentMonth;
         });
         return (
           <>
@@ -684,6 +858,31 @@ export default function PanDataPage() {
                       style={{ background: '#dbeafe', color: '#1e40af', border: '1px solid #60a5fa', fontSize: 11 }}
                     >
                       {p.Location} · {p.PanNumber} ({p.NextIntervalDueDate ? `Due: ${String(p.NextIntervalDueDate).slice(0, 10)}` : 'Interval Pending'})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {duePipePans.length > 0 && (
+              <div className="card" style={{ padding: 14, background: '#fef2f2', border: '1.5px solid #ef4444' }}>
+                <div style={{ fontWeight: 700, fontSize: 13, color: '#991b1b', marginBottom: 6 }}>
+                  Monthly Pipe Photo Reminder ({duePipePans.length} Pan{duePipePans.length > 1 ? 's' : ''} due for Monthly Pipe Photo &amp; AI Dirt Check)
+                </div>
+                <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                  {duePipePans.slice(0, 12).map((p) => (
+                    <button
+                      key={p.SaltpanId}
+                      type="button"
+                      onClick={() => openPanPopup(p, 'MONTHLY')}
+                      className="btn btn-sm"
+                      style={{
+                        background: p.LatestPipeCondition === 'DIRTY' ? '#fee2e2' : '#fff1f2',
+                        color: '#991b1b',
+                        border: '1px solid #f87171',
+                        fontSize: 11,
+                      }}
+                    >
+                      {p.Location} · {p.PanNumber} ({p.LatestPipeCondition === 'DIRTY' ? 'DIRTY — Clean & Re-Upload' : 'Upload Monthly Pipe Photo'})
                     </button>
                   ))}
                 </div>
@@ -995,7 +1194,8 @@ export default function PanDataPage() {
             </div>
           )}
 
-          {/* GPS Location Registration Card */}
+          {/* GPS Location Registration Card (Hidden for MD view-only) */}
+          {!isMd && (
           <div style={{ padding: 12, borderRadius: 8, background: '#f0f9ff', border: '1px solid #bae6fd', fontSize: 13 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
               <strong style={{ color: '#0369a1' }}><MapPin size={14} style={{ display: 'inline', marginRight: 4 }} /> GPS Location Registration</strong>
@@ -1063,6 +1263,7 @@ export default function PanDataPage() {
               )
             )}
           </div>
+          )}
 
           {/* Alter Pan Name (Manager & MD) */}
           {canRegisterGps && (
@@ -1146,7 +1347,7 @@ export default function PanDataPage() {
           {/* Supervisor Entry Section: Daily Entry vs 7-Day Interval Entry */}
           {isSupervisor && (
             <div className="space-y-3">
-              <div className="flex-gap" style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: 8 }}>
+              <div className="flex-gap" style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: 8, flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className={`btn btn-sm ${entryMode === 'DAILY' ? 'btn-teal' : 'btn-outline'}`}
@@ -1160,6 +1361,13 @@ export default function PanDataPage() {
                   onClick={() => setEntryMode('INTERVAL')}
                 >
                   2. Interval Entry (Once in 7 Days)
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${entryMode === 'MONTHLY' ? 'btn-danger' : 'btn-outline'}`}
+                  onClick={() => setEntryMode('MONTHLY')}
+                >
+                  3. Monthly Entry (Pipe Photo &amp; AI Check)
                 </button>
               </div>
 
@@ -1338,8 +1546,250 @@ export default function PanDataPage() {
                   </div>
                 </form>
               ))}
+
+              {entryMode === 'MONTHLY' && (
+                <form onSubmit={handleSavePipeInspection} style={{ padding: 12, border: '1px solid #dc2626', borderRadius: 8 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 700, fontSize: 13, color: '#991b1b' }}>
+                      Monthly Pipe Entry (Once a Month) — AI Dirt Detection
+                    </span>
+                    <span style={{ fontSize: 11.5, color: '#475569' }}>
+                      {selectedPan?.LastPipeInspectionDate
+                        ? `Last Checked: ${String(selectedPan.LastPipeInspectionDate).slice(0, 10)} · Next Due: ${String(selectedPan.NextPipeInspectionDueDate || '').slice(0, 10)}`
+                        : 'Monthly reminder active'}
+                    </span>
+                  </div>
+
+                  {selectedPan?.LatestPipeCondition === 'DIRTY' && !pipeAiResult && (
+                    <div className="alert-banner danger mb-3" style={{ fontSize: 12.5 }}>
+                      <strong>Action Required:</strong> The last pipe inspection detected DIRT ({selectedPan.LatestPipeDirtPct ?? 0}%). Please clean the pipe and upload a clean photo.
+                    </div>
+                  )}
+
+                  {pipeAiResult && (
+                    <div className={`alert-banner ${pipeAiResult.AiStatus === 'DIRTY' ? 'danger' : 'success'} mb-3`} style={{ fontSize: 12.5, display: 'block' }}>
+                      <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                        AI Verdict: {pipeAiResult.AiStatus === 'DIRTY' ? 'PIPE IS DIRTY — CLEAN REQUIRED' : 'PIPE IS CLEAN'} ({pipeAiResult.DirtPercentage}% dirt · {pipeAiResult.ConfidencePct}% confidence)
+                      </div>
+                      <div>{pipeAiResult.DetectedDetails}</div>
+                      <div style={{ marginTop: 4, fontWeight: 600 }}>{pipeAiResult.ActionRecommendation}</div>
+                    </div>
+                  )}
+
+                  <div className="form-grid mb-3">
+                    <div className="form-group">
+                      <label className="form-label">Inspection Date *</label>
+                      <input
+                        type="date"
+                        required
+                        className="form-control"
+                        value={pipeForm.inspectionDate}
+                        onChange={(e) => setPipeForm({ ...pipeForm, inspectionDate: e.target.value })}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Pipe Photo *</label>
+                      <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => openCamera('pipePhotoUrl')} disabled={uploadingPipe}>
+                          <Camera size={13} /> Open Camera
+                        </button>
+                        <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
+                          Upload Pipe Photo
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            style={{ display: 'none' }}
+                            disabled={uploadingPipe}
+                            onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'pipePhotoUrl')}
+                          />
+                        </label>
+                      </div>
+                      {uploadingPipe && <div className="text-muted" style={{ fontSize: 11, marginTop: 4 }}>Uploading photo...</div>}
+                      {pipeForm.photoUrl && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                          <img src={pipeForm.photoUrl} alt="Pipe preview" style={{ width: 52, height: 52, objectFit: 'cover', borderRadius: 6, border: '1px solid #cbd5e1' }} />
+                          <span style={{ fontSize: 11, color: '#0f766e', fontWeight: 600 }}>Ready for AI dirt inspection</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="form-group full">
+                      <label className="form-label">Remarks (Optional)</label>
+                      <input
+                        className="form-control"
+                        placeholder="e.g. Inlet pipe near valve / After cleaning..."
+                        value={pipeForm.remarks}
+                        onChange={(e) => setPipeForm({ ...pipeForm, remarks: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+                    <button type="submit" className="btn btn-primary" disabled={saving || uploadingPipe}>
+                      {saving ? 'Analyzing with AI...' : 'Upload & Run AI Pipe Check'}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
+
+          {/* Monthly Pipe Inspections & AI Dirt Detection Results (only rendered when uploaded photos exist) */}
+          {(() => {
+            const uploadedPipeInspections = (pipeInspections || []).filter((pi) => Boolean(pi?.PhotoUrl && String(pi.PhotoUrl).trim()));
+            if (!recordsLoading && uploadedPipeInspections.length === 0) return null;
+            const latestIsDirty = uploadedPipeInspections[0]?.AiStatus === 'DIRTY';
+            return (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ fontWeight: 700, fontSize: 13 }}>
+                    {selectedPan?.PanNumber || 'Pan'} — Monthly Pipe Details (AI Dirt Detection)
+                  </div>
+                  {latestIsDirty && (
+                    <span className="status-badge badge-danger" style={{ fontWeight: 800 }}>
+                      INVALID: Dirty Pipe ({uploadedPipeInspections[0].DirtPercentage}% dirt)
+                    </span>
+                  )}
+                </div>
+                {latestIsDirty && (
+                  <div className="alert-banner danger mb-2" style={{ fontSize: 12 }}>
+                    <strong>INVALID — Pipe Cleaning Required:</strong> Latest pipe inspection for {selectedPan?.PanNumber} detected DIRT ({uploadedPipeInspections[0].DirtPercentage}%). Clean the pipe and upload a fresh clean photo.
+                  </div>
+                )}
+                {recordsLoading ? (
+                  <div className="text-muted" style={{ fontSize: 12 }}>Loading pipe inspections...</div>
+                ) : (
+                  <div className="table-wrap" style={{ maxHeight: 220, overflowY: 'auto' }}>
+                    <table className="erp-table" style={{ fontSize: 12 }}>
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Pipe Photo</th>
+                          <th>AI Verdict</th>
+                          <th>Dirt %</th>
+                          <th>AI Detected Details &amp; Action</th>
+                          <th>Supervisor</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {uploadedPipeInspections.map((pi) => (
+                          <tr key={pi.InspectionId} style={{ background: pi.AiStatus === 'DIRTY' ? '#fef2f2' : '#f0fdf4' }}>
+                            <td>{String(pi.InspectionDate).slice(0, 10)}</td>
+                            <td>
+                              <button
+                                type="button"
+                                onClick={() => setPhotoViewer({ title: `Pipe Inspection (${pi.AiStatus}) — ${selectedPan?.PanNumber}`, url: pi.PhotoUrl, lat: null, lng: null })}
+                                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 5, color: '#2563eb', textDecoration: 'underline', fontSize: 11 }}
+                              >
+                                <img src={pi.PhotoUrl} alt="Pipe" style={{ width: 38, height: 38, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
+                                <span>View Photo</span>
+                              </button>
+                            </td>
+                            <td>
+                              <span className={`status-badge ${pi.AiStatus === 'DIRTY' ? 'badge-danger' : 'badge-success'}`}>
+                                {pi.AiStatus}
+                              </span>
+                            </td>
+                            <td><strong>{pi.DirtPercentage}%</strong></td>
+                            <td>
+                              <div style={{ fontSize: 11.5 }}>{pi.DetectedDetails}</div>
+                              <div style={{ fontSize: 11, fontWeight: 600, color: pi.AiStatus === 'DIRTY' ? '#b91c1c' : '#166534', marginTop: 2 }}>
+                                {pi.ActionRecommendation}
+                              </div>
+                              {isSupervisor && pi.AiStatus === 'DIRTY' && !pi.SupervisorCleaned && (
+                                <button
+                                  type="button"
+                                  className="btn btn-outline btn-sm mt-1"
+                                  disabled={saving}
+                                  onClick={() => setCleanedProofTarget({
+                                    inspectionId: pi.InspectionId,
+                                    inspectionDate: String(pi.InspectionDate).slice(0, 10),
+                                    photoUrl: '',
+                                    clientMetrics: null,
+                                    remarks: '',
+                                  })}
+                                >
+                                  Mark Pipe Cleaned
+                                </button>
+                              )}
+                              {pi.SupervisorCleaned && (
+                                <div className="flex-gap mt-1" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                                  <span className="status-badge badge-info">Cleaned Noted</span>
+                                  {pi.CleanedProofPhotoUrl && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPhotoViewer({ title: `Cleaned Proof — ${selectedPan?.PanNumber}`, url: pi.CleanedProofPhotoUrl, lat: null, lng: null })}
+                                      style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#0f766e', textDecoration: 'underline', fontSize: 11, fontWeight: 600 }}
+                                    >
+                                      View Proof Photo
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td>{pi.UploadedByName || '-'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {isSupervisor && cleanedProofTarget && (
+                  <form onSubmit={handleMarkPipeCleaned} className="mt-3" style={{ padding: 12, borderRadius: 8, background: '#f0fdfa', border: '1.5px solid #0d9488' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 13, color: '#0f766e' }}>
+                        Upload Cleaned Pipe Photo as Proof ({cleanedProofTarget.inspectionDate})
+                      </strong>
+                      <button type="button" className="btn btn-outline btn-sm" onClick={() => setCleanedProofTarget(null)} disabled={saving}>
+                        Cancel
+                      </button>
+                    </div>
+                    <div className="form-grid mb-2">
+                      <div className="form-group">
+                        <label className="form-label">Cleaned Pipe Photo Proof *</label>
+                        <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={() => openCamera('cleanedPipeProofUrl')} disabled={uploadingCleanedProof}>
+                            <Camera size={13} /> Open Camera
+                          </button>
+                          <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer', margin: 0 }}>
+                            Upload Proof Photo
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              style={{ display: 'none' }}
+                              disabled={uploadingCleanedProof}
+                              onChange={(e) => handlePhotoUpload(e.target.files?.[0], 'cleanedPipeProofUrl')}
+                            />
+                          </label>
+                        </div>
+                        {uploadingCleanedProof && <div className="text-muted" style={{ fontSize: 11, marginTop: 4 }}>Uploading proof photo...</div>}
+                        {cleanedProofTarget.photoUrl && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                            <img src={cleanedProofTarget.photoUrl} alt="Cleaned pipe proof preview" style={{ width: 52, height: 52, objectFit: 'cover', borderRadius: 6, border: '1px solid #cbd5e1' }} />
+                            <span style={{ fontSize: 11, color: '#0f766e', fontWeight: 600 }}>Proof photo ready</span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label">Cleaning Remarks (Optional)</label>
+                        <input
+                          className="form-control"
+                          placeholder="e.g. Mud flushed and valve pipe cleared"
+                          value={cleanedProofTarget.remarks}
+                          onChange={(e) => setCleanedProofTarget((t) => (t ? { ...t, remarks: e.target.value } : t))}
+                        />
+                      </div>
+                    </div>
+                    <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+                      <button type="submit" className="btn btn-teal btn-sm" disabled={saving || uploadingCleanedProof || !cleanedProofTarget.photoUrl}>
+                        {saving ? 'Verifying & Saving...' : 'Submit Proof & Mark Pipe Cleaned'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            );
+          })()}
 
           {/* All Data Records & Photo Evidence (Visible to All Roles) */}
           <div>
@@ -1457,6 +1907,7 @@ export default function PanDataPage() {
         {photoViewer && (
           <div className="space-y-3">
             <img src={photoViewer.url} alt={photoViewer.title} style={{ width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 8, border: '1px solid #e2e8f0' }} />
+            {!isMd && (
             <div style={{ padding: 10, borderRadius: 8, background: '#f0f9ff', border: '1px solid #bae6fd', fontSize: 13 }}>
               <strong>Photo GPS Location:</strong>{' '}
               Latitude: <strong>{photoViewer.lat ?? '—'}</strong> · Longitude: <strong>{photoViewer.lng ?? '—'}</strong>
@@ -1468,6 +1919,7 @@ export default function PanDataPage() {
                 </div>
               )}
             </div>
+            )}
           </div>
         )}
       </Modal>

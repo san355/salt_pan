@@ -51,9 +51,9 @@ export default function SupervisorDashboard() {
       />
 
       <div className="kpi-grid">
-        <KpiCard label="Today's Salt Production" value={`${formatNumber(k.TodaySaltMT, 2)} MT`} icon={Factory} onClick={() => navigate('/salt-production')} />
-        <KpiCard label="Today's Gypsum Collected" value={`${formatNumber(k.TodayGypsumMT, 2)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
-        <KpiCard label="Avg Brine Density Today" value={`${formatNumber(k.AvgDensityToday, 2)} °Bé`} icon={Gauge} onClick={() => navigate('/density')} />
+        <KpiCard label="Today's Salt Production" value={`${formatNumber(k.TodaySaltMT, 0)} MT`} icon={Factory} onClick={() => navigate('/salt-production')} />
+        <KpiCard label="Today's Gypsum Collected" value={`${formatNumber(k.TodayGypsumMT, 0)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
+        <KpiCard label="Avg Brine Density Today" value={`${formatNumber(k.AvgDensityToday, 0)} °Bé`} icon={Gauge} onClick={() => navigate('/density')} />
         <KpiCard label="Workers Present Today" value={k.WorkersPresentToday ?? 0} icon={Users} onClick={() => navigate('/labour')} />
         <KpiCard
           label="Maintenance & Repairs"

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Trash2 } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -23,6 +24,7 @@ export default function PlotWiseEntriesPage() {
   const [plots, setPlots] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [reminders, setReminders] = useState([]);
+  const [breakdowns, setBreakdowns] = useState([]);
   const [loading, setLoading] = useState(true);
   const [formOpen, setFormOpen] = useState(false);
   const [entryMode] = useState('PATTHY'); // 'PATTHY' | 'THEPPAM'
@@ -35,31 +37,90 @@ export default function PlotWiseEntriesPage() {
   useEffect(() => {
     let active = true;
     const alertRequest = axiosClient.get('/location-plots/invalid-alerts');
+    const breakdownRequest = axiosClient.get('/machinery/breakdowns').catch(() => ({ data: { data: [] } }));
     const reminderRequest = isSupervisor
       ? axiosClient.get('/dashboard/supervisor').catch(() => ({ data: { data: { alertReminders: [] } } }))
       : axiosClient.get('/notifications?limit=50').catch(() => ({ data: { data: [] } }));
     const dataRequest = isSupervisor
-      ? Promise.all([axiosClient.get(`/location-plots?date=${entryDate}`), alertRequest, reminderRequest])
-      : Promise.all([alertRequest, reminderRequest]);
+      ? Promise.all([axiosClient.get(`/location-plots?date=${entryDate}`), alertRequest, reminderRequest, breakdownRequest])
+      : Promise.all([alertRequest, reminderRequest, breakdownRequest]);
 
     dataRequest
       .then((responses) => {
         if (!active) return;
+        const isApprovalItem = (item) => {
+          const t = String(item?.NotificationType || item?.Category || '').toUpperCase();
+          const m = String(item?.RelatedModule || '').toUpperCase();
+          const title = String(item?.Title || '').toUpperCase();
+          return t.includes('APPROVAL') || t === 'APPROVED' || t === 'REJECTED' || m === 'APPROVALS' || title.includes('APPROV') || title.includes('REJECT');
+        };
+        const isMachineryItem = (item) => {
+          const t = String(item?.NotificationType || item?.Category || '').toUpperCase();
+          const m = String(item?.RelatedModule || '').toUpperCase();
+          const title = String(item?.Title || '').toUpperCase();
+          if (m === 'MACHINESMAINTAINED' || title.startsWith('MACHINE MAINTAINED:')) return false;
+          return t.includes('MACHINERY') || t.includes('MAINTENANCE') || m.includes('MACHIN') || title.includes('MACHIN') || title.includes('MAINTENANCE');
+        };
+        const isMaintainedInfo = (item) => {
+          const m = String(item?.RelatedModule || '').toUpperCase();
+          const title = String(item?.Title || '').toUpperCase();
+          return m === 'MACHINESMAINTAINED' || title.startsWith('MACHINE MAINTAINED:');
+        };
+
+        const rawBreakdowns = responses[isSupervisor ? 3 : 2]?.data?.data || [];
+        const mappedBreakdowns = rawBreakdowns.map((b) => ({
+          RowKey: `BD-${b.BreakdownId}`,
+          Date: b.BreakdownDate,
+          Equipment: b.EquipmentCode || '—',
+          Pan: b.PanNumber ? `${b.PanNumber} — ${b.PanName}` : '—',
+          Problem: b.ProblemDescription,
+          Severity: b.Severity,
+          Status: b.Status,
+          ReportedBy: b.ReportedByName || '—',
+        }));
+
         if (isSupervisor) {
           setPlots(responses[0].data.data.plots || []);
           setAlerts(responses[1].data.data || []);
-          setReminders(responses[2].data?.data?.alertReminders || []);
+          const allSupReminders = (responses[2].data?.data?.alertReminders || []).filter((r) => !isApprovalItem(r));
+          setReminders(allSupReminders.filter((r) => !isMachineryItem(r)));
+          const machReminders = allSupReminders.filter(isMachineryItem).map((r) => ({
+            RowKey: r.Key,
+            Date: r.Date,
+            Equipment: r.Title || 'Machinery',
+            Pan: '—',
+            Problem: r.Message,
+            Severity: r.Severity || 'WARNING',
+            Status: r.Category || 'MAINTENANCE',
+            ReportedBy: 'System',
+          }));
+          setBreakdowns([...machReminders, ...mappedBreakdowns]);
         } else {
           setAlerts(responses[0].data.data || []);
-          const notifs = responses[1].data?.data || [];
-          setReminders(notifs.map((n) => ({
+          const notifs = (responses[1].data?.data || []).filter((n) => !isApprovalItem(n));
+          const generalNotifs = notifs.filter((n) => !isMachineryItem(n));
+          const machNotifs = notifs.filter(isMachineryItem);
+          setReminders(generalNotifs.map((n) => ({
             Key: `NTF-${n.NotificationId}`,
+            NotificationId: n.NotificationId,
             Category: n.NotificationType || 'Reminder',
             Title: n.Title,
             Message: n.Message,
             Severity: n.NotificationType?.includes('CRITICAL') ? 'CRITICAL' : 'INFO',
             Date: n.CreatedAt,
           })));
+          const mappedMachNotifs = machNotifs.map((n) => ({
+            RowKey: `NTF-${n.NotificationId}`,
+            NotificationId: n.NotificationId,
+            Date: n.CreatedAt,
+            Equipment: n.Title || 'Machinery',
+            Pan: '—',
+            Problem: n.Message,
+            Severity: n.NotificationType?.includes('CRITICAL') ? 'CRITICAL' : 'WARNING',
+            Status: n.NotificationType || 'MAINTENANCE',
+            ReportedBy: 'System',
+          }));
+          setBreakdowns([...mappedMachNotifs, ...mappedBreakdowns]);
           setPlots([]);
         }
       })
@@ -144,6 +205,22 @@ export default function PlotWiseEntriesPage() {
     { key: 'EnteredByName', label: 'Entered by' },
   ];
 
+  const handleDeleteAlertItem = async (row, listType) => {
+    try {
+      if (row.NotificationId) {
+        await axiosClient.delete(`/notifications/${row.NotificationId}`);
+      }
+      if (listType === 'reminders') {
+        setReminders((prev) => prev.filter((item) => item.Key !== row.Key));
+      } else {
+        setBreakdowns((prev) => prev.filter((item) => item.RowKey !== row.RowKey));
+      }
+      toastRef.current.success('Alert removed');
+    } catch (err) {
+      toastRef.current.error(getErrorMessage(err));
+    }
+  };
+
   const selectedPlot = form ? plots.find((plot) => plot.PlotId === form.plotId) : null;
 
   return (
@@ -171,19 +248,55 @@ export default function PlotWiseEntriesPage() {
               label: 'Level',
               render: (r) => <StatusBadge status={r.Severity === 'CRITICAL' ? 'BREAKDOWN' : (r.Severity === 'WARNING' ? 'UNDER_MAINTENANCE' : 'ACTIVE')} />,
             },
+            {
+              key: 'actions',
+              label: 'Delete',
+              render: (r) => (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  title="Delete alert"
+                  onClick={() => handleDeleteAlertItem(r, 'reminders')}
+                >
+                  <Trash2 size={13} />
+                </button>
+              ),
+            },
           ]}
           emptyMessage="No active alerts or reminders."
         />
       </div>
 
       <div className="card">
-        <div className="card-header"><span className="card-title">Plot Count &amp; Validation Alerts ({alerts.length})</span></div>
+        <div className="card-header"><span className="card-title">Machinery Alert &amp; Remainder ({breakdowns.length})</span></div>
         <DataTable
-          keyField="PlotEntryId"
+          keyField="RowKey"
           loading={loading}
-          rows={alerts}
-          columns={alertColumns}
-          emptyMessage="No plot count or validation alerts."
+          rows={breakdowns}
+          emptyMessage="No machinery alerts or breakdowns recorded."
+          columns={[
+            { key: 'Date', label: 'Date', render: (row) => (row.Date ? formatDate(row.Date) : '—') },
+            { key: 'Equipment', label: 'Equipment / Alert' },
+            { key: 'Pan', label: 'Pan' },
+            { key: 'Problem', label: 'Details' },
+            { key: 'Severity', label: 'Severity', render: (row) => <StatusBadge status={row.Severity} /> },
+            { key: 'Status', label: 'Status', render: (row) => <StatusBadge status={row.Status} /> },
+            { key: 'ReportedBy', label: 'Reported by' },
+            {
+              key: 'actions',
+              label: 'Delete',
+              render: (r) => (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  title="Delete machinery alert"
+                  onClick={() => handleDeleteAlertItem(r, 'machinery')}
+                >
+                  <Trash2 size={13} />
+                </button>
+              ),
+            },
+          ]}
         />
       </div>
 

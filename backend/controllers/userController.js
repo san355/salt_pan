@@ -12,7 +12,7 @@ async function listUsers(req, res, next) {
     const role = (req.query.role || '').trim();
     const isActive = req.query.isActive;
 
-    const conditions = ['1=1'];
+    const conditions = ["u.Username NOT LIKE '%__deleted_%'"];
     const params = [
       { name: 'Offset', type: sql.Int, value: offset },
       { name: 'Limit', type: sql.Int, value: limit },
@@ -112,15 +112,19 @@ async function createUser(req, res, next) {
         `);
       const newUser = insertRes.recordset[0];
 
-      if (assignedSaltpanIds && assignedSaltpanIds.length > 0) {
-        for (const panId of assignedSaltpanIds) {
+      const uniquePanIds = [...new Set((assignedSaltpanIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+      if (uniquePanIds.length > 0) {
+        for (const panId of uniquePanIds) {
           await new s.Request(tx)
             .input('UserId', s.Int, newUser.UserId)
             .input('SaltpanId', s.Int, panId)
             .input('AssignedBy', s.Int, req.user.userId)
             .query(`
-              INSERT INTO dbo.UserSaltpanAssignments (UserId, SaltpanId, AssignedBy)
-              VALUES (@UserId, @SaltpanId, @AssignedBy)
+              MERGE dbo.UserSaltpanAssignments AS tgt
+              USING (SELECT @UserId AS UserId, @SaltpanId AS SaltpanId) AS src
+              ON tgt.UserId = src.UserId AND tgt.SaltpanId = src.SaltpanId
+              WHEN MATCHED THEN UPDATE SET IsActive = 1, AssignedBy = @AssignedBy, AssignedAt = SYSUTCDATETIME()
+              WHEN NOT MATCHED THEN INSERT (UserId, SaltpanId, AssignedBy) VALUES (@UserId, @SaltpanId, @AssignedBy);
             `);
         }
       }
@@ -185,7 +189,8 @@ async function updateUser(req, res, next) {
           .input('UserId', s.Int, targetUserId)
           .query(`UPDATE dbo.UserSaltpanAssignments SET IsActive = 0 WHERE UserId = @UserId`);
 
-        for (const panId of assignedSaltpanIds) {
+        const uniqueUpdatePanIds = [...new Set((assignedSaltpanIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+        for (const panId of uniqueUpdatePanIds) {
           await new s.Request(tx)
             .input('UserId', s.Int, targetUserId)
             .input('SaltpanId', s.Int, panId)
@@ -226,12 +231,12 @@ async function listSupervisorPanAssignments(req, res, next) {
       SELECT u.UserId, u.Username, u.FullName, u.Email, u.IsActive
       FROM dbo.Users u
       INNER JOIN dbo.Roles r ON r.RoleId = u.RoleId
-      WHERE r.RoleName = 'SUPERVISOR'
+      WHERE r.RoleName = 'SUPERVISOR' AND u.Username NOT LIKE '%__deleted_%'
       ORDER BY u.FullName
     `);
     const assignmentsRes = await executeQuery(`
       SELECT usa.UserId, s.SaltpanId, s.PanNumber, s.PanName,
-             lp.LocationCode, lp.PatthyCount, lp.TheppamCount, lp.TheppamHasStar
+             lp.LocationCode, lp.PlotName, lp.PatthyCount, lp.TheppamCount, lp.TheppamHasStar
       FROM dbo.UserSaltpanAssignments usa
       INNER JOIN dbo.Saltpans s ON s.SaltpanId = usa.SaltpanId
       LEFT JOIN dbo.LocationPlots lp ON lp.SaltpanId = s.SaltpanId
@@ -262,7 +267,7 @@ async function updateSupervisorPanAssignments(req, res, next) {
     if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
       throw new ApiError(400, 'A valid Supervisor user ID is required');
     }
-    const assignedSaltpanIds = req.body.assignedSaltpanIds;
+    const assignedSaltpanIds = [...new Set((req.body.assignedSaltpanIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
 
     await withTransaction(async (tx, s) => {
       const userRes = await new s.Request(tx)
@@ -380,10 +385,71 @@ async function adminResetPassword(req, res, next) {
   }
 }
 
+async function deleteUser(req, res, next) {
+  try {
+    const targetUserId = Number(req.params.id);
+    if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+      throw new ApiError(400, 'Invalid UserId');
+    }
+    if (Number(req.user.userId) === targetUserId) {
+      throw new ApiError(400, 'You cannot delete your own account');
+    }
+
+    const deleted = await withTransaction(async (tx, s) => {
+      const existingRes = await new s.Request(tx)
+        .input('UserId', s.Int, targetUserId)
+        .query(`SELECT UserId, Username, FullName, IsActive FROM dbo.Users WHERE UserId = @UserId AND Username NOT LIKE '%__deleted_%'`);
+      const existing = existingRes.recordset[0];
+      if (!existing) throw new ApiError(404, 'User not found');
+
+      const archivedUsername = `${existing.Username}__deleted_${targetUserId}`.slice(0, 80);
+
+      await new s.Request(tx)
+        .input('UserId', s.Int, targetUserId)
+        .input('Username', s.NVarChar(80), archivedUsername)
+        .query(`
+          UPDATE dbo.Users
+          SET IsActive = 0, Username = @Username, UpdatedAt = SYSUTCDATETIME()
+          WHERE UserId = @UserId
+        `);
+
+      await new s.Request(tx)
+        .input('UserId', s.Int, targetUserId)
+        .query(`UPDATE dbo.UserSaltpanAssignments SET IsActive = 0 WHERE UserId = @UserId AND IsActive = 1`);
+
+      await new s.Request(tx)
+        .input('UserId', s.Int, targetUserId)
+        .query(`UPDATE dbo.RefreshTokens SET RevokedAt = SYSUTCDATETIME() WHERE UserId = @UserId AND RevokedAt IS NULL`);
+
+      await logAudit({
+        transaction: tx,
+        userId: req.user.userId,
+        username: req.user.username,
+        action: 'DELETE',
+        module: 'Users',
+        recordId: targetUserId,
+        oldValue: existing,
+        ipAddress: req.clientIp,
+      });
+
+      return existing;
+    });
+
+    if (typeof authenticate.clearAuthUserCache === 'function') {
+      authenticate.clearAuthUserCache(targetUserId);
+    }
+
+    res.json({ success: true, message: `User ${deleted.Username} deleted`, data: { UserId: targetUserId } });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listUsers,
   createUser,
   updateUser,
+  deleteUser,
   listSupervisorPanAssignments,
   updateSupervisorPanAssignments,
   adminResetPassword,

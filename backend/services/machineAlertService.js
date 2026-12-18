@@ -134,7 +134,7 @@ async function syncMachineMaintenanceAndSubstituteAlerts() {
     }
   }
 
-  // Zero substitute machines alert -> MD
+  // Zero substitute machines alert -> MD, MANAGER, SUPERVISOR
   const zeroTypesRes = await executeQuery(`
     SELECT MachineTypeId, TypeCode, TypeName, SubstituteCount
     FROM dbo.MachineTypes
@@ -142,23 +142,29 @@ async function syncMachineMaintenanceAndSubstituteAlerts() {
   `);
 
   for (const mt of zeroTypesRes.recordset) {
-    const existingZero = await executeQuery(
-      `SELECT TOP 1 NotificationId
-       FROM dbo.Notifications
-       WHERE RelatedModule = 'MachineTypesZeroSub'
-         AND RelatedRecordId = @TypeId
-         AND CAST(CreatedAt AS DATE) = CAST(SYSUTCDATETIME() AS DATE)`,
-      [{ name: 'TypeId', type: sql.Int, value: mt.MachineTypeId }]
-    );
-    if (!existingZero.recordset[0]) {
-      await createNotification({
-        roleTarget: 'MD',
-        title: `Zero Substitute Machines: ${mt.TypeName}`,
-        message: `Substitute machines count for machine type "${mt.TypeName}" is 0. Please arrange substitute/backup machinery.`,
-        notificationType: 'ALERT',
-        relatedModule: 'MachineTypesZeroSub',
-        relatedRecordId: mt.MachineTypeId,
-      });
+    for (const roleTarget of ['MD', 'MANAGER', 'SUPERVISOR']) {
+      const existingZero = await executeQuery(
+        `SELECT TOP 1 NotificationId
+         FROM dbo.Notifications
+         WHERE RelatedModule = 'MachineTypesZeroSub'
+           AND RelatedRecordId = @TypeId
+           AND RoleTarget = @RoleTarget
+           AND CAST(CreatedAt AS DATE) = CAST(SYSUTCDATETIME() AS DATE)`,
+        [
+          { name: 'TypeId', type: sql.Int, value: mt.MachineTypeId },
+          { name: 'RoleTarget', type: sql.NVarChar(30), value: roleTarget },
+        ]
+      );
+      if (!existingZero.recordset[0]) {
+        await createNotification({
+          roleTarget,
+          title: `Zero Substitute Machines: ${mt.TypeName}`,
+          message: `Substitute machines count for machine type "${mt.TypeName}" is 0. Please arrange substitute/backup machinery.`,
+          notificationType: 'ALERT',
+          relatedModule: 'MachineTypesZeroSub',
+          relatedRecordId: mt.MachineId ?? mt.MachineTypeId,
+        });
+      }
     }
   }
 }

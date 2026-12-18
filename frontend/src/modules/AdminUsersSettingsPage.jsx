@@ -1,14 +1,30 @@
 import { useCallback, useEffect, useState } from 'react';
-import { KeyRound, Plus, Save } from 'lucide-react';
+import { KeyRound, Plus, Save, Trash2 } from 'lucide-react';
 import axiosClient, { getErrorMessage } from '../api/axiosClient';
+import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
 
+const HIDDEN_SETTING_KEYS = new Set([
+  'TEMPERATURE_MAX_C',
+  'ALLOW_NEGATIVE_STOCK',
+  'HARVEST_CYCLE_MAX_DAYS',
+  'HARVEST_CYCLE_MIN_DAYS',
+  'RAKING_OPERATING_DIRECTION',
+  'RAKING_TARGET_COMPLETION_PCT',
+  'BITTERN_ENABLED',
+  'DENSITY_MAX_BE',
+  'DENSITY_MIN_BE',
+  'CRYSTALLIZER_BED_THICKNESS_TARGET_CM',
+]);
+
 export default function AdminUsersSettingsPage({ embedded = false, onlySection = 'all' }) {
+  const { user: currentUser } = useAuth();
   const { toast } = useToast();
+  const [deletingUserId, setDeletingUserId] = useState(null);
   const [tab, setTab] = useState(onlySection === 'settings' ? 'settings' : 'users');
   const [users, setUsers] = useState([]);
   const [panDataPlots, setPanDataPlots] = useState([]);
@@ -34,7 +50,7 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
     try {
       if (onlySection === 'settings') {
         const sRes = await axiosClient.get('/settings');
-        setSettings(sRes.data.data || []);
+        setSettings((sRes.data.data || []).filter((s) => !HIDDEN_SETTING_KEYS.has(s.SettingKey)));
       } else if (onlySection === 'users') {
         const [uRes, pRes] = await Promise.all([
           axiosClient.get('/users?limit=100'),
@@ -50,7 +66,7 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
         ]);
         setUsers(uRes.data.data || []);
         setPanDataPlots((pRes.data.data || []).filter((pl) => pl.SaltpanId));
-        setSettings(sRes.data.data || []);
+        setSettings((sRes.data.data || []).filter((s) => !HIDDEN_SETTING_KEYS.has(s.SettingKey)));
       }
     } catch (err) {
       toast.error(getErrorMessage(err));
@@ -74,16 +90,18 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
 
   const openEditUser = (u) => {
     setEditingUser(u);
-    const validPlotPanIds = new Set(panDataPlots.map((pl) => pl.SaltpanId));
+    const uniqueAssigned = [...new Set(
+      (u.assignedSaltpans || [])
+        .map((p) => Number(p.SaltpanId))
+        .filter((id) => Number.isInteger(id) && id > 0)
+    )];
     setUForm({
       username: u.Username,
       fullName: u.FullName,
       password: '',
       roleName: u.RoleName,
       isActive: Boolean(u.IsActive),
-      assignedSaltpanIds: (u.assignedSaltpans || [])
-        .map((p) => p.SaltpanId)
-        .filter((id) => validPlotPanIds.has(id)),
+      assignedSaltpanIds: uniqueAssigned,
     });
     setUserModal(true);
   };
@@ -99,7 +117,10 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
     }));
   };
 
+  const seenPlotPanIds = new Set();
   const plotsByArea = panDataPlots.reduce((acc, pl) => {
+    if (!pl.SaltpanId || seenPlotPanIds.has(pl.SaltpanId)) return acc;
+    seenPlotPanIds.add(pl.SaltpanId);
     const area = pl.LocationCode || 'Other';
     if (!acc[area]) acc[area] = [];
     acc[area].push(pl);
@@ -118,16 +139,17 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
   const handleSaveUser = async (e) => {
     e.preventDefault();
     try {
+      const uniqueAssigned = [...new Set((uForm.assignedSaltpanIds || []).map(Number).filter((id) => Number.isInteger(id) && id > 0))];
       if (editingUser) {
         await axiosClient.put(`/users/${editingUser.UserId}`, {
           fullName: uForm.fullName,
           roleName: uForm.roleName,
           isActive: uForm.isActive,
-          assignedSaltpanIds: uForm.assignedSaltpanIds,
+          assignedSaltpanIds: uniqueAssigned,
         });
         toast.success('User updated successfully');
       } else {
-        await axiosClient.post('/users', uForm);
+        await axiosClient.post('/users', { ...uForm, assignedSaltpanIds: uniqueAssigned });
         toast.success('User account created');
       }
       setUserModal(false);
@@ -149,6 +171,21 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
       setNewPassword('');
     } catch (err) {
       toast.error(getErrorMessage(err));
+    }
+  };
+
+  const handleDeleteUser = async (targetUser) => {
+    if (!targetUser?.UserId || deletingUserId) return;
+    if (!window.confirm(`Delete user "${targetUser.FullName}" (${targetUser.Username})?`)) return;
+    setDeletingUserId(targetUser.UserId);
+    try {
+      await axiosClient.delete(`/users/${targetUser.UserId}`);
+      toast.success(`User ${targetUser.Username} deleted`);
+      loadData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setDeletingUserId(null);
     }
   };
 
@@ -239,6 +276,16 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
                     <button type="button" className="btn btn-outline btn-sm" onClick={() => setPwdTarget(r)}>
                       <KeyRound size={13} /> Reset Pwd
                     </button>
+                    {Number(currentUser?.userId) !== Number(r.UserId) && (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={deletingUserId === r.UserId}
+                        onClick={() => handleDeleteUser(r)}
+                      >
+                        <Trash2 size={13} /> {deletingUserId === r.UserId ? 'Deleting...' : 'Delete'}
+                      </button>
+                    )}
                   </div>
                 ),
               },
@@ -251,7 +298,7 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
             <div className="form-grid">
               {settings.map((s, idx) => (
                 <div className="form-group" key={s.SettingKey}>
-                  <label className="form-label">{s.SettingKey} ({s.SettingGroup})</label>
+                  <label className="form-label">{s.SettingKey}</label>
                   <input
                     className="form-control"
                     value={s.SettingValue}
@@ -261,7 +308,6 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
                       setSettings(copy);
                     }}
                   />
-                  <span className="text-muted" style={{ fontSize: 11.5 }}>{s.Description}</span>
                 </div>
               ))}
             </div>

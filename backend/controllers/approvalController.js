@@ -215,29 +215,6 @@ async function approveRecord(req, res, next) {
           });
         }
       }
-
-      if (app.ModuleName === 'SaltProduction') {
-        const spRes = await new s.Request(tx).input('RecordId', s.Int, app.RecordId).query(`SELECT Remarks FROM dbo.SaltProduction WHERE SaltProductionId = @RecordId`);
-        const m = String(spRes.recordset[0]?.Remarks || '').match(/Mapped from Pan Data \(#(\d+)\)/);
-        if (m) {
-          await new s.Request(tx)
-            .input('PanEntryId', s.Int, parseInt(m[1], 10))
-            .input('UserId', s.Int, req.user.userId)
-            .input('Reason', s.NVarChar(500), reason)
-            .query(`UPDATE dbo.PanDailyEntries SET ApprovalStatus = 'REJECTED', ValidationStatus = 'REJECTED', ApprovedBy = @UserId, ApprovedAt = SYSUTCDATETIME(), ManagerRemarks = @Reason, UpdatedAt = SYSUTCDATETIME() WHERE PanEntryId = @PanEntryId`);
-        }
-      }
-      if (app.ModuleName === 'GypsumEntries') {
-        const gRes = await new s.Request(tx).input('RecordId', s.Int, app.RecordId).query(`SELECT Remarks FROM dbo.GypsumEntries WHERE GypsumEntryId = @RecordId`);
-        const gm = String(gRes.recordset[0]?.Remarks || '').match(/Mapped from Pan Data \(#(\d+)\)/);
-        if (gm) {
-          await new s.Request(tx)
-            .input('PanEntryId', s.Int, parseInt(gm[1], 10))
-            .input('UserId', s.Int, req.user.userId)
-            .input('Reason', s.NVarChar(500), reason)
-            .query(`UPDATE dbo.PanDailyEntries SET ApprovalStatus = 'REJECTED', ValidationStatus = 'REJECTED', ApprovedBy = @UserId, ApprovedAt = SYSUTCDATETIME(), ManagerRemarks = @Reason, UpdatedAt = SYSUTCDATETIME() WHERE PanEntryId = @PanEntryId`);
-        }
-      }
       await new s.Request(tx)
         .input('Id', s.Int, id)
         .input('UserId', s.Int, req.user.userId)

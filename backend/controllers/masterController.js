@@ -62,7 +62,7 @@ async function listSaltpans(req, res, next) {
         lp.PlotId, lp.LocationCode, lp.LocationName, lp.PlotName,
         lp.PatthyCount, lp.TheppamCount, lp.TheppamHasStar, lp.HasTheppamData,
         lp.PanHeightM, lp.PanWidthM,
-        (SELECT STRING_AGG(u.FullName, ', ')
+        (SELECT STRING_AGG(CAST(u.FullName AS NVARCHAR(MAX)), ', ')
          FROM dbo.UserSaltpanAssignments usa
          INNER JOIN dbo.Users u ON u.UserId = usa.UserId
          INNER JOIN dbo.Roles r ON r.RoleId = u.RoleId
@@ -1048,6 +1048,38 @@ async function updateSettings(req, res, next) {
   }
 }
 
+async function deleteEmployee(req, res, next) {
+  try {
+    const employeeId = Number(req.params.id);
+    if (!Number.isInteger(employeeId) || employeeId <= 0) {
+      throw new ApiError(400, 'Invalid EmployeeId');
+    }
+    const existingRes = await executeQuery(
+      `SELECT * FROM dbo.Employees WHERE EmployeeId = @EmployeeId AND IsActive = 1`,
+      [{ name: 'EmployeeId', type: sql.Int, value: employeeId }]
+    );
+    const existing = existingRes.recordset[0];
+    if (!existing) throw new ApiError(404, 'Employee not found');
+
+    await executeQuery(
+      `UPDATE dbo.Employees SET IsActive = 0, UpdatedAt = SYSUTCDATETIME() WHERE EmployeeId = @EmployeeId`,
+      [{ name: 'EmployeeId', type: sql.Int, value: employeeId }]
+    );
+    await logAudit({
+      userId: req.user.userId,
+      username: req.user.username,
+      action: 'DELETE',
+      module: 'Employees',
+      recordId: employeeId,
+      oldValue: existing,
+      ipAddress: req.clientIp,
+    });
+    res.json({ success: true, message: `Employee ${existing.EmployeeCode} deleted`, data: { EmployeeId: employeeId } });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listSaltpans, getSaltpan, createSaltpan, updateSaltpan,
   toggleSaltpanStatus: createStatusToggleHandler('Saltpans', 'SaltpanId', 'Saltpans'),
@@ -1055,7 +1087,7 @@ module.exports = {
   toggleReservoirStatus: createStatusToggleHandler('Reservoirs', 'ReservoirId', 'Reservoirs'),
   listCrystallizers, createCrystallizer, updateCrystallizer,
   toggleCrystallizerStatus: createStatusToggleHandler('Crystallizers', 'CrystallizerId', 'Crystallizers'),
-  listEmployees, createEmployee, updateEmployee,
+  listEmployees, createEmployee, updateEmployee, deleteEmployee,
   toggleEmployeeStatus: createStatusToggleHandler('Employees', 'EmployeeId', 'Employees'),
   listEquipment, createEquipment, updateEquipment,
   toggleEquipmentStatus: createStatusToggleHandler('Equipment', 'EquipmentId', 'Equipment'),

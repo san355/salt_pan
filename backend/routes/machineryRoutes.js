@@ -24,6 +24,7 @@ router.put('/machine-types/:id', requireRoles('MANAGER'), ctrl.updateMachineType
 router.get('/machines/next-code', requireRoles('MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getNextMachineCode);
 router.get('/machines', ctrl.listMachines);
 router.post('/machines', requireRoles('MANAGER', 'MD', 'PA', 'ADMIN'), validate(machineCreateSchema), ctrl.createMachine);
+router.delete('/machines/:id', requireRoles('MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.deleteMachine);
 router.post('/machines/:id/mark-maintained', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), validate(markMachineMaintainedSchema), ctrl.markMachineMaintained);
 
 // Supervisor Daily Machine Usage, Issues & Repair Logs (Supervisor creates, MD/Manager/Supervisor view)

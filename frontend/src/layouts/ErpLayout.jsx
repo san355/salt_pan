@@ -18,24 +18,31 @@ const NAV_GROUPS = [
     label: 'Main',
     items: [
       { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
-      { to: '/master', label: 'Master Form', icon: Boxes, roles: ['MANAGER', 'MD', 'PA'] },
+      {
+        key: 'master-menu',
+        label: 'Master Form',
+        icon: Boxes,
+        roles: ['MANAGER', 'MD', 'PA'],
+        children: [
+          { to: '/pan-data', label: 'Areas', icon: MapPin, roles: ['MANAGER', 'MD', 'PA'] },
+          { to: '/master?tab=machinery', label: 'Machinery', icon: Wrench, roles: ['MANAGER', 'MD', 'PA'] },
+          { to: '/master?tab=opening-stock', label: 'Opening Stock', icon: Boxes, roles: ['MANAGER', 'MD', 'PA'] },
+          { to: '/master?tab=users', label: 'User Management', icon: Users, roles: ['MD'] },
+          { to: '/master?tab=settings', label: 'System Settings', icon: Settings, roles: ['MANAGER', 'MD'] },
+          { to: '/user-pan-assignments', label: 'Pan Assignment', icon: Users, roles: ['MANAGER', 'PA', 'MD'] },
+          { to: '/labour', label: 'Employees', icon: Users, roles: ['MANAGER', 'MD', 'PA'] },
+        ],
+      },
       { to: '/daily-entries', label: 'Daily Reports', icon: ClipboardList, roles: ['MANAGER', 'PA'] },
       { to: '/approvals', label: 'Approvals', icon: CheckSquare, roles: ['MANAGER', 'MD', 'PA'] },
       { to: '/reports', label: 'Reports', icon: FileBarChart, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
       { to: '/plot-entries', label: 'Alerts & Reminder', icon: Bell, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
       { to: '/pan-data', label: 'Daily Pan Reports', icon: MapPin, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
-      { to: '/user-pan-assignments', label: 'Pan Assignments', icon: Users, roles: ['MANAGER', 'PA', 'MD'] },
-      { to: '/exceptions', label: 'Operational Exceptions', icon: Activity, roles: ['MANAGER', 'MD', 'PA'] },
     ],
   },
   {
     label: 'Operations',
     items: [
-      { to: '/water', label: 'Water Management', icon: Droplets, roles: ['SUPERVISOR', 'MD', 'PA'] },
-      { to: '/density', label: 'Brine Monitoring', icon: Gauge, roles: ['SUPERVISOR', 'MD', 'PA'] },
-      { to: '/gypsum', label: 'Gypsum', icon: Activity, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
-      { to: '/labour', label: 'Labour & Wages', icon: Users, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
-      { to: '/machinery', label: 'Machinery', icon: Wrench, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
       {
         key: 'weighing-menu',
         label: 'salt Production ',
@@ -53,7 +60,6 @@ const NAV_GROUPS = [
   {
     label: 'Finance & Stock',
     items: [
-      { to: '/inventory', label: 'Inventory', icon: Boxes, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
       {
         key: 'sales-menu',
         label: 'Sales',
@@ -64,7 +70,6 @@ const NAV_GROUPS = [
           { to: '/sales/history', label: 'Sales History & Invoices', icon: FileBarChart, roles: ['MANAGER', 'MD', 'PA'] },
         ],
       },
-      { to: '/expenses', label: 'Expenses & Accounts', icon: IndianRupee, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
     ],
   },
 ];
@@ -112,6 +117,7 @@ export default function ErpLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [openDropdowns, setOpenDropdowns] = useState(() => ({
+    'master-menu': location.pathname.startsWith('/master') || location.pathname.startsWith('/user-pan-assignments'),
     'sales-menu': location.pathname.startsWith('/sales'),
     'weighing-menu': location.pathname.startsWith('/product-weighing'),
   }));
@@ -126,29 +132,56 @@ export default function ErpLayout() {
 
   const notifRef = useRef(null);
   const profileRef = useRef(null);
+  const aiBoxRef   = useRef(null);
 
   /* close popovers on outside click */
   useEffect(() => {
     const handler = (e) => {
       if (notifRef.current && !notifRef.current.contains(e.target)) setNotifOpen(false);
       if (profileRef.current && !profileRef.current.contains(e.target)) setProfileOpen(false);
+      if (aiBoxRef.current   && !aiBoxRef.current.contains(e.target))   setAiDrawerOpen(false);
     };
     document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    document.addEventListener('touchstart', handler);
+    return () => {
+      document.removeEventListener('mousedown', handler);
+      document.removeEventListener('touchstart', handler);
+    };
   }, []);
+
+  const isApprovalNotification = (n) => {
+    const t = String(n?.NotificationType || '').toUpperCase();
+    const m = String(n?.RelatedModule || '').toUpperCase();
+    const title = String(n?.Title || '').toUpperCase();
+    return t.includes('APPROVAL') || t === 'APPROVED' || t === 'REJECTED' || m === 'APPROVALS' || title.includes('APPROV') || title.includes('REJECT');
+  };
 
   const loadNotifications = async () => {
     try {
-      const res = await axiosClient.get('/notifications?limit=12');
-      setNotifications(res.data.data || []);
-      setUnreadCount(res.data.unreadCount || 0);
+      const res = await axiosClient.get('/notifications?limit=50');
+      const filtered = (res.data.data || []).filter((n) => !isApprovalNotification(n));
+      setNotifications(filtered);
+      setUnreadCount(filtered.filter((n) => !n.IsRead).length);
     } catch { /* silent */ }
   };
 
   useEffect(() => {
-    loadNotifications();
-    const t = setInterval(loadNotifications, 30000);
-    return () => clearInterval(t);
+    let active = true;
+    const fetchNotifs = () => {
+      axiosClient.get('/notifications?limit=12')
+        .then((res) => {
+          if (!active) return;
+          setNotifications(res.data.data || []);
+          setUnreadCount(res.data.unreadCount || 0);
+        })
+        .catch(() => { /* silent */ });
+    };
+    fetchNotifs();
+    const t = setInterval(fetchNotifs, 30000);
+    return () => {
+      active = false;
+      clearInterval(t);
+    };
   }, []);
 
   const markRead = async (id) => { await axiosClient.patch(`/notifications/${id}/read`); loadNotifications(); };
@@ -228,7 +261,7 @@ export default function ErpLayout() {
                       <div key={item.key}>
                         <button
                           type="button"
-                          className={`sidebar-link${isGroupActive ? ' active' : ''}`}
+                          className={`sidebar-link sidebar-link-no-hover${isGroupActive ? ' active' : ''}`}
                           onClick={() => {
                             if (sidebarCollapsed) {
                               navigate(visibleChildren[0].to);
@@ -253,7 +286,7 @@ export default function ErpLayout() {
                                 <NavLink
                                   key={child.to}
                                   to={child.to}
-                                  className={({ isActive }) => `sidebar-link sidebar-sublink${isActive ? ' active' : ''}`}
+                                  className={() => `sidebar-link sidebar-sublink${(location.pathname + location.search) === child.to ? ' active' : ''}`}
                                   onClick={() => setSidebarOpen(false)}
                                 >
                                   <ChildIcon size={14} />
@@ -294,7 +327,7 @@ export default function ErpLayout() {
           }}>
             <div style={{
               width: 32, height: 32, borderRadius: '50%',
-              background: 'var(--brand-red)', color: '#fff',
+              background: 'var(--brand-red)', color: '#ebe5e5ff',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
               fontSize: 12, fontWeight: 700, flexShrink: 0,
             }}>{initials}</div>
@@ -337,6 +370,9 @@ export default function ErpLayout() {
                 : <PanelLeftClose size={17} />}
             </button>
 
+            {/* Left Logo */}
+            <img src={sbmLogo} alt="SBM Group" style={{ height: 100, width: 'auto', objectFit: 'contain', marginRight: 10, imageRendering: 'crisp-edges' }} />
+
             {/* Breadcrumb */}
             <nav className="breadcrumbs" aria-label="Breadcrumb">
               <span>SBM Group</span>
@@ -345,23 +381,21 @@ export default function ErpLayout() {
             </nav>
           </div>
 
-          <div className="topbar-center-brand">
-            <img src={sbmLogo} alt="SBM Group" className="topbar-center-logo-img" />
-          </div>
-
           <div className="topbar-right">
 
             {/* Quick Weighing Capture & Settings Shortcuts */}
-            <button
-              type="button"
-              className={`btn btn-sm ${location.pathname.startsWith('/product-weighing/capture') ? 'btn-teal' : 'btn-outline'}`}
-              onClick={() => navigate('/product-weighing/capture')}
-              title="Open Weighing Capture"
-              style={{ gap: 6 }}
-            >
-              <Scale size={15} />
-              <span className="desktop-only">Weighing Capture</span>
-            </button>
+            {user?.role !== 'MD' && (
+              <button
+                type="button"
+                className={`btn btn-sm ${location.pathname.startsWith('/product-weighing/capture') ? 'btn-teal' : 'btn-outline'}`}
+                onClick={() => navigate('/product-weighing/capture')}
+                title="Open Weighing Capture"
+                style={{ gap: 6 }}
+              >
+                <Scale size={15} />
+                <span className="desktop-only">Weighing Capture</span>
+              </button>
+            )}
 
             {['MANAGER', 'MD'].includes(user?.role) && (
               <button
@@ -508,7 +542,12 @@ export default function ErpLayout() {
                       <div
                         key={n.NotificationId}
                         className={`notif-item${!n.IsRead ? ' unread' : ''}`}
-                        onClick={() => { if (!n.IsRead) markRead(n.NotificationId); setNotifOpen(false); }}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          if (!n.IsRead) markRead(n.NotificationId);
+                          setNotifOpen(false);
+                          navigate('/plot-entries');
+                        }}
                       >
                         <div style={{ fontWeight: 600, fontSize: 13 }}>{n.Title}</div>
                         <div className="text-muted" style={{ fontSize: 12, marginTop: 2 }}>{n.Message}</div>
@@ -562,7 +601,7 @@ export default function ErpLayout() {
 
       {user?.role === 'MD' && (
         aiDrawerOpen ? (
-          <div className="md-ai-corner-box" aria-label="SBM MD AI Assistant">
+          <div ref={aiBoxRef} className="md-ai-corner-box" aria-label="SBM MD AI Assistant">
             <MdAiAssistant compact onClose={() => setAiDrawerOpen(false)} />
           </div>
         ) : (
