@@ -104,6 +104,10 @@ export default function PlotWiseEntriesPage() {
             Key: `NTF-${n.NotificationId}`,
             NotificationId: n.NotificationId,
             Category: n.NotificationType || 'Reminder',
+            AreaName: n.AreaName || '—',
+            PlotName: n.PlotName || '—',
+            PanNumber: n.PanName || n.PanNumber || '—',
+            SupervisorName: n.SupervisorName || '—',
             Title: n.Title,
             Message: n.Message,
             Severity: n.NotificationType?.includes('CRITICAL') ? 'CRITICAL' : 'INFO',
@@ -232,17 +236,34 @@ export default function PlotWiseEntriesPage() {
 
       <div className="card mb-4">
         <div className="card-header">
-          <span className="card-title">Active Alerts &amp; Reminders ({reminders.length})</span>
+          <span className="card-title">Active Alerts &amp; Reminders ({reminders.length + alerts.length})</span>
         </div>
         <DataTable
           keyField="Key"
           loading={loading}
-          rows={reminders}
+          rows={[
+            ...alerts.map((a) => ({
+              Key: `ALT-${a.PlotEntryId}`,
+              Date: a.EntryDate,
+              Category: 'Validation Invalid',
+              AreaName: a.LocationCode || '—',
+              PlotName: a.PlotName || '—',
+              PanNumber: a.PanNumber || '—',
+              SupervisorName: a.EnteredByName || '—',
+              Title: 'Invalid / Mismatch',
+              Message: a.ValidationAlertReason || `Patthy ${showValue(a.PatthyCount)} / ${showValue(a.MasterPatthyCount)}; Theppam ${showValue(a.TheppamCount)} / ${showValue(a.MasterTheppamCount)}`,
+              Severity: 'CRITICAL',
+            })),
+            ...reminders,
+          ]}
           columns={[
             { key: 'Date', label: 'Date', render: (r) => (r.Date ? formatDate(r.Date) : '-') },
-            { key: 'Category', label: 'Category' },
-            { key: 'Title', label: 'Title' },
-            { key: 'Message', label: 'Details' },
+            { key: 'AreaName', label: 'Area', render: (r) => r.AreaName || '—' },
+            { key: 'PlotName', label: 'Plot', render: (r) => r.PlotName || '—' },
+            { key: 'PanNumber', label: 'Pan', render: (r) => r.PanNumber || '—' },
+            { key: 'SupervisorName', label: 'Supervisor', render: (r) => r.SupervisorName || '—' },
+            { key: 'Title', label: 'Alert / Category' },
+            { key: 'Message', label: 'What is Invalid / Details' },
             {
               key: 'Severity',
               label: 'Level',

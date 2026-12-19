@@ -376,6 +376,12 @@ exports.submitPanEntry = async (req, res, next) => {
 
       const panEntryId = insertRes.recordset[0].PanEntryId;
 
+      if (e.waterDepth != null || e.waterLevelCm != null) {
+        await new sql.Request(transaction)
+          .input('SaltpanId', sql.Int, saltpanId)
+          .query(`DELETE FROM dbo.Notifications WHERE RelatedModule = 'WaterLevelPeriodAlert' AND RelatedRecordId = @SaltpanId`);
+      }
+
       // Sync latest Water Supply & 15-day Harvest Reminder Date (DAILY) or 7-day NextIntervalDueDate (INTERVAL) onto dbo.Saltpans
       if (!e.isDraft && entryType === 'DAILY') {
         await new sql.Request(transaction)

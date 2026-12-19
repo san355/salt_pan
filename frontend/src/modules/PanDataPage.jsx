@@ -6,9 +6,11 @@ import { useToast } from '../hooks/useToast';
 import PageHeader from '../components/PageHeader';
 import Modal from '../components/Modal';
 import ConfirmDialog from '../components/ConfirmDialog';
+import { usePanLabels } from '../utils/panLabels';
 
 export default function PanDataPage() {
   const { user } = useAuth();
+  const { patthyLabel, theppamLabel } = usePanLabels();
   const isManager = user?.role === 'MANAGER' || user?.role === 'ADMIN';
   const isMd = user?.role === 'MD';
   const canRegisterGps = isManager;
@@ -88,9 +90,12 @@ export default function PanDataPage() {
   const [pipeForm, setPipeForm] = useState({
     inspectionDate: new Date().toISOString().slice(0, 10),
     photoUrl: '',
+    waterLevelCm: '',
     remarks: '',
     clientMetrics: null,
   });
+  const [waterLevelPeriodDays, setWaterLevelPeriodDays] = useState(1);
+  const waterLevelMode = waterLevelPeriodDays >= 30 ? 'MONTHLY' : waterLevelPeriodDays > 1 ? 'INTERVAL' : 'DAILY';
   const [pipeAiResult, setPipeAiResult] = useState(null);
   const [uploadingPipe, setUploadingPipe] = useState(false);
   const [cleanedProofTarget, setCleanedProofTarget] = useState(null);
@@ -102,6 +107,15 @@ export default function PanDataPage() {
     setLoading(true);
     setRefreshTick((t) => t + 1);
   };
+
+  useEffect(() => {
+    axiosClient.get('/settings').then((res) => {
+      const list = res.data?.data || [];
+      const wl = list.find((s) => s.SettingKey === 'WATER_LEVEL_PERIOD_DAYS');
+      const days = parseInt(wl?.SettingValue || '1', 10);
+      if (Number.isFinite(days) && days > 0) setWaterLevelPeriodDays(days);
+    }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -341,7 +355,7 @@ export default function PanDataPage() {
           panCategory: selectedPan.PanCategory || 'PATTHY',
           panHeightM: intervalForm.panHeightM === '' ? null : Number(intervalForm.panHeightM),
           panWidthM: intervalForm.panWidthM === '' ? null : Number(intervalForm.panWidthM),
-          temperatureC: intervalForm.temperatureC === '' ? null : Number(intervalForm.temperatureC),
+          ...(waterLevelMode === 'INTERVAL' && intervalForm.waterLevelCm !== '' ? { waterDepth: Number(intervalForm.waterLevelCm) } : {}),
         }],
       });
       toastRef.current.success('7-day Interval entry saved! Next reminder set for 7 days.');
@@ -414,6 +428,18 @@ export default function PanDataPage() {
       });
       const saved = res.data?.data;
       setPipeAiResult(saved);
+      if (waterLevelMode === 'MONTHLY' && pipeForm.waterLevelCm !== '') {
+        await axiosClient.post('/pan-operations/entries', {
+          entries: [{
+            entryType: 'INTERVAL',
+            saltpanId: selectedPan.SaltpanId,
+            entryDate: pipeForm.inspectionDate,
+            panCategory: selectedPan.PanCategory || 'PATTHY',
+            waterDepth: Number(pipeForm.waterLevelCm),
+            remarks: 'Monthly Water Level entry',
+          }],
+        }).catch(() => {});
+      }
       if (saved?.AiStatus === 'DIRTY') {
         toastRef.current.error(res.data?.message || 'AI detected pipe is DIRTY! Please clean it.');
       } else {
@@ -762,7 +788,28 @@ export default function PanDataPage() {
         title={`${fullName} (${healthLabel})${hasCleanPipe ? ' · Pipe: CLEAN' : ''} — Click to ${isSupervisor ? 'enter details' : 'view / configure'}`}
       >
         <span className="vp-cell-code">
-          {shortCode}{hasEntry ? ' ✓' : ''}{isDirtyPipe ? ' (Dirty Pipe)' : hasCleanPipe ? ' ·Pipe' : ''}
+          {shortCode}
+          {hasEntry && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: 20,
+                height: 20,
+                borderRadius: '50%',
+                background: '#16a34a',
+                color: '#ffffff',
+                fontSize: 13,
+                fontWeight: 900,
+                marginLeft: 5,
+                lineHeight: 1,
+              }}
+            >
+              ✓
+            </span>
+          )}
+          {isDirtyPipe ? ' (Dirty Pipe)' : hasCleanPipe ? ' ·Pipe' : ''}
         </span>
       </button>
     );
@@ -806,20 +853,10 @@ export default function PanDataPage() {
 
       {isSupervisor && (() => {
         const todayStr = new Date().toISOString().slice(0, 10);
-        const currentMonth = todayStr.slice(0, 7);
         const allAssignedPans = Object.values(plotPansMap).flat();
         const dueHarvestPans = allAssignedPans.filter((p) => {
           if (p.PanCategory !== 'PATTHY' || !p.WaterSupplyDone || !p.ExpectedHarvestDate) return false;
           return String(p.ExpectedHarvestDate).slice(0, 10) === todayStr;
-        });
-        const dueIntervalPans = allAssignedPans.filter((p) => {
-          if (!p.LastIntervalEntryDate || !p.NextIntervalDueDate) return true;
-          return String(p.NextIntervalDueDate).slice(0, 10) <= todayStr;
-        });
-        const duePipePans = allAssignedPans.filter((p) => {
-          if (p.LatestPipeCondition === 'DIRTY') return true;
-          if (!p.LastPipeInspectionDate) return true;
-          return String(p.LastPipeInspectionDate).slice(0, 7) < currentMonth;
         });
         return (
           <>
@@ -838,51 +875,6 @@ export default function PanDataPage() {
                       style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #f59e0b', fontSize: 11 }}
                     >
                       {p.Location} · {p.PanNumber} (Harvest: {String(p.ExpectedHarvestDate).slice(0, 10)})
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {dueIntervalPans.length > 0 && (
-              <div className="card" style={{ padding: 14, background: '#eff6ff', border: '1.5px solid #3b82f6' }}>
-                <div style={{ fontWeight: 700, fontSize: 13, color: '#1e40af', marginBottom: 6 }}>
-                  7-Day Interval Entry Reminder ({dueIntervalPans.length} Pan{dueIntervalPans.length > 1 ? 's' : ''} due for Length, Width &amp; Temperature)
-                </div>
-                <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
-                  {dueIntervalPans.slice(0, 12).map((p) => (
-                    <button
-                      key={p.SaltpanId}
-                      type="button"
-                      onClick={() => openPanPopup(p, 'INTERVAL')}
-                      className="btn btn-sm"
-                      style={{ background: '#dbeafe', color: '#1e40af', border: '1px solid #60a5fa', fontSize: 11 }}
-                    >
-                      {p.Location} · {p.PanNumber} ({p.NextIntervalDueDate ? `Due: ${String(p.NextIntervalDueDate).slice(0, 10)}` : 'Interval Pending'})
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            {duePipePans.length > 0 && (
-              <div className="card" style={{ padding: 14, background: '#fef2f2', border: '1.5px solid #ef4444' }}>
-                <div style={{ fontWeight: 700, fontSize: 13, color: '#991b1b', marginBottom: 6 }}>
-                  Monthly Pipe Photo Reminder ({duePipePans.length} Pan{duePipePans.length > 1 ? 's' : ''} due for Monthly Pipe Photo &amp; AI Dirt Check)
-                </div>
-                <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
-                  {duePipePans.slice(0, 12).map((p) => (
-                    <button
-                      key={p.SaltpanId}
-                      type="button"
-                      onClick={() => openPanPopup(p, 'MONTHLY')}
-                      className="btn btn-sm"
-                      style={{
-                        background: p.LatestPipeCondition === 'DIRTY' ? '#fee2e2' : '#fff1f2',
-                        color: '#991b1b',
-                        border: '1px solid #f87171',
-                        fontSize: 11,
-                      }}
-                    >
-                      {p.Location} · {p.PanNumber} ({p.LatestPipeCondition === 'DIRTY' ? 'DIRTY — Clean & Re-Upload' : 'Upload Monthly Pipe Photo'})
                     </button>
                   ))}
                 </div>
@@ -1116,10 +1108,10 @@ export default function PanDataPage() {
                       <div className="vp-top-meta">
                         <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
                           {theppamPans.length > 0 && (
-                            <span className="vp-meta-tag is-theppam">THEPPAM: T1–T{theppamPans.length}</span>
+                            <span className="vp-meta-tag is-theppam">{theppamLabel.toUpperCase()}: T1–T{theppamPans.length}</span>
                           )}
                           {patthyPans.length > 0 && (
-                            <span className="vp-meta-tag is-patthy">PATTHY: P1–P{patthyPans.length}</span>
+                            <span className="vp-meta-tag is-patthy">{patthyLabel.toUpperCase()}: P1–P{patthyPans.length}</span>
                           )}
                         </div>
                         <div className="area-legend-inline">
@@ -1148,7 +1140,7 @@ export default function PanDataPage() {
                             <div className="vp-grid-4">
                               {theppamPans.map((pan, i) => renderAnimatedPanCell(pan, i, false))}
                               {Array.from({ length: (4 - (theppamPans.length % 4)) % 4 }).map((_, idx) => (
-                                <div key={`t-pad-${idx}`} className="vp-cell vp-cell-empty is-theppam" />
+                                <div key={`t-pad-${idx}`} className="vp-cell vp-cell-empty is-theppam">✕</div>
                               ))}
                             </div>
                           </div>
@@ -1159,7 +1151,7 @@ export default function PanDataPage() {
                             <div className="vp-grid-4">
                               {patthyPans.map((pan, i) => renderAnimatedPanCell(pan, i, true))}
                               {Array.from({ length: (4 - (patthyPans.length % 4)) % 4 }).map((_, idx) => (
-                                <div key={`p-pad-${idx}`} className="vp-cell vp-cell-empty is-patthy" />
+                                <div key={`p-pad-${idx}`} className="vp-cell vp-cell-empty is-patthy">✕</div>
                               ))}
                             </div>
                           </div>
@@ -1185,7 +1177,7 @@ export default function PanDataPage() {
           {!isSupervisor && (
             <div style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 13 }}>
               <strong>Manager Target:</strong>{' '}
-              Width: <strong>{selectedPan?.PanWidthM ?? '—'} m</strong> · Height: <strong>{selectedPan?.PanHeightM ?? '—'} m</strong>
+              Width: <strong>{selectedPan?.PanWidthM ?? '—'} m</strong> · Length: <strong>{selectedPan?.PanHeightM ?? '—'} m</strong>
               {!isTheppamPan && (
                 <>
                   {' · '}Vertical Lines: <strong>{selectedPan?.VerticalLines ?? '—'}</strong> · Horizontal Lines: <strong>{selectedPan?.HorizontalLines ?? '—'}</strong>
@@ -1265,40 +1257,12 @@ export default function PanDataPage() {
           </div>
           )}
 
-          {/* Alter Pan Name (Manager & MD) */}
-          {canRegisterGps && (
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!alterPanName.trim() || saving) return;
-                setSaving(true);
-                try {
-                  await axiosClient.put(`/location-plots/pan-name/${selectedPan.SaltpanId}`, { panName: alterPanName.trim() });
-                  toastRef.current.success('Pan name updated');
-                  setSelectedPan(null);
-                  await loadData();
-                } catch (err) {
-                  toastRef.current.error(getErrorMessage(err));
-                } finally {
-                  setSaving(false);
-                }
-              }}
-              style={{ padding: 10, border: '1px solid #cbd5e1', borderRadius: 8, display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}
-            >
-              <div className="form-group" style={{ flex: 1, minWidth: 200 }}>
-                <label className="form-label">Alter {isTheppamPan ? 'Theppam' : 'Patthy'} Name</label>
-                <input className="form-control" required value={alterPanName} onChange={(e) => setAlterPanName(e.target.value)} />
-              </div>
-              <button type="submit" className="btn btn-outline btn-sm" disabled={saving}>Save Name</button>
-            </form>
-          )}
-
           {/* Manager Form (One-time set, then Edit button) */}
           {isManager && (
             editingDim ? (
               <form onSubmit={handleSaveDimensions} style={{ padding: 12, border: '1px solid #cbd5e1', borderRadius: 8 }}>
               <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10 }}>
-                Manager — Set Width, Height{isTheppamPan ? '' : ' & Line Counts'}
+                Manager — Set Width, Length{isTheppamPan ? '' : ' & Line Counts'}
               </div>
               <div className="form-grid mb-3">
                 <div className="form-group">
@@ -1306,7 +1270,7 @@ export default function PanDataPage() {
                   <input type="number" step="0.01" min="0.1" required className="form-control" value={dimForm.panWidthM} onChange={(e) => setDimForm({ ...dimForm, panWidthM: e.target.value })} />
                 </div>
                 <div className="form-group">
-                  <label className="form-label"><Ruler size={12} style={{ display: 'inline' }} /> Height (m) *</label>
+                  <label className="form-label"><Ruler size={12} style={{ display: 'inline' }} /> Length (m) *</label>
                   <input type="number" step="0.01" min="0.1" required className="form-control" value={dimForm.panHeightM} onChange={(e) => setDimForm({ ...dimForm, panHeightM: e.target.value })} />
                 </div>
                 {!isTheppamPan && (
@@ -1338,7 +1302,7 @@ export default function PanDataPage() {
             ) : (
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <button type="button" className="btn btn-outline btn-sm" onClick={() => setEditingDim(true)}>
-                  <Edit3 size={13} /> Edit Width / Height{isTheppamPan ? '' : ' / Lines'}
+                  <Edit3 size={13} /> Edit Width / Length{isTheppamPan ? '' : ' / Lines'}
                 </button>
               </div>
             )
@@ -1360,7 +1324,7 @@ export default function PanDataPage() {
                   className={`btn btn-sm ${entryMode === 'INTERVAL' ? 'btn-primary' : 'btn-outline'}`}
                   onClick={() => setEntryMode('INTERVAL')}
                 >
-                  2. Interval Entry (Once in 7 Days)
+                  2. Interval Entry (Once in {waterLevelMode === 'INTERVAL' ? waterLevelPeriodDays : 7} Days)
                 </button>
                 <button
                   type="button"
@@ -1390,10 +1354,6 @@ export default function PanDataPage() {
                       <label className="form-label">Entry Date *</label>
                       <input type="date" required className="form-control" value={supForm.entryDate} onChange={(e) => setSupForm({ ...supForm, entryDate: e.target.value })} />
                     </div>
-                    <div className="form-group">
-                      <label className="form-label">Salt Production (MT)</label>
-                      <input type="number" step="0.01" min="0" className="form-control" value={supForm.harvestedSaltMT} onChange={(e) => setSupForm({ ...supForm, harvestedSaltMT: e.target.value })} />
-                    </div>
                     {!isTheppamPan && (
                       <>
                         <div className="form-group">
@@ -1406,10 +1366,12 @@ export default function PanDataPage() {
                         </div>
                       </>
                     )}
-                    <div className="form-group">
-                      <label className="form-label">Water Depth (cm) *</label>
-                      <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 15" value={supForm.waterLevelCm} onChange={(e) => setSupForm({ ...supForm, waterLevelCm: e.target.value })} />
-                    </div>
+                    {waterLevelMode === 'DAILY' && (
+                      <div className="form-group">
+                        <label className="form-label">Water Depth (cm) *</label>
+                        <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 15" value={supForm.waterLevelCm} onChange={(e) => setSupForm({ ...supForm, waterLevelCm: e.target.value })} />
+                      </div>
+                    )}
                     <div className="form-group">
                       <label className="form-label">Whether Water Is Supplied *</label>
                       <select
@@ -1433,10 +1395,6 @@ export default function PanDataPage() {
                         />
                       </div>
                     )}
-                    <div className="form-group">
-                      <label className="form-label">Gypsum Collected (MT)</label>
-                      <input type="number" step="0.01" min="0" className="form-control" value={supForm.gypsumMT} onChange={(e) => setSupForm({ ...supForm, gypsumMT: e.target.value })} />
-                    </div>
                     <div className="form-group">
                       <label className="form-label">Brine Density (°Bé) *</label>
                       <input type="number" step="0.1" required className="form-control" value={supForm.currentDegree} onChange={(e) => setSupForm({ ...supForm, currentDegree: e.target.value })} />
@@ -1515,7 +1473,7 @@ export default function PanDataPage() {
                 <form onSubmit={handleSaveIntervalEntry} style={{ padding: 12, border: '1px solid #2563eb', borderRadius: 8 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 700, fontSize: 13, color: '#1d4ed8' }}>
-                      Interval Entry (Once in 7 Days) — Dimensions &amp; Temperature
+                      Interval Entry (Once in {waterLevelMode === 'INTERVAL' ? waterLevelPeriodDays : 7} Days) — Dimensions
                     </span>
                     <span style={{ fontSize: 11.5, color: '#475569' }}>
                       {selectedPan?.LastIntervalEntryDate
@@ -1536,10 +1494,12 @@ export default function PanDataPage() {
                       <label className="form-label">Width (m) *</label>
                       <input type="number" step="0.01" min="0.1" required className="form-control" value={intervalForm.panWidthM} onChange={(e) => setIntervalForm({ ...intervalForm, panWidthM: e.target.value })} />
                     </div>
-                    <div className="form-group">
-                      <label className="form-label">Temperature (°C) *</label>
-                      <input type="number" step="0.1" required className="form-control" value={intervalForm.temperatureC} onChange={(e) => setIntervalForm({ ...intervalForm, temperatureC: e.target.value })} />
-                    </div>
+                    {waterLevelMode === 'INTERVAL' && (
+                      <div className="form-group">
+                        <label className="form-label">Water Depth (cm) *</label>
+                        <input type="number" step="0.1" min="0" required className="form-control" placeholder="e.g. 15" value={intervalForm.waterLevelCm || ''} onChange={(e) => setIntervalForm({ ...intervalForm, waterLevelCm: e.target.value })} />
+                      </div>
+                    )}
                   </div>
                   <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
                     <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Submitting...' : 'Submit Interval Entry'}</button>
@@ -1559,12 +1519,6 @@ export default function PanDataPage() {
                         : 'Monthly reminder active'}
                     </span>
                   </div>
-
-                  {selectedPan?.LatestPipeCondition === 'DIRTY' && !pipeAiResult && (
-                    <div className="alert-banner danger mb-3" style={{ fontSize: 12.5 }}>
-                      <strong>Action Required:</strong> The last pipe inspection detected DIRT ({selectedPan.LatestPipeDirtPct ?? 0}%). Please clean the pipe and upload a clean photo.
-                    </div>
-                  )}
 
                   {pipeAiResult && (
                     <div className={`alert-banner ${pipeAiResult.AiStatus === 'DIRTY' ? 'danger' : 'success'} mb-3`} style={{ fontSize: 12.5, display: 'block' }}>
@@ -1587,6 +1541,21 @@ export default function PanDataPage() {
                         onChange={(e) => setPipeForm({ ...pipeForm, inspectionDate: e.target.value })}
                       />
                     </div>
+                    {waterLevelMode === 'MONTHLY' && (
+                      <div className="form-group">
+                        <label className="form-label">Water Depth (cm) *</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          required
+                          className="form-control"
+                          placeholder="e.g. 15"
+                          value={pipeForm.waterLevelCm || ''}
+                          onChange={(e) => setPipeForm({ ...pipeForm, waterLevelCm: e.target.value })}
+                        />
+                      </div>
+                    )}
                     <div className="form-group">
                       <label className="form-label">Pipe Photo *</label>
                       <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
@@ -1644,17 +1613,7 @@ export default function PanDataPage() {
                   <div style={{ fontWeight: 700, fontSize: 13 }}>
                     {selectedPan?.PanNumber || 'Pan'} — Monthly Pipe Details (AI Dirt Detection)
                   </div>
-                  {latestIsDirty && (
-                    <span className="status-badge badge-danger" style={{ fontWeight: 800 }}>
-                      INVALID: Dirty Pipe ({uploadedPipeInspections[0].DirtPercentage}% dirt)
-                    </span>
-                  )}
                 </div>
-                {latestIsDirty && (
-                  <div className="alert-banner danger mb-2" style={{ fontSize: 12 }}>
-                    <strong>INVALID — Pipe Cleaning Required:</strong> Latest pipe inspection for {selectedPan?.PanNumber} detected DIRT ({uploadedPipeInspections[0].DirtPercentage}%). Clean the pipe and upload a fresh clean photo.
-                  </div>
-                )}
                 {recordsLoading ? (
                   <div className="text-muted" style={{ fontSize: 12 }}>Loading pipe inspections...</div>
                 ) : (

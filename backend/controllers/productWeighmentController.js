@@ -199,6 +199,17 @@ async function createProductWeighment(req, res, next) {
       if (!pan) throw new ApiError(404, 'Selected pan not found');
       if (!product) throw new ApiError(404, 'Selected product not found');
 
+      const periodKey = String(product.Category || '').toUpperCase() === 'GYPSUM'
+        ? 'GYPSUM_TAKEN_PERIOD_DAYS'
+        : 'SALT_HARVESTING_PERIOD_DAYS';
+      const periodRes = await new s.Request(tx)
+        .input('Key', s.NVarChar(100), periodKey)
+        .query(`SELECT TOP 1 SettingValue FROM dbo.ReportSettings WHERE SettingKey = @Key`);
+      const periodDays = Math.max(1, parseInt(periodRes.recordset[0]?.SettingValue || (periodKey === 'GYPSUM_TAKEN_PERIOD_DAYS' ? '30' : '15'), 10) || 15);
+      const nextHarvObj = new Date(`${entryDate}T00:00:00Z`);
+      nextHarvObj.setUTCDate(nextHarvObj.getUTCDate() + periodDays);
+      const nextHarvestDate = nextHarvObj.toISOString().slice(0, 10);
+
       const slipNumber = await generateNextWeighmentSlip(tx, s, entryDate);
       const ins = await new s.Request(tx)
         .input('SlipNumber', s.NVarChar(40), slipNumber)
@@ -222,19 +233,26 @@ async function createProductWeighment(req, res, next) {
         .input('CaptureSource', s.NVarChar(30), 'SERIAL_SCALE')
         .input('ReadingHash', s.NVarChar(100), readingHash)
         .input('Remarks', s.NVarChar(400), b.remarks || null)
+        .input('NextHarvestDate', s.Date, nextHarvestDate)
         .input('CreatedBy', s.Int, req.user.userId)
         .query(`
           INSERT INTO dbo.ProductWeighments
             (SlipNumber, WeighedAt, EntryDate, SiteId, SiteName, PlotId, AreaPlotLabel,
              SaltpanId, PanNumber, ProductId, ProductName, ComPort, BaudRate, RawSerialLine,
-             WeightKg, WeightMT, RatePerMT, TotalCost, CaptureSource, ReadingHash, Remarks, CreatedBy)
+             WeightKg, WeightMT, RatePerMT, TotalCost, CaptureSource, ReadingHash, Remarks, NextHarvestDate, CreatedBy)
           OUTPUT INSERTED.*
           VALUES
             (@SlipNumber, @WeighedAt, @EntryDate, @SiteId, @SiteName, @PlotId, @AreaPlotLabel,
              @SaltpanId, @PanNumber, @ProductId, @ProductName, @ComPort, @BaudRate, @RawSerialLine,
-             @WeightKg, @WeightMT, @RatePerMT, @TotalCost, @CaptureSource, @ReadingHash, @Remarks, @CreatedBy)
+             @WeightKg, @WeightMT, @RatePerMT, @TotalCost, @CaptureSource, @ReadingHash, @Remarks, @NextHarvestDate, @CreatedBy)
         `);
       const row = ins.recordset[0];
+
+      await new s.Request(tx)
+        .input('ProductId', s.Int, product.ProductId)
+        .input('TakenDate', s.Date, entryDate)
+        .input('NextHarvestDate', s.Date, nextHarvestDate)
+        .query(`UPDATE dbo.StockRegister SET TakenDate = @TakenDate, NextHarvestDate = @NextHarvestDate WHERE ProductId = @ProductId AND SaltpanId IS NULL`);
 
       // Update Stock & StockTransactions for both Pan-wise and Central product registers
       const txType = getTxTypeForCategory(product.Category);

@@ -14,6 +14,7 @@ import DataTable from '../components/DataTable';
 import Modal from '../components/Modal';
 import DashboardAreaPlotSection from '../components/DashboardAreaPlotSection';
 import { formatCurrency, formatNumber, monthStartIso, todayIso } from '../utils/formatters';
+import { usePanLabels } from '../utils/panLabels';
 
 const MD_CACHE_KEY = 'sbm_md_dashboard_v1';
 
@@ -274,6 +275,7 @@ function ProductionCostTooltip({ active, payload, label }) {
 
 export default function MdDashboard() {
   const navigate = useNavigate();
+  const { patthyLabel, theppamLabel } = usePanLabels();
   const { toast } = useToast();
   const [filters] = useState({
     startDate: monthStartIso(),
@@ -284,6 +286,9 @@ export default function MdDashboard() {
   const [error, setError] = useState('');
   const [loadInCost, setLoadInCost] = useState(() => String(readMdCache()?.kpis?.LoadInCostPerMT ?? 10000));
   const [loadOutCost, setLoadOutCost] = useState(() => String(readMdCache()?.kpis?.LoadOutCostPerMT ?? 10000));
+  const [gypsumLoadInCost, setGypsumLoadInCost] = useState(() => String(readMdCache()?.kpis?.GypsumLoadInCostPerMT ?? 1000));
+  const [gypsumLoadOutCost, setGypsumLoadOutCost] = useState(() => String(readMdCache()?.kpis?.GypsumLoadOutCostPerMT ?? 1000));
+  const [histProductType, setHistProductType] = useState('SALT');
   const [areaModal, setAreaModal] = useState(false);
   const [newArea, setNewArea] = useState({ areaName: '', acres: '10' });
   const [tableAreaModal, setTableAreaModal] = useState(null);
@@ -315,6 +320,7 @@ export default function MdDashboard() {
     Object.entries(filters).forEach(([key, val]) => {
       if (val) params.set(key, val);
     });
+    params.set('productType', histProductType);
 
     axiosClient
       .get(`/dashboard/md?${params.toString()}`)
@@ -329,6 +335,8 @@ export default function MdDashboard() {
         if (payload?.kpis) {
           setLoadInCost(String(payload.kpis.LoadInCostPerMT ?? 10000));
           setLoadOutCost(String(payload.kpis.LoadOutCostPerMT ?? 10000));
+          setGypsumLoadInCost(String(payload.kpis.GypsumLoadInCostPerMT ?? 1000));
+          setGypsumLoadOutCost(String(payload.kpis.GypsumLoadOutCostPerMT ?? 1000));
         }
       })
       .catch((err) => {
@@ -336,7 +344,7 @@ export default function MdDashboard() {
       });
 
     return () => { active = false; };
-  }, [filters, refreshTick]);
+  }, [filters, refreshTick, histProductType]);
 
   const reloadDashboard = () => {
     setRefreshTick((n) => n + 1);
@@ -416,7 +424,7 @@ export default function MdDashboard() {
         <div className="kpi-grid">
           <KpiCard label="Total Areas / Total Acres" value={`${k.TotalAreas ?? 0} Areas | ${formatNumber(k.TotalAcres, 0)} Ac`} icon={Layers} variant="navy" onClick={() => navigate('/pan-data')} />
           <KpiCard
-            label="Patthy"
+            label={patthyLabel}
             value={(
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 14, lineHeight: 1.35 }}>
                 <div>Total: {k.TotalPatthy ?? 0}</div>
@@ -428,7 +436,7 @@ export default function MdDashboard() {
             onClick={() => navigate('/pan-data')}
           />
           <KpiCard
-            label="Theppam"
+            label={theppamLabel}
             value={(
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 14, lineHeight: 1.35 }}>
                 <div>Total: {k.TotalTheppam ?? 0}</div>
@@ -442,7 +450,17 @@ export default function MdDashboard() {
           <KpiCard
             label="Total Salt Production"
             value={`${formatNumber(k.TotalSaltProductionMT, 0)} MT`}
-            meta={k.TopSaltProductionLine || 'Area: All, Plot: All, MT: 0'}
+            meta={(k.TopSaltProductionDetails || []).length > 0
+              ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 2 }}>
+                  {(k.TopSaltProductionDetails || []).slice(0, 4).map((d, i) => (
+                    <span key={`${d.AreaLocation}-${d.SectionName}-${i}`}>
+                      Area: {d.AreaLocation}, Plot: {d.SectionName}, Product: {d.ProductName || 'Salt'} ({formatNumber(d.SaltMT, 0)} MT)
+                    </span>
+                  ))}
+                </div>
+              )
+              : (k.TopSaltProductionLine || 'Area: All, Plot: All, Product: Salt, MT: 0')}
             icon={Factory}
             variant="teal"
             onClick={() => navigate('/salt-production')}
@@ -463,11 +481,10 @@ export default function MdDashboard() {
             onClick={() => navigate('/salt-production')}
           />
           <KpiCard
-            label="Workers Present / Absent (Today)"
-            value={`Present: ${k.WorkersPresentToday ?? 0} | Absent: ${k.WorkersAbsentToday ?? 0}`}
-
+            label="Workers Present (Today)"
+            value={`Present: ${k.WorkersPresentToday ?? 0}`}
             icon={Users}
-            variant={(k.WorkersAbsentToday ?? 0) > 0 ? 'warning' : 'teal'}
+            variant="teal"
             onClick={() => navigate('/labour')}
           />
           <KpiCard
@@ -552,19 +569,19 @@ export default function MdDashboard() {
           />
         </div>
 
-        {/* ── 3. Financials, Loads & MD Cost ── */}
+        {/* ── 3. Financials, Loads & Stock (Salt & Gypsum Separate) ── */}
         <div className="md-section-header">
           <div>
-            <div className="md-section-title"><IndianRupee size={16} /> Financials, Loads &amp; Stock</div>
+            <div className="md-section-title"><IndianRupee size={16} /> Salt Stock, Loads &amp; MD Cost</div>
           </div>
         </div>
 
         <div className="kpi-grid">
-          <KpiCard label="Opening Stock" value={`${formatNumber(k.TotalOpeningStockMT, 0)} MT | ${formatIntCurrency(k.OpeningStockCost)}`} meta={`Salt: ${formatNumber(k.TotalOpeningSaltStockMT, 0)} MT | Gypsum: ${formatNumber(k.TotalOpeningGypsumStockMT, 0)} MT`} icon={Layers} variant="navy" onClick={() => navigate('/inventory')} />
+          <KpiCard label="Salt Opening Stock" value={`${formatNumber(k.TotalOpeningSaltStockMT, 0)} MT | ${formatIntCurrency(k.SaltOpeningStockCost)}`} icon={Layers} variant="navy" onClick={() => navigate('/inventory')} />
           <KpiCard
-            label="Closing Stock (Salt & Gypsum)"
-            value={`${formatNumber(k.TotalStockMT, 0)} MT | ${formatIntCurrency(k.TotalStockCost)}`}
-            meta={`Opening (${formatNumber(k.TotalOpeningStockMT, 0)}) + In (${formatNumber(k.TotalStockInMT, 0)}) − Out (${formatNumber(k.TotalStockOutMT, 0)}) | Salt: ${formatNumber(k.TotalSaltStockMT, 0)} | Gypsum: ${formatNumber(k.TotalGypsumStockMT, 0)}`}
+            label="Salt Closing Stock"
+            value={`${formatNumber(k.TotalSaltStockMT, 0)} MT | ${formatIntCurrency(k.SaltStockCost)}`}
+            meta={`Opening (${formatNumber(k.TotalOpeningSaltStockMT, 0)}) + In (${formatNumber(k.TotalSaltStockInMT, 0)}) − Out (${formatNumber(k.TotalSaltStockOutMT, 0)})`}
             icon={Layers}
             variant="teal"
             onClick={() => navigate('/inventory')}
@@ -574,28 +591,62 @@ export default function MdDashboard() {
           <KpiCard label="Total MD Cost" value={formatIntCurrency(k.TotalMDCost)} meta="Load In + Load Out + Opening Stock Cost" icon={IndianRupee} variant="navy" onClick={() => navigate('/expenses')} />
         </div>
 
+        <div className="md-section-header">
+          <div>
+            <div className="md-section-title"><Layers size={16} /> Gypsum Stock</div>
+          </div>
+        </div>
+
+        <div className="kpi-grid">
+          <KpiCard label="Gypsum Opening Stock" value={`${formatNumber(k.TotalOpeningGypsumStockMT, 0)} MT | ${formatIntCurrency(k.GypsumOpeningStockCost)}`} icon={Layers} variant="navy" onClick={() => navigate('/inventory')} />
+          <KpiCard
+            label="Gypsum Closing Stock"
+            value={`${formatNumber(k.TotalGypsumStockMT, 0)} MT | ${formatIntCurrency(k.GypsumStockCost)}`}
+            meta={`Opening (${formatNumber(k.TotalOpeningGypsumStockMT, 0)}) + In (${formatNumber(k.TotalGypsumStockInMT, 0)}) − Out (${formatNumber(k.TotalGypsumStockOutMT, 0)})`}
+            icon={Layers}
+            variant="teal"
+            onClick={() => navigate('/inventory')}
+          />
+          <KpiCard label="Gypsum Load In" value={`${formatNumber(k.GypsumIncomingQtyMT, 0)} MT`} meta={`MD Cost: ${formatIntCurrency(k.GypsumIncomingCost)}`} icon={Activity} onClick={() => navigate('/inventory')} />
+          <KpiCard label="Gypsum Load Out" value={`${formatNumber(k.GypsumOutgoingQtyMT, 0)} MT`} meta={`MD Cost: ${formatIntCurrency(k.GypsumOutgoingCost)}`} icon={Activity} onClick={() => navigate('/dispatch')} />
+          <KpiCard label="Total Gypsum MD Cost" value={formatIntCurrency(k.GypsumTotalMDCost)} meta="Gypsum Load In + Load Out + Opening Cost" icon={IndianRupee} variant="navy" onClick={() => navigate('/expenses')} />
+        </div>
+
         {/* MD Cost Configuration */}
         <div className="card mb-4" style={{ padding: 16 }}>
           <div className="flex-gap" style={{ justifyContent: 'space-between', flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <div>
               <div style={{ fontWeight: 700, fontSize: 14 }}>MD Cost Configuration (₹ per MT Unit)</div>
             </div>
-            <div className="flex-gap" style={{ alignItems: 'flex-end' }}>
+            <div className="flex-gap" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
               <div className="form-group">
-                <label className="form-label">Load In Cost (₹/MT)</label>
-                <input type="number" min="0" step="100" className="form-control" style={{ width: 150 }} value={loadInCost} onChange={(e) => setLoadInCost(e.target.value)} />
+                <label className="form-label">Salt Load In (₹/MT)</label>
+                <input type="number" min="0" step="100" className="form-control" style={{ width: 135 }} value={loadInCost} onChange={(e) => setLoadInCost(e.target.value)} />
               </div>
               <div className="form-group">
-                <label className="form-label">Load Out Cost (₹/MT)</label>
-                <input type="number" min="0" step="100" className="form-control" style={{ width: 150 }} value={loadOutCost} onChange={(e) => setLoadOutCost(e.target.value)} />
+                <label className="form-label">Salt Load Out (₹/MT)</label>
+                <input type="number" min="0" step="100" className="form-control" style={{ width: 135 }} value={loadOutCost} onChange={(e) => setLoadOutCost(e.target.value)} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Gypsum Load In (₹/MT)</label>
+                <input type="number" min="0" step="100" className="form-control" style={{ width: 135 }} value={gypsumLoadInCost} onChange={(e) => setGypsumLoadInCost(e.target.value)} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Gypsum Load Out (₹/MT)</label>
+                <input type="number" min="0" step="100" className="form-control" style={{ width: 135 }} value={gypsumLoadOutCost} onChange={(e) => setGypsumLoadOutCost(e.target.value)} />
               </div>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={async () => {
                   try {
-                    await axiosClient.post('/dashboard/md/config', { loadInCostPerMT: Number(loadInCost), loadOutCostPerMT: Number(loadOutCost) });
-                    toast.success('MD Load In / Load Out cost updated');
+                    await axiosClient.post('/dashboard/md/config', {
+                      loadInCostPerMT: Number(loadInCost),
+                      loadOutCostPerMT: Number(loadOutCost),
+                      gypsumLoadInCostPerMT: Number(gypsumLoadInCost),
+                      gypsumLoadOutCostPerMT: Number(gypsumLoadOutCost),
+                    });
+                    toast.success('MD Salt & Gypsum Load In / Load Out costs updated');
                     reloadDashboard();
                   } catch (err) {
                     toast.error(getErrorMessage(err));
@@ -609,35 +660,61 @@ export default function MdDashboard() {
         </div>
 
         {/* ── 4. Production Analytics & Area Breakdowns ── */}
-        <div className="md-section-header">
+        <div className="md-section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <div className="md-section-title"><Factory size={16} /> Production Analytics &amp; Area Breakdowns</div>
+            <div className="md-section-title"><Factory size={16} /> Production Analytics &amp; Area Breakdowns ({histProductType === 'GYPSUM' ? 'Gypsum' : 'Salt'})</div>
+          </div>
+          <div className="flex-gap" style={{ alignItems: 'center' }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-text-muted)' }}>Histogram Product:</span>
+            <select
+              className="form-select"
+              style={{ width: 140 }}
+              value={histProductType}
+              onChange={(e) => {
+                const nextType = e.target.value;
+                setHistProductType(nextType);
+                if (histArea) {
+                  axiosClient.get(`/dashboard/md?areaLocation=${encodeURIComponent(histArea)}&productType=${nextType}`)
+                    .then((res) => {
+                      const ch = res.data?.data?.charts || {};
+                      setAreaHistCharts({
+                        monthlyComparison: ch.monthlyComparison || [],
+                        yearlyProduction: ch.yearlyProduction || [],
+                      });
+                    })
+                    .catch(() => {});
+                }
+              }}
+            >
+              <option value="SALT">Salt</option>
+              <option value="GYPSUM">Gypsum</option>
+            </select>
           </div>
         </div>
 
         <div className="grid-2 mb-4">
           <ProductionHistogramCard
-            title="Monthly Salt (MT) & Cost Histogram"
+            title={`Monthly ${histProductType === 'GYPSUM' ? 'Gypsum' : 'Salt'} (MT) & Cost Histogram`}
             data={monthlyHistogramData}
             xKey="MonthKey"
             isPreview={!hasRealMonthly}
             gradPrefix="monthlyHist"
-            onOpen={() => navigate('/salt-production')}
+            onOpen={() => navigate(histProductType === 'GYPSUM' ? '/gypsum' : '/salt-production')}
           />
           <ProductionHistogramCard
-            title="Yearly Salt (MT) & Cost Histogram"
+            title={`Yearly ${histProductType === 'GYPSUM' ? 'Gypsum' : 'Salt'} (MT) & Cost Histogram`}
             data={yearlyHistogramData}
             xKey="YearNum"
             isPreview={!hasRealYearly}
             gradPrefix="yearlyHist"
-            onOpen={() => navigate('/salt-production')}
+            onOpen={() => navigate(histProductType === 'GYPSUM' ? '/gypsum' : '/salt-production')}
           />
         </div>
 
         {/* Area-wise Monthly & Yearly Histogram */}
         <div className="card mb-4" style={{ padding: 14 }}>
           <div className="flex-gap mb-3" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
-            <span className="card-title">Area-wise Monthly &amp; Yearly Histogram</span>
+            <span className="card-title">Area-wise Monthly &amp; Yearly Histogram ({histProductType === 'GYPSUM' ? 'Gypsum' : 'Salt'})</span>
             <select
               className="form-select"
               style={{ width: 'auto', minWidth: 180 }}
@@ -649,7 +726,7 @@ export default function MdDashboard() {
                   setAreaHistCharts({ monthlyComparison: [], yearlyProduction: [] });
                   return;
                 }
-                axiosClient.get(`/dashboard/md?areaLocation=${encodeURIComponent(area)}`)
+                axiosClient.get(`/dashboard/md?areaLocation=${encodeURIComponent(area)}&productType=${histProductType}`)
                   .then((res) => {
                     const ch = res.data?.data?.charts || {};
                     setAreaHistCharts({

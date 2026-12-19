@@ -30,8 +30,12 @@ const EMPTY_MAINTENANCE_FORM = () => ({
 
 const EMPTY_STOCK_FORM = {
   productId: '',
+  areaLocation: '',
+  plotId: '',
+  saltpanId: '',
   mode: 'SET',
   openingStockMT: '',
+  takenDate: todayIso(),
   reason: 'Master Form opening stock entry',
 };
 
@@ -40,6 +44,7 @@ export default function MasterFormPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { toast } = useToast();
   const isMd = user?.role === 'MD';
+  const isSupervisor = user?.role === 'SUPERVISOR';
   const canManageSystemSettings = ['MD', 'MANAGER'].includes(user?.role);
   const [masterTab, setMasterTab] = useState(() => {
     const t = searchParams.get('tab');
@@ -47,6 +52,7 @@ export default function MasterFormPage() {
     if (['MD', 'MANAGER'].includes(user?.role) && t === 'settings') return 'settings';
     if (t === 'machinery') return 'machinery';
     if (t === 'opening-stock') return 'opening-stock';
+    if (t === 'alter-name') return 'alter-name';
     return 'assets';
   });
 
@@ -56,6 +62,7 @@ export default function MasterFormPage() {
     else if (canManageSystemSettings && t === 'settings') setMasterTab('settings');
     else if (t === 'machinery') setMasterTab('machinery');
     else if (t === 'opening-stock') setMasterTab('opening-stock');
+    else if (t === 'alter-name') setMasterTab('alter-name');
     else setMasterTab('assets');
   }, [canManageSystemSettings, isMd, searchParams]);
 
@@ -77,6 +84,12 @@ export default function MasterFormPage() {
   const [subForm, setSubForm] = useState({ typeName: '', substituteCount: '1', description: '' });
   const [savingSub, setSavingSub] = useState(false);
   const [deletingMachineId, setDeletingMachineId] = useState(null);
+  const [panPlotsData, setPanPlotsData] = useState([]);
+  const [alterArea, setAlterArea] = useState('');
+  const [alterPlotId, setAlterPlotId] = useState('');
+  const [alterPanId, setAlterPanId] = useState('');
+  const [alterNewName, setAlterNewName] = useState('');
+  const [savingAlterName, setSavingAlterName] = useState(false);
 
   const handleDeleteMachine = async (machine) => {
     if (!machine?.MachineId || deletingMachineId) return;
@@ -106,19 +119,21 @@ export default function MasterFormPage() {
   const loadMasterData = useCallback(async () => {
     setLoading(true);
     try {
-      const [mRes, nRes, pRes, sRes, lRes, mtRes] = await Promise.all([
+      const [mRes, nRes, pRes, sRes, lRes, mtRes, panRes] = await Promise.all([
         axiosClient.get('/machines'),
         axiosClient.get('/machines/next-code'),
-        axiosClient.get('/products', { params: { limit: 50 } }),
-        axiosClient.get('/stock', { params: { scope: 'central' } }),
+        isSupervisor ? Promise.resolve({ data: { data: [] } }) : axiosClient.get('/products', { params: { limit: 50 } }),
+        isSupervisor ? Promise.resolve({ data: { data: [] } }) : axiosClient.get('/stock', { params: { scope: 'central' } }),
         axiosClient.get('/machine-status-logs', { params: { limit: 50 } }).catch(() => ({ data: { data: [] } })),
         axiosClient.get('/machine-types').catch(() => ({ data: { data: [] } })),
+        isSupervisor ? Promise.resolve({ data: { data: [] } }) : axiosClient.get('/location-plots/pan-data?includePans=1').catch(() => ({ data: { data: [] } })),
       ]);
 
       const machList = mRes.data?.data || [];
       setMachines(machList);
       setMachineLogs(lRes.data?.data || []);
       setMachineTypes(mtRes.data?.data || []);
+      setPanPlotsData(panRes.data?.data || []);
 
       const nextCode = nRes.data?.data?.machineCode || '';
       setMachineForm((prev) => ({ ...prev, machineCode: nextCode }));
@@ -143,7 +158,7 @@ export default function MasterFormPage() {
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [isSupervisor, toast]);
 
   useEffect(() => {
     loadMasterData();
@@ -247,11 +262,22 @@ export default function MasterFormPage() {
     }
     setSavingStock(true);
     try {
+      const selPlot = panPlotsData.find((p) => String(p.PlotId) === String(stockForm.plotId));
+      const selPan = (selPlot?.pans || []).find((x) => String(x.SaltpanId) === String(stockForm.saltpanId));
+      const scopeParts = [
+        stockForm.areaLocation ? `Area: ${stockForm.areaLocation}` : '',
+        selPlot?.PlotName ? `Plot: ${selPlot.PlotName}` : '',
+        selPan ? `Pan: ${selPan.PanName || selPan.PanNumber}` : '',
+      ].filter(Boolean);
+      const baseReason = stockForm.reason.trim() || 'Master Form opening stock entry';
+      const fullReason = scopeParts.length ? `${scopeParts.join(' | ')} — ${baseReason}` : baseReason;
+
       const res = await axiosClient.post('/stock/opening', {
         productId: Number(stockForm.productId),
         openingStockMT: qty,
         mode: stockForm.mode,
-        reason: stockForm.reason.trim() || 'Master Form opening stock entry',
+        takenDate: stockForm.takenDate || todayIso(),
+        reason: fullReason,
       });
       const updated = res.data?.data;
       toast.success(
@@ -322,10 +348,127 @@ export default function MasterFormPage() {
         <AdminUsersSettingsPage embedded onlySection="users" />
       ) : canManageSystemSettings && masterTab === 'settings' ? (
         <AdminUsersSettingsPage embedded onlySection="settings" />
-      ) : (
+      ) : masterTab === 'alter-name' ? (() => {
+        const areas = [...new Set(panPlotsData.map((p) => p.LocationCode).filter(Boolean))];
+        const areaPlots = panPlotsData.filter((p) => !alterArea || p.LocationCode === alterArea);
+        const chosenPlot = areaPlots.find((p) => String(p.PlotId) === String(alterPlotId)) || areaPlots[0] || null;
+        const plotPans = chosenPlot?.pans || [];
+        return (
+          <div className="card mb-4">
+            <div className="card-header">
+              <span className="card-title">Alter Patthy / Theppam Name</span>
+              <span style={{ fontSize: 12, color: 'var(--color-text-muted)' }}>Select Area, Plot &amp; Patthy/Theppam to rename</span>
+            </div>
+            <div className="card-body">
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!alterPanId || !alterNewName.trim() || savingAlterName) return;
+                  setSavingAlterName(true);
+                  try {
+                    await axiosClient.put(`/location-plots/pan-name/${alterPanId}`, { panName: alterNewName.trim() });
+                    toast.success('Patthy / Theppam name updated.');
+                    setAlterNewName('');
+                    await loadMasterData();
+                  } catch (err) {
+                    toast.error(getErrorMessage(err));
+                  } finally {
+                    setSavingAlterName(false);
+                  }
+                }}
+              >
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
+                  <div className="form-group">
+                    <label className="form-label">Area</label>
+                    <select className="form-control" value={alterArea} onChange={(e) => { setAlterArea(e.target.value); setAlterPlotId(''); setAlterPanId(''); }}>
+                      <option value="">All Areas</option>
+                      {areas.map((a) => <option key={a} value={a}>{a}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Plot</label>
+                    <select className="form-control" value={chosenPlot?.PlotId || ''} onChange={(e) => { setAlterPlotId(e.target.value); setAlterPanId(''); }}>
+                      {areaPlots.map((p) => <option key={p.PlotId} value={p.PlotId}>{p.LocationCode} — {p.PlotName}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Patthy / Theppam *</label>
+                    <select
+                      className="form-control"
+                      required
+                      value={alterPanId}
+                      onChange={(e) => {
+                        const id = e.target.value;
+                        setAlterPanId(id);
+                        const found = plotPans.find((x) => String(x.SaltpanId) === String(id));
+                        setAlterNewName(found?.PanName || found?.PanNumber || '');
+                      }}
+                    >
+                      <option value="">Select Patthy / Theppam</option>
+                      {plotPans.map((pan) => (
+                        <option key={pan.SaltpanId} value={pan.SaltpanId}>
+                          {pan.PanCategory} — {pan.PanName || pan.PanNumber}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">New Name *</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      required
+                      placeholder="Enter new Patthy / Theppam name"
+                      value={alterNewName}
+                      onChange={(e) => setAlterNewName(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <div className="mt-3" style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button type="submit" className="btn btn-primary" disabled={savingAlterName || !alterPanId}>
+                    {savingAlterName ? 'Updating...' : 'Update Name'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })() : (
         <>
 
-          {!isMd && (masterTab === 'assets' || masterTab === 'machinery') && (
+          {(masterTab === 'assets' || masterTab === 'machinery') && (() => {
+            const groupedMap = new Map();
+            for (const m of machines) {
+              const rawName = String(m.MachineName || 'Unnamed').trim();
+              const key = rawName.toLowerCase();
+              const cnt = Number(m.TotalCount || 1);
+              if (groupedMap.has(key)) {
+                groupedMap.get(key).count += cnt;
+              } else {
+                groupedMap.set(key, { name: rawName, count: cnt });
+              }
+            }
+            const groupedMachines = Array.from(groupedMap.values());
+            const totalMachineCount = groupedMachines.reduce((sum, item) => sum + item.count, 0);
+            return (
+              <div className="card mb-4" style={{ padding: '12px 16px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 6 }}>
+                  Total Machinery ({totalMachineCount})
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 12.5 }}>
+                  {groupedMachines.length === 0 ? (
+                    <span className="text-muted">No machinery added yet.</span>
+                  ) : groupedMachines.map((item) => (
+                    <span key={item.name} style={{ padding: '4px 10px', background: '#fff', border: '1px solid #cbd5e1', borderRadius: 6 }}>
+                      Name: <strong>{item.name}</strong>, Count: <strong>{item.count}</strong>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
+          {(masterTab === 'assets' || masterTab === 'machinery') && (
             <div className="space-y-4 mb-4">
         {/* ── 1. New Machinery Entry Form ── */}
         <div className="card">
@@ -566,6 +709,54 @@ export default function MasterFormPage() {
               </select>
             </div>
 
+            {(() => {
+              const areas = [...new Set(panPlotsData.map((p) => p.LocationCode).filter(Boolean))];
+              const areaPlots = panPlotsData.filter((p) => !stockForm.areaLocation || p.LocationCode === stockForm.areaLocation);
+              const chosenPlot = areaPlots.find((p) => String(p.PlotId) === String(stockForm.plotId)) || null;
+              const plotPans = chosenPlot?.pans || [];
+              return (
+                <>
+                  <div className="form-group">
+                    <label className="form-label">Area</label>
+                    <select
+                      className="form-control"
+                      value={stockForm.areaLocation}
+                      onChange={(e) => setStockForm({ ...stockForm, areaLocation: e.target.value, plotId: '', saltpanId: '' })}
+                    >
+                      <option value="">All / Select Area</option>
+                      {areas.map((a) => <option key={a} value={a}>{a}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Plot</label>
+                    <select
+                      className="form-control"
+                      value={stockForm.plotId}
+                      onChange={(e) => setStockForm({ ...stockForm, plotId: e.target.value, saltpanId: '' })}
+                    >
+                      <option value="">All / Select Plot</option>
+                      {areaPlots.map((p) => <option key={p.PlotId} value={p.PlotId}>{p.LocationCode} — {p.PlotName}</option>)}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Pan No</label>
+                    <select
+                      className="form-control"
+                      value={stockForm.saltpanId}
+                      onChange={(e) => setStockForm({ ...stockForm, saltpanId: e.target.value })}
+                    >
+                      <option value="">All / Select Pan</option>
+                      {plotPans.map((pan) => (
+                        <option key={pan.SaltpanId} value={pan.SaltpanId}>
+                          {pan.PanNumber} ({pan.PanName || pan.PanCategory})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              );
+            })()}
+
             <div className="form-group">
               <label className="form-label">Entry Mode</label>
               <select
@@ -588,6 +779,17 @@ export default function MasterFormPage() {
                 placeholder="0.00"
                 value={stockForm.openingStockMT}
                 onChange={(e) => setStockForm({ ...stockForm, openingStockMT: e.target.value })}
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Salt / Gypsum Taken Date *</label>
+              <input
+                type="date"
+                className="form-control"
+                value={stockForm.takenDate}
+                onChange={(e) => setStockForm({ ...stockForm, takenDate: e.target.value })}
                 required
               />
             </div>
@@ -654,7 +856,7 @@ export default function MasterFormPage() {
             label: 'Status',
             render: (r) => <StatusBadge status={r.MaintenanceStatus || (r.IsActive ? 'WORKING' : 'INACTIVE')} />,
           },
-          {
+          ...(!isSupervisor ? [{
             key: 'actions',
             label: 'Action',
             render: (r) => (
@@ -667,7 +869,7 @@ export default function MasterFormPage() {
                 <Trash2 size={13} /> {deletingMachineId === r.MachineId ? 'Deleting...' : 'Delete'}
               </button>
             ),
-          },
+          }] : []),
         ];
         return (
         <>
@@ -741,6 +943,8 @@ export default function MasterFormPage() {
             { key: 'ProductionReceiptsMT', label: 'Production (MT)', align: 'right', render: (r) => formatNumber(r.ProductionReceiptsMT, 2) },
             { key: 'DispatchOutMT', label: 'Dispatched (MT)', align: 'right', render: (r) => formatNumber(r.DispatchOutMT, 2) },
             { key: 'ClosingStockMT', label: 'Closing Stock (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.ClosingStockMT, 2)}</strong> },
+            { key: 'TakenDate', label: 'Taken Date', render: (r) => (r.TakenDate ? formatDate(r.TakenDate) : '—') },
+            { key: 'NextHarvestDate', label: 'Next Harvesting Date', render: (r) => (r.NextHarvestDate ? <strong>{formatDate(r.NextHarvestDate)}</strong> : '—') },
             { key: 'UpdatedAt', label: 'Last Updated', render: (r) => formatDateTime(r.UpdatedAt) },
           ]}
         />

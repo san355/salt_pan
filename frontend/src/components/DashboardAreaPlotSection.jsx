@@ -8,6 +8,7 @@ import Modal from './Modal';
 import DataTable from './DataTable';
 import StatusBadge from './StatusBadge';
 import { formatDate, formatDateTime, formatNumber } from '../utils/formatters';
+import { usePanLabels } from '../utils/panLabels';
 
 function extractPanSeq(pan) {
   const name = String(pan?.PanName || pan?.PanNumber || '');
@@ -88,6 +89,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
   ref
 ) {
   const { toast } = useToast();
+  const { patthyLabel, theppamLabel } = usePanLabels();
 
   const [plots, setPlots] = useState(() => readAreasCache());
   const [loading, setLoading] = useState(() => readAreasCache().length === 0);
@@ -477,10 +479,10 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                   <div className="vp-top-meta">
                     <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
                       {theppamList.length > 0 && (
-                        <span className="vp-meta-tag is-theppam">THEPPAM: T1–T{theppamList.length}</span>
+                        <span className="vp-meta-tag is-theppam">{theppamLabel.toUpperCase()}: T1–T{theppamList.length}</span>
                       )}
                       {patthyList.length > 0 && (
-                        <span className="vp-meta-tag is-patthy">PATTHY: P1–P{patthyList.length}</span>
+                        <span className="vp-meta-tag is-patthy">{patthyLabel.toUpperCase()}: P1–P{patthyList.length}</span>
                       )}
                     </div>
                     <div className="area-legend-inline">
@@ -508,7 +510,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                         <div className="vp-grid-4">
                           {theppamList.map((pan, idx) => renderShortCodeCell(pan, `T${idx + 1}`, true))}
                           {Array.from({ length: (4 - (theppamList.length % 4)) % 4 }).map((_, idx) => (
-                            <div key={`t-pad-${idx}`} className="vp-cell vp-cell-empty is-theppam" />
+                            <div key={`t-pad-${idx}`} className="vp-cell vp-cell-empty is-theppam">✕</div>
                           ))}
                         </div>
                       </div>
@@ -519,7 +521,7 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                         <div className="vp-grid-4">
                           {patthyList.map((pan, idx) => renderShortCodeCell(pan, `P${idx + 1}`, false))}
                           {Array.from({ length: (4 - (patthyList.length % 4)) % 4 }).map((_, idx) => (
-                            <div key={`p-pad-${idx}`} className="vp-cell vp-cell-empty is-patthy" />
+                            <div key={`p-pad-${idx}`} className="vp-cell vp-cell-empty is-patthy">✕</div>
                           ))}
                         </div>
                       </div>
@@ -608,36 +610,6 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                 </div>
               )}
 
-              {/* Alter Patthy / Theppam Name */}
-              <div className="card" style={{ padding: 12 }}>
-                <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8 }}>Alter Patthy / Theppam Name</div>
-                <form
-                  className="flex-gap"
-                  style={{ flexWrap: 'wrap', alignItems: 'center' }}
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const nextName = (e.target.elements.panNameInput?.value || '').trim();
-                    if (!nextName) return;
-                    try {
-                      await axiosClient.put(`/location-plots/pan-name/${panPopup.SaltpanId}`, { panName: nextName });
-                      toast.success('Pan name updated');
-                      setPanPopup((prev) => (prev ? { ...prev, PanName: nextName } : prev));
-                    } catch (err) {
-                      toast.error(getErrorMessage(err));
-                    }
-                  }}
-                >
-                  <input
-                    name="panNameInput"
-                    className="form-input"
-                    style={{ flex: 1, minWidth: 180 }}
-                    defaultValue={panPopup?.PanName || panPopup?.PanNumber || ''}
-                    placeholder="Enter new Patthy / Theppam name"
-                  />
-                  <button type="submit" className="btn btn-primary btn-sm">Update Name</button>
-                </form>
-              </div>
-
               {panDetailLoading ? (
                 <div className="state-box-sm">Loading invalid / warning details...</div>
               ) : (
@@ -656,24 +628,6 @@ const DashboardAreaPlotSection = forwardRef(function DashboardAreaPlotSection(
                             { key: 'ActualValue', label: 'Actual', render: (r) => <strong>{r.ActualValue ?? '-'}</strong> },
                             { key: 'ExpectedValue', label: 'Expected', render: (r) => r.ExpectedValue ?? '-' },
                             { key: 'Severity', label: 'Severity', render: (r) => <StatusBadge status={r.Severity} /> },
-                          ]}
-                        />
-                      </div>
-                    </div>
-                  )}
-
-                  {alerts.length > 0 && (
-                    <div className="card">
-                      <div className="card-header"><span className="card-title">Active Pan Alerts</span></div>
-                      <div className="dash-table-scroll">
-                        <DataTable
-                          keyField="AlertId"
-                          rows={alerts}
-                          columns={[
-                            { key: 'CreatedAt', label: 'Time', render: (r) => formatDateTime(r.CreatedAt) },
-                            { key: 'Severity', label: 'Level', render: (r) => <StatusBadge status={r.Severity} /> },
-                            { key: 'Title', label: 'Title' },
-                            { key: 'Message', label: 'Details' },
                           ]}
                         />
                       </div>

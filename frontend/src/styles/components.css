@@ -2452,9 +2452,9 @@
 
 .vp-cell-theppam {
   height: calc(var(--vp-cell-h, 30px) * 2);
-  color: #ffffff;
-  background: linear-gradient(135deg, #60c0f0 0%, #3093c9 100%);
-  border-color: #98d0ee;
+  color: #0c4a6e;
+  background: linear-gradient(135deg, #e0f2fe 0%, #bae6fd 100%);
+  border-color: #7dd3fc;
 }
 
 .vp-cell-patthy {
@@ -2480,12 +2480,19 @@
 }
 
 .vp-cell-empty.is-theppam {
-  background: #eff6ff;
+  height: calc(var(--vp-cell-h, 30px) * 2);
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fca5a5;
+  font-weight: 800;
   pointer-events: none;
 }
 
 .vp-cell-empty.is-patthy {
-  background: #ecfeff;
+  background: #fef2f2;
+  color: #dc2626;
+  border-color: #fca5a5;
+  font-weight: 800;
   pointer-events: none;
 }
 

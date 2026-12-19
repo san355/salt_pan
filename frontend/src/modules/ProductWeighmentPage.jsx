@@ -717,6 +717,7 @@ export default function ProductWeighmentPage() {
                 { key: 'WeightMT', label: 'Weight (MT)', align: 'right', render: (r) => <strong>{formatNumber(r.WeightMT, 3)}</strong> },
                 { key: 'RatePerMT', label: 'Rate/MT', align: 'right', render: (r) => formatCurrency(r.RatePerMT) },
                 { key: 'TotalCost', label: 'Total Cost', align: 'right', render: (r) => <strong>{formatCurrency(r.TotalCost)}</strong> },
+                { key: 'NextHarvestDate', label: 'Next Harvesting Date', render: (r) => (r.NextHarvestDate ? <strong>{formatDate(r.NextHarvestDate)}</strong> : '—') },
                 {
                   key: 'actions',
                   label: 'Action',

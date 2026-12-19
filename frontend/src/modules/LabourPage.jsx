@@ -17,7 +17,7 @@ export default function LabourPage() {
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const canWrite = user?.role === 'SUPERVISOR';
-  const canManageEmployees = ['MANAGER', 'MD', 'ADMIN'].includes(user?.role);
+  const canManageEmployees = ['SUPERVISOR', 'MANAGER', 'MD', 'ADMIN'].includes(user?.role);
   const canReviewPermissions = user?.role === 'MANAGER';
   const canPaySalary = ['MANAGER', 'MD'].includes(user?.role);
   const initialTab = searchParams.get('tab') || 'attendance';

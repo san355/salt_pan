@@ -52,7 +52,13 @@ async function listNotifications(req, res, next) {
   try {
     const { page, limit, offset } = parsePagination(req.query);
     const unreadOnly = req.query.unreadOnly === 'true';
-    const conds = ['(UserId = @UserId OR (UserId IS NULL AND RoleTarget = @RoleName))'];
+    const conds = [
+      '(UserId = @UserId OR (UserId IS NULL AND RoleTarget = @RoleName))',
+      "(NotificationType IS NULL OR (UPPER(NotificationType) NOT LIKE '%APPROVAL%' AND UPPER(NotificationType) NOT IN ('APPROVED','REJECTED')))",
+      "(RelatedModule IS NULL OR UPPER(RelatedModule) <> 'APPROVALS')",
+      "UPPER(ISNULL(Title, '')) NOT LIKE '%APPROV%'",
+      "UPPER(ISNULL(Title, '')) NOT LIKE '%REJECT%'",
+    ];
     if (unreadOnly) conds.push('IsRead = 0');
 
     const params = [
@@ -64,14 +70,39 @@ async function listNotifications(req, res, next) {
 
     const whereSql = conds.join(' AND ');
     const countRes = await executeQuery(`SELECT COUNT(*) AS Total FROM dbo.Notifications WHERE ${whereSql}`, params);
+    const unreadWhere = [
+      '(UserId = @UserId OR (UserId IS NULL AND RoleTarget = @RoleName))',
+      'IsRead = 0',
+      "(NotificationType IS NULL OR (UPPER(NotificationType) NOT LIKE '%APPROVAL%' AND UPPER(NotificationType) NOT IN ('APPROVED','REJECTED')))",
+      "(RelatedModule IS NULL OR UPPER(RelatedModule) <> 'APPROVALS')",
+      "UPPER(ISNULL(Title, '')) NOT LIKE '%APPROV%'",
+      "UPPER(ISNULL(Title, '')) NOT LIKE '%REJECT%'",
+    ].join(' AND ');
     const unreadRes = await executeQuery(
-      `SELECT COUNT(*) AS UnreadCount FROM dbo.Notifications WHERE (UserId = @UserId OR (UserId IS NULL AND RoleTarget = @RoleName)) AND IsRead = 0`,
+      `SELECT COUNT(*) AS UnreadCount FROM dbo.Notifications WHERE ${unreadWhere}`,
       params
     );
     const rowsRes = await executeQuery(
-      `SELECT * FROM dbo.Notifications
-       WHERE ${whereSql}
-       ORDER BY CreatedAt DESC
+      `SELECT n.*,
+              COALESCE(s.Location, lp.LocationCode) AS AreaName,
+              lp.PlotName AS PlotName,
+              COALESCE(s.PanName, s.PanNumber) AS PanName,
+              s.PanNumber AS PanNumber,
+              sup.FullName AS SupervisorName
+       FROM dbo.Notifications n
+       LEFT JOIN dbo.Saltpans s ON s.SaltpanId = n.RelatedRecordId
+         AND n.RelatedModule IN ('PanDailyEntries', 'PanValidation', 'PanIntervalReminder', 'WaterLevelPeriodAlert', 'PipeInspection', 'PanHarvestReminder')
+       LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
+       OUTER APPLY (
+         SELECT TOP 1 u.FullName
+         FROM dbo.UserSaltpanAssignments usa
+         INNER JOIN dbo.Users u ON u.UserId = usa.UserId AND u.IsActive = 1
+         INNER JOIN dbo.Roles r ON r.RoleId = u.RoleId AND r.RoleName = 'SUPERVISOR'
+         WHERE usa.IsActive = 1 AND s.SaltpanId IS NOT NULL
+           AND (usa.SaltpanId = s.SaltpanId OR (lp.SaltpanId IS NOT NULL AND usa.SaltpanId = lp.SaltpanId))
+       ) sup
+       WHERE ${whereSql.replace(/(?<!@)\b(UserId|RoleTarget|IsRead|NotificationType|RelatedModule|Title)\b/g, 'n.$1')}
+       ORDER BY n.CreatedAt DESC
        OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY`,
       params
     );

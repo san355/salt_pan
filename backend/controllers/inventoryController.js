@@ -411,6 +411,7 @@ async function setOpeningStock(req, res, next) {
     const inputQty = Number(req.body.openingStockMT);
     const mode = (req.body.mode || 'SET').toUpperCase();
     const reason = (req.body.reason || 'Master Opening Stock Entry').trim();
+    const takenDate = req.body.takenDate ? String(req.body.takenDate).slice(0, 10) : new Date().toISOString().slice(0, 10);
 
     if (!(inputQty >= 0)) {
       throw new ApiError(400, 'Opening stock must be 0 or greater');
@@ -419,9 +420,20 @@ async function setOpeningStock(req, res, next) {
     const updated = await withTransaction(async (tx, s) => {
       const prodRes = await new s.Request(tx)
         .input('ProductId', s.Int, productId)
-        .query(`SELECT ProductId, ProductName, Unit FROM dbo.Products WHERE ProductId = @ProductId AND IsActive = 1`);
+        .query(`SELECT ProductId, ProductName, Category, Unit FROM dbo.Products WHERE ProductId = @ProductId AND IsActive = 1`);
       const product = prodRes.recordset[0];
       if (!product) throw new ApiError(404, 'Product not found');
+
+      const periodKey = String(product.Category || '').toUpperCase() === 'GYPSUM'
+        ? 'GYPSUM_TAKEN_PERIOD_DAYS'
+        : 'SALT_HARVESTING_PERIOD_DAYS';
+      const periodRes = await new s.Request(tx)
+        .input('Key', s.NVarChar(100), periodKey)
+        .query(`SELECT TOP 1 SettingValue FROM dbo.ReportSettings WHERE SettingKey = @Key`);
+      const periodDays = Math.max(1, parseInt(periodRes.recordset[0]?.SettingValue || (periodKey === 'GYPSUM_TAKEN_PERIOD_DAYS' ? '30' : '15'), 10) || 15);
+      const nextHarvObj = new Date(`${takenDate}T00:00:00Z`);
+      nextHarvObj.setUTCDate(nextHarvObj.getUTCDate() + periodDays);
+      const nextHarvestDate = nextHarvObj.toISOString().slice(0, 10);
 
       let regRes = await new s.Request(tx)
         .input('ProductId', s.Int, productId)
@@ -454,11 +466,15 @@ async function setOpeningStock(req, res, next) {
         .input('StockId', s.Int, reg.StockId)
         .input('Opening', s.Decimal(14, 3), newOpening)
         .input('Closing', s.Decimal(14, 3), newClosing)
+        .input('TakenDate', s.Date, takenDate)
+        .input('NextHarvestDate', s.Date, nextHarvestDate)
         .input('UpdatedBy', s.Int, req.user.userId)
         .query(`
           UPDATE dbo.StockRegister
           SET OpeningStockMT = @Opening,
               ClosingStockMT = @Closing,
+              TakenDate = @TakenDate,
+              NextHarvestDate = @NextHarvestDate,
               LastUpdatedAt = SYSUTCDATETIME(),
               UpdatedBy = @UpdatedBy
           OUTPUT INSERTED.*

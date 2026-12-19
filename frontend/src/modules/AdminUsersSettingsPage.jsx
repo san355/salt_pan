@@ -7,6 +7,7 @@ import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import Modal from '../components/Modal';
+import { writeCachedPanLabels } from '../utils/panLabels';
 
 const HIDDEN_SETTING_KEYS = new Set([
   'TEMPERATURE_MAX_C',
@@ -195,6 +196,9 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
       await axiosClient.put('/settings', {
         settings: settings.map((s) => ({ settingKey: s.SettingKey, settingValue: s.SettingValue })),
       });
+      const pLbl = settings.find((s) => s.SettingKey === 'PATTHY_DISPLAY_NAME')?.SettingValue?.trim() || 'Patthy';
+      const tLbl = settings.find((s) => s.SettingKey === 'THEPPAM_DISPLAY_NAME')?.SettingValue?.trim() || 'Theppam';
+      writeCachedPanLabels(pLbl, tLbl);
       toast.success('System & report settings saved');
       loadData();
     } catch (err) {
@@ -298,7 +302,13 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
             <div className="form-grid">
               {settings.map((s, idx) => (
                 <div className="form-group" key={s.SettingKey}>
-                  <label className="form-label">{s.SettingKey}</label>
+                  <label className="form-label">
+                    {s.SettingKey === 'PATTHY_DISPLAY_NAME'
+                      ? 'Alter Name Patthy'
+                      : s.SettingKey === 'THEPPAM_DISPLAY_NAME'
+                        ? 'Alter Name Theppam'
+                        : s.SettingKey}
+                  </label>
                   <input
                     className="form-control"
                     value={s.SettingValue}

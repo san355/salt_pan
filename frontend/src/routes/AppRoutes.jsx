@@ -57,7 +57,7 @@ export default function AppRoutes() {
       >
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><DashboardPage /></ProtectedRoute>} />
-        <Route path="master" element={<ProtectedRoute roles={['MANAGER', 'MD', 'PA', 'ADMIN']}><MasterFormPage /></ProtectedRoute>} />
+        <Route path="master" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN']}><MasterFormPage /></ProtectedRoute>} />
         <Route path="daily-entries" element={<ProtectedRoute roles={['MANAGER', 'PA']}><DailyEntriesPage /></ProtectedRoute>} />
         <Route path="approvals" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><ApprovalsPage /></ProtectedRoute>} />
         <Route path="water" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><WaterManagementPage /></ProtectedRoute>} />

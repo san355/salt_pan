@@ -34,7 +34,8 @@ async function getSupervisorDashboard(req, res, next) {
         (SELECT ISNULL(SUM(ProductionQuantityMT), 0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status <> 'REJECTED' AND ${panFilter}) AS TodaySaltMT,
         (SELECT ISNULL(SUM(CollectedQuantityMT), 0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status <> 'REJECTED' AND ${panFilter}) AS TodayGypsumMT,
         (SELECT ISNULL(AVG(DensityBe), 0) FROM dbo.PanReadings WHERE ReadingDate = @Today AND ${panFilter}) AS AvgDensityToday,
-        (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND ${panFilter}) AS WorkersPresentToday`,
+        (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus IN ('PRESENT','HALF_DAY') AND ${panFilter}) AS WorkersPresentToday,
+        (SELECT COUNT(*) FROM dbo.LabourAttendance WHERE AttendanceDate = @Today AND AttendanceStatus = 'ABSENT' AND ${panFilter}) AS WorkersAbsentToday`,
       [{ name: 'Today', type: sql.Date, value: today }]
     );
 
@@ -360,6 +361,7 @@ async function getMdDashboard(req, res, next) {
     const supervisorId = req.query.supervisorId ? parseInt(req.query.supervisorId, 10) : null;
     const status = req.query.status || null;
     const areaLocation = (req.query.areaLocation || '').trim() || null;
+    const productType = String(req.query.productType || 'SALT').toUpperCase() === 'GYPSUM' ? 'GYPSUM' : 'SALT';
 
     const params = [
       { name: 'Today', type: sql.Date, value: today },
@@ -438,25 +440,53 @@ async function getMdDashboard(req, res, next) {
         params
       ),
       executeQuery(
-        `SELECT
-            COALESCE(sp.MonthKey, er.MonthKey) AS MonthKey,
-            ISNULL(sp.SaltMT, 0) AS SaltMT,
-            ISNULL(er.ExpenseINR, 0) AS ExpenseINR
-         FROM (
-           SELECT FORMAT(ProductionDate, 'yyyy-MM') AS MonthKey, SUM(ProductionQuantityMT) AS SaltMT
-           FROM dbo.SaltProduction
-           WHERE Status = 'APPROVED'
-             AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
-           GROUP BY FORMAT(ProductionDate, 'yyyy-MM')
-         ) sp
-         FULL OUTER JOIN (
-           SELECT FORMAT(ExpenseDate, 'yyyy-MM') AS MonthKey, SUM(Amount) AS ExpenseINR
-           FROM dbo.ExpenseRegister
-           WHERE Status = 'APPROVED'
-             AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
-           GROUP BY FORMAT(ExpenseDate, 'yyyy-MM')
-         ) er ON er.MonthKey = sp.MonthKey
-         ORDER BY MonthKey`,
+        productType === 'GYPSUM'
+          ? `SELECT
+                COALESCE(gp.MonthKey, er.MonthKey) AS MonthKey,
+                ISNULL(gp.SaltMT, 0) AS SaltMT,
+                ISNULL(er.ExpenseINR, 0) AS ExpenseINR
+             FROM (
+               SELECT FORMAT(g.EntryDate, 'yyyy-MM') AS MonthKey, SUM(g.CollectedQuantityMT) AS SaltMT
+               FROM dbo.GypsumEntries g
+               LEFT JOIN dbo.Saltpans s ON s.SaltpanId = g.SaltpanId
+               WHERE g.Status = 'APPROVED'
+                 AND (@SaltpanId IS NULL OR g.SaltpanId = @SaltpanId)
+                 AND (@AreaLocation IS NULL OR s.Location = @AreaLocation)
+               GROUP BY FORMAT(g.EntryDate, 'yyyy-MM')
+             ) gp
+             FULL OUTER JOIN (
+               SELECT FORMAT(e.ExpenseDate, 'yyyy-MM') AS MonthKey, SUM(e.Amount) AS ExpenseINR
+               FROM dbo.ExpenseRegister e
+               LEFT JOIN dbo.Saltpans s ON s.SaltpanId = e.SaltpanId
+               WHERE e.Status = 'APPROVED'
+                 AND (@SaltpanId IS NULL OR e.SaltpanId = @SaltpanId)
+                 AND (@AreaLocation IS NULL OR s.Location = @AreaLocation)
+               GROUP BY FORMAT(e.ExpenseDate, 'yyyy-MM')
+             ) er ON er.MonthKey = gp.MonthKey
+             ORDER BY MonthKey`
+          : `SELECT
+                COALESCE(sp.MonthKey, er.MonthKey) AS MonthKey,
+                ISNULL(sp.SaltMT, 0) AS SaltMT,
+                ISNULL(er.ExpenseINR, 0) AS ExpenseINR
+             FROM (
+               SELECT FORMAT(p.ProductionDate, 'yyyy-MM') AS MonthKey, SUM(p.ProductionQuantityMT) AS SaltMT
+               FROM dbo.SaltProduction p
+               LEFT JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId
+               WHERE p.Status = 'APPROVED'
+                 AND (@SaltpanId IS NULL OR p.SaltpanId = @SaltpanId)
+                 AND (@AreaLocation IS NULL OR s.Location = @AreaLocation)
+               GROUP BY FORMAT(p.ProductionDate, 'yyyy-MM')
+             ) sp
+             FULL OUTER JOIN (
+               SELECT FORMAT(e.ExpenseDate, 'yyyy-MM') AS MonthKey, SUM(e.Amount) AS ExpenseINR
+               FROM dbo.ExpenseRegister e
+               LEFT JOIN dbo.Saltpans s ON s.SaltpanId = e.SaltpanId
+               WHERE e.Status = 'APPROVED'
+                 AND (@SaltpanId IS NULL OR e.SaltpanId = @SaltpanId)
+                 AND (@AreaLocation IS NULL OR s.Location = @AreaLocation)
+               GROUP BY FORMAT(e.ExpenseDate, 'yyyy-MM')
+             ) er ON er.MonthKey = sp.MonthKey
+             ORDER BY MonthKey`,
         params
       ),
       executeQuery(
@@ -576,19 +606,28 @@ async function getMdDashboard(req, res, next) {
       `, params),
       executeQuery(`
         SELECT SettingKey, SettingValue FROM dbo.ReportSettings
-        WHERE SettingKey IN ('MD_LOAD_IN_COST_PER_MT', 'MD_LOAD_OUT_COST_PER_MT')
+        WHERE SettingKey IN ('MD_LOAD_IN_COST_PER_MT', 'MD_LOAD_OUT_COST_PER_MT', 'GYPSUM_LOAD_IN_COST_PER_MT', 'GYPSUM_LOAD_OUT_COST_PER_MT')
       `),
       executeQuery(`
-        SELECT COUNT(*) AS IncomingLoads, ISNULL(SUM(QuantityMT), 0) AS IncomingQtyMT
-        FROM dbo.StockTransactions
-        WHERE TransactionType IN ('PRODUCTION_RECEIPT', 'PURCHASE_RECEIPT')
-          AND TransactionDate BETWEEN @StartDate AND @EndDate
+        SELECT COUNT(*) AS IncomingLoads,
+               ISNULL(SUM(st.QuantityMT), 0) AS IncomingQtyMT,
+               ISNULL(SUM(CASE WHEN p.Category = 'GYPSUM' THEN st.QuantityMT ELSE 0 END), 0) AS GypsumIncomingQtyMT,
+               ISNULL(SUM(CASE WHEN p.Category <> 'GYPSUM' THEN st.QuantityMT ELSE 0 END), 0) AS SaltIncomingQtyMT
+        FROM dbo.StockTransactions st
+        LEFT JOIN dbo.Products p ON p.ProductId = st.ProductId
+        WHERE st.TransactionType IN ('PRODUCTION_RECEIPT', 'PURCHASE_RECEIPT')
+          AND st.TransactionDate BETWEEN @StartDate AND @EndDate
       `, params),
       executeQuery(`
-        SELECT COUNT(*) AS OutgoingLoads, ISNULL(SUM(QuantityMT), 0) AS OutgoingQtyMT, ISNULL(SUM(TotalAmount), 0) AS SalesRevenue
-        FROM dbo.DispatchRegister
-        WHERE DeliveryStatus <> 'CANCELLED'
-          AND DispatchDate BETWEEN @StartDate AND @EndDate
+        SELECT COUNT(*) AS OutgoingLoads,
+               ISNULL(SUM(dr.QuantityMT), 0) AS OutgoingQtyMT,
+               ISNULL(SUM(CASE WHEN p.Category = 'GYPSUM' THEN dr.QuantityMT ELSE 0 END), 0) AS GypsumOutgoingQtyMT,
+               ISNULL(SUM(CASE WHEN p.Category <> 'GYPSUM' THEN dr.QuantityMT ELSE 0 END), 0) AS SaltOutgoingQtyMT,
+               ISNULL(SUM(dr.TotalAmount), 0) AS SalesRevenue
+        FROM dbo.DispatchRegister dr
+        LEFT JOIN dbo.Products p ON p.ProductId = dr.ProductId
+        WHERE dr.DeliveryStatus <> 'CANCELLED'
+          AND dr.DispatchDate BETWEEN @StartDate AND @EndDate
       `, params),
       executeQuery(`
         SELECT s.Location AS AreaLocation,
@@ -606,6 +645,7 @@ async function getMdDashboard(req, res, next) {
       `, params),
       executeQuery(`
         SELECT lp.LocationCode AS AreaLocation, lp.PlotName AS SectionName,
+               ISNULL(MAX(prAgg.ProductNames), 'Salt') AS ProductName,
                ISNULL(SUM(ISNULL(s.AreaAcres, 0)), 0) AS AreaAcres,
                ISNULL(SUM(ISNULL(spAgg.SaltMT, 0)), 0) AS SaltMT
         FROM dbo.LocationPlots lp
@@ -615,31 +655,69 @@ async function getMdDashboard(req, res, next) {
           FROM dbo.SaltProduction sp
           WHERE sp.SaltpanId = s.SaltpanId AND sp.ProductionDate BETWEEN @StartDate AND @EndDate AND sp.Status = 'APPROVED'
         ) spAgg
+        OUTER APPLY (
+          SELECT STRING_AGG(CAST(x.ProductName AS NVARCHAR(MAX)), ', ') AS ProductNames
+          FROM (
+            SELECT DISTINCT pr.ProductName
+            FROM dbo.SaltProduction sp2
+            INNER JOIN dbo.Products pr ON pr.ProductId = sp2.ProductId
+            WHERE sp2.SaltpanId = s.SaltpanId AND sp2.ProductionDate BETWEEN @StartDate AND @EndDate AND sp2.Status = 'APPROVED'
+          ) x
+        ) prAgg
         WHERE lp.IsActive = 1
         GROUP BY lp.LocationCode, lp.PlotName
         ORDER BY lp.LocationCode, lp.PlotName
       `, params),
-      executeQuery(`
-        SELECT
-            COALESCE(sp.YearNum, er.YearNum) AS YearNum,
-            ISNULL(sp.SaltMT, 0) AS SaltMT,
-            ISNULL(er.ExpenseINR, 0) AS ExpenseINR
-        FROM (
-          SELECT YEAR(ProductionDate) AS YearNum, SUM(ProductionQuantityMT) AS SaltMT
-          FROM dbo.SaltProduction
-          WHERE Status = 'APPROVED'
-            AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
-          GROUP BY YEAR(ProductionDate)
-        ) sp
-        FULL OUTER JOIN (
-          SELECT YEAR(ExpenseDate) AS YearNum, SUM(Amount) AS ExpenseINR
-          FROM dbo.ExpenseRegister
-          WHERE Status = 'APPROVED'
-            AND (@SaltpanId IS NULL OR SaltpanId = @SaltpanId)
-          GROUP BY YEAR(ExpenseDate)
-        ) er ON er.YearNum = sp.YearNum
-        ORDER BY YearNum
-      `, params),
+      executeQuery(
+        productType === 'GYPSUM'
+          ? `SELECT
+                COALESCE(gp.YearNum, er.YearNum) AS YearNum,
+                ISNULL(gp.SaltMT, 0) AS SaltMT,
+                ISNULL(er.ExpenseINR, 0) AS ExpenseINR
+             FROM (
+               SELECT YEAR(g.EntryDate) AS YearNum, SUM(g.CollectedQuantityMT) AS SaltMT
+               FROM dbo.GypsumEntries g
+               LEFT JOIN dbo.Saltpans s ON s.SaltpanId = g.SaltpanId
+               WHERE g.Status = 'APPROVED'
+                 AND (@SaltpanId IS NULL OR g.SaltpanId = @SaltpanId)
+                 AND (@AreaLocation IS NULL OR s.Location = @AreaLocation)
+               GROUP BY YEAR(g.EntryDate)
+             ) gp
+             FULL OUTER JOIN (
+               SELECT YEAR(e.ExpenseDate) AS YearNum, SUM(e.Amount) AS ExpenseINR
+               FROM dbo.ExpenseRegister e
+               LEFT JOIN dbo.Saltpans s ON s.SaltpanId = e.SaltpanId
+               WHERE e.Status = 'APPROVED'
+                 AND (@SaltpanId IS NULL OR e.SaltpanId = @SaltpanId)
+                 AND (@AreaLocation IS NULL OR s.Location = @AreaLocation)
+               GROUP BY YEAR(e.ExpenseDate)
+             ) er ON er.YearNum = gp.YearNum
+             ORDER BY YearNum`
+          : `SELECT
+                COALESCE(sp.YearNum, er.YearNum) AS YearNum,
+                ISNULL(sp.SaltMT, 0) AS SaltMT,
+                ISNULL(er.ExpenseINR, 0) AS ExpenseINR
+             FROM (
+               SELECT YEAR(p.ProductionDate) AS YearNum, SUM(p.ProductionQuantityMT) AS SaltMT
+               FROM dbo.SaltProduction p
+               LEFT JOIN dbo.Saltpans s ON s.SaltpanId = p.SaltpanId
+               WHERE p.Status = 'APPROVED'
+                 AND (@SaltpanId IS NULL OR p.SaltpanId = @SaltpanId)
+                 AND (@AreaLocation IS NULL OR s.Location = @AreaLocation)
+               GROUP BY YEAR(p.ProductionDate)
+             ) sp
+             FULL OUTER JOIN (
+               SELECT YEAR(e.ExpenseDate) AS YearNum, SUM(e.Amount) AS ExpenseINR
+               FROM dbo.ExpenseRegister e
+               LEFT JOIN dbo.Saltpans s ON s.SaltpanId = e.SaltpanId
+               WHERE e.Status = 'APPROVED'
+                 AND (@SaltpanId IS NULL OR e.SaltpanId = @SaltpanId)
+                 AND (@AreaLocation IS NULL OR s.Location = @AreaLocation)
+               GROUP BY YEAR(e.ExpenseDate)
+             ) er ON er.YearNum = sp.YearNum
+             ORDER BY YearNum`,
+        params
+      ),
       executeQuery(`
         SELECT
           ISNULL(SUM(sr.ClosingStockMT), 0) AS TotalStockMT,
@@ -648,6 +726,10 @@ async function getMdDashboard(req, res, next) {
           ISNULL(SUM(ISNULL(sr.DispatchOutMT, 0)), 0) AS TotalStockOutMT,
           ISNULL(SUM(CASE WHEN p.Category = 'SALT' THEN sr.OpeningStockMT ELSE 0 END), 0) AS TotalOpeningSaltStockMT,
           ISNULL(SUM(CASE WHEN p.Category = 'GYPSUM' THEN sr.OpeningStockMT ELSE 0 END), 0) AS TotalOpeningGypsumStockMT,
+          ISNULL(SUM(CASE WHEN p.Category = 'SALT' THEN ISNULL(sr.ProductionReceiptsMT, 0) + ISNULL(sr.PurchaseReceiptsMT, 0) ELSE 0 END), 0) AS TotalSaltStockInMT,
+          ISNULL(SUM(CASE WHEN p.Category = 'SALT' THEN ISNULL(sr.DispatchOutMT, 0) ELSE 0 END), 0) AS TotalSaltStockOutMT,
+          ISNULL(SUM(CASE WHEN p.Category = 'GYPSUM' THEN ISNULL(sr.ProductionReceiptsMT, 0) + ISNULL(sr.PurchaseReceiptsMT, 0) ELSE 0 END), 0) AS TotalGypsumStockInMT,
+          ISNULL(SUM(CASE WHEN p.Category = 'GYPSUM' THEN ISNULL(sr.DispatchOutMT, 0) ELSE 0 END), 0) AS TotalGypsumStockOutMT,
           ISNULL(SUM(CASE WHEN p.Category = 'SALT' THEN sr.ClosingStockMT ELSE 0 END), 0) AS TotalSaltStockMT,
           ISNULL(SUM(CASE WHEN p.Category = 'GYPSUM' THEN sr.ClosingStockMT ELSE 0 END), 0) AS TotalGypsumStockMT
         FROM dbo.StockRegister sr
@@ -819,14 +901,20 @@ async function getMdDashboard(req, res, next) {
     const totalStockOutMT = Number(stockSummary.TotalStockOutMT || 0);
     const totalOpeningSaltStockMT = Number(stockSummary.TotalOpeningSaltStockMT || 0);
     const totalOpeningGypsumStockMT = Number(stockSummary.TotalOpeningGypsumStockMT || 0);
+    const totalSaltStockInMT = Number(stockSummary.TotalSaltStockInMT || 0);
+    const totalSaltStockOutMT = Number(stockSummary.TotalSaltStockOutMT || 0);
+    const totalGypsumStockInMT = Number(stockSummary.TotalGypsumStockInMT || 0);
+    const totalGypsumStockOutMT = Number(stockSummary.TotalGypsumStockOutMT || 0);
 
     const ps = panStatsRes.recordset[0] || {};
     const cfgMap = Object.fromEntries(settingsRes.recordset.map((r) => [r.SettingKey, Number(r.SettingValue)]));
     const loadInCostPerMT = Number.isFinite(cfgMap.MD_LOAD_IN_COST_PER_MT) ? cfgMap.MD_LOAD_IN_COST_PER_MT : 10000;
     const loadOutCostPerMT = Number.isFinite(cfgMap.MD_LOAD_OUT_COST_PER_MT) ? cfgMap.MD_LOAD_OUT_COST_PER_MT : 10000;
+    const gypsumLoadInCostPerMT = Number.isFinite(cfgMap.GYPSUM_LOAD_IN_COST_PER_MT) ? cfgMap.GYPSUM_LOAD_IN_COST_PER_MT : 1000;
+    const gypsumLoadOutCostPerMT = Number.isFinite(cfgMap.GYPSUM_LOAD_OUT_COST_PER_MT) ? cfgMap.GYPSUM_LOAD_OUT_COST_PER_MT : 1000;
 
-    const inStats = loadInRes.recordset[0] || { IncomingLoads: 0, IncomingQtyMT: 0 };
-    const outStats = loadOutRes.recordset[0] || { OutgoingLoads: 0, OutgoingQtyMT: 0, SalesRevenue: 0 };
+    const inStats = loadInRes.recordset[0] || { IncomingLoads: 0, IncomingQtyMT: 0, GypsumIncomingQtyMT: 0, SaltIncomingQtyMT: 0 };
+    const outStats = loadOutRes.recordset[0] || { OutgoingLoads: 0, OutgoingQtyMT: 0, GypsumOutgoingQtyMT: 0, SaltOutgoingQtyMT: 0, SalesRevenue: 0 };
 
     const incomingQty = Number(inStats.IncomingQtyMT || 0);
     const outgoingQty = Number(outStats.OutgoingQtyMT || 0);
@@ -835,6 +923,13 @@ async function getMdDashboard(req, res, next) {
     const openingStockCost = round(totalOpeningStockMT * loadInCostPerMT, 2);
     const totalStockCost = round(totalStockMT * loadInCostPerMT, 2);
     const totalMdCost = round(incomingCost + outgoingCost + openingStockCost, 2);
+
+    const gypsumIncomingQty = Number(inStats.GypsumIncomingQtyMT || 0);
+    const gypsumOutgoingQty = Number(outStats.GypsumOutgoingQtyMT || 0);
+    const gypsumIncomingCost = round(gypsumIncomingQty * gypsumLoadInCostPerMT, 2);
+    const gypsumOutgoingCost = round(gypsumOutgoingQty * gypsumLoadOutCostPerMT, 2);
+    const gypsumOpeningStockCostVal = round(totalOpeningGypsumStockMT * gypsumLoadInCostPerMT, 2);
+    const gypsumTotalMdCost = round(gypsumIncomingCost + gypsumOutgoingCost + gypsumOpeningStockCostVal, 2);
 
     const totalAcres = Number(ps.TotalAcres || 0);
     const totalSaltMT = Number(k.MonthlySaltProductionMT || 0);
@@ -936,6 +1031,8 @@ async function getMdDashboard(req, res, next) {
           AvgProductionPerAcre: avgProductionPerAcre,
           LoadInCostPerMT: loadInCostPerMT,
           LoadOutCostPerMT: loadOutCostPerMT,
+          GypsumLoadInCostPerMT: gypsumLoadInCostPerMT,
+          GypsumLoadOutCostPerMT: gypsumLoadOutCostPerMT,
           IncomingLoads: inStats.IncomingLoads || 0,
           IncomingQtyMT: round(incomingQty, 3),
           IncomingMDUnits: round(incomingQty, 3),
@@ -945,24 +1042,38 @@ async function getMdDashboard(req, res, next) {
           OutgoingMDUnits: round(outgoingQty, 3),
           OutgoingCost: outgoingCost,
           TotalMDCost: totalMdCost,
+          GypsumIncomingQtyMT: round(gypsumIncomingQty, 3),
+          GypsumIncomingCost: gypsumIncomingCost,
+          GypsumOutgoingQtyMT: round(gypsumOutgoingQty, 3),
+          GypsumOutgoingCost: gypsumOutgoingCost,
+          GypsumTotalMDCost: gypsumTotalMdCost,
           ProductionValue: productionValue,
           SalesRevenue: salesRevenue,
           OverallRevenue: overallRevenue,
           NetProfitLoss: netProfitLoss,
           TotalSaltStockMT: round(totalSaltStockMT, 3),
+          TotalSaltStockInMT: round(totalSaltStockInMT, 3),
+          TotalSaltStockOutMT: round(totalSaltStockOutMT, 3),
+          SaltOpeningStockCost: round(totalOpeningSaltStockMT * loadInCostPerMT, 2),
+          SaltStockCost: round(totalSaltStockMT * loadInCostPerMT, 2),
           TotalGypsumStockMT: round(totalGypsumStockMT, 3),
+          TotalGypsumStockInMT: round(totalGypsumStockInMT, 3),
+          TotalGypsumStockOutMT: round(totalGypsumStockOutMT, 3),
+          GypsumOpeningStockCost: round(totalOpeningGypsumStockMT * gypsumLoadInCostPerMT, 2),
+          GypsumStockCost: round(totalGypsumStockMT * gypsumLoadInCostPerMT, 2),
           TotalStockMT: round(totalStockMT, 3),
           TotalStockInMT: round(totalStockInMT, 3),
           TotalStockOutMT: round(totalStockOutMT, 3),
           TotalStockCost: totalStockCost,
+          TopSaltProductionDetails: (sectionProdRes.recordset || []).filter((s) => Number(s.SaltMT || 0) > 0),
           TopSaltProductionLine: (() => {
             const topSec = (sectionProdRes.recordset || []).reduce(
               (best, cur) => (Number(cur.SaltMT || 0) > Number(best?.SaltMT ?? -1) ? cur : best),
               sectionProdRes.recordset?.[0] || null
             );
             return topSec
-              ? `Area: ${topSec.AreaLocation}, Plot: ${topSec.SectionName}, MT: ${Math.round(Number(topSec.SaltMT || 0))}`
-              : `Area: All, Plot: All, MT: ${Math.round(Number(totalSaltMT || 0))}`;
+              ? `Area: ${topSec.AreaLocation}, Plot: ${topSec.SectionName}, Product: ${topSec.ProductName || 'Salt'}, MT: ${Math.round(Number(topSec.SaltMT || 0))}`
+              : `Area: All, Plot: All, Product: Salt, MT: ${Math.round(Number(totalSaltMT || 0))}`;
           })(),
           TotalOpeningStockMT: round(totalOpeningStockMT, 3),
           TotalOpeningSaltStockMT: round(totalOpeningSaltStockMT, 3),
@@ -1019,9 +1130,13 @@ async function updateMdCostConfig(req, res, next) {
   try {
     const loadInCost = Number(req.body.loadInCostPerMT ?? 10000);
     const loadOutCost = Number(req.body.loadOutCostPerMT ?? 10000);
+    const gypsumLoadInCost = Number(req.body.gypsumLoadInCostPerMT ?? 1000);
+    const gypsumLoadOutCost = Number(req.body.gypsumLoadOutCostPerMT ?? 1000);
     const pairs = [
       ['MD_LOAD_IN_COST_PER_MT', String(loadInCost), 'MD Load In cost per MT unit (INR)'],
       ['MD_LOAD_OUT_COST_PER_MT', String(loadOutCost), 'MD Load Out cost per MT unit (INR)'],
+      ['GYPSUM_LOAD_IN_COST_PER_MT', String(gypsumLoadInCost), 'Gypsum Load In cost per MT unit (INR)'],
+      ['GYPSUM_LOAD_OUT_COST_PER_MT', String(gypsumLoadOutCost), 'Gypsum Load Out cost per MT unit (INR)'],
     ];
     for (const [k, v, desc] of pairs) {
       await executeQuery(
@@ -1038,7 +1153,7 @@ async function updateMdCostConfig(req, res, next) {
         ]
       );
     }
-    res.json({ success: true, message: 'MD cost configuration saved', data: { loadInCostPerMT: loadInCost, loadOutCostPerMT: loadOutCost } });
+    res.json({ success: true, message: 'MD cost configuration saved', data: { loadInCostPerMT: loadInCost, loadOutCostPerMT: loadOutCost, gypsumLoadInCostPerMT: gypsumLoadInCost, gypsumLoadOutCostPerMT: gypsumLoadOutCost } });
   } catch (err) {
     next(err);
   }

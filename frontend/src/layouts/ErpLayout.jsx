@@ -22,15 +22,15 @@ const NAV_GROUPS = [
         key: 'master-menu',
         label: 'Master Form',
         icon: Boxes,
-        roles: ['MANAGER', 'MD', 'PA'],
+        roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'],
         children: [
           { to: '/pan-data', label: 'Areas', icon: MapPin, roles: ['MANAGER', 'MD', 'PA'] },
-          { to: '/master?tab=machinery', label: 'Machinery', icon: Wrench, roles: ['MANAGER', 'MD', 'PA'] },
+          { to: '/master?tab=machinery', label: 'Machinery', icon: Wrench, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
           { to: '/master?tab=opening-stock', label: 'Opening Stock', icon: Boxes, roles: ['MANAGER', 'MD', 'PA'] },
           { to: '/master?tab=users', label: 'User Management', icon: Users, roles: ['MD'] },
           { to: '/master?tab=settings', label: 'System Settings', icon: Settings, roles: ['MANAGER', 'MD'] },
           { to: '/user-pan-assignments', label: 'Pan Assignment', icon: Users, roles: ['MANAGER', 'PA', 'MD'] },
-          { to: '/labour', label: 'Employees', icon: Users, roles: ['MANAGER', 'MD', 'PA'] },
+          { to: '/labour', label: 'Employees', icon: Users, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
         ],
       },
       { to: '/daily-entries', label: 'Daily Reports', icon: ClipboardList, roles: ['MANAGER', 'PA'] },
@@ -550,6 +550,16 @@ export default function ErpLayout() {
                         }}
                       >
                         <div style={{ fontWeight: 600, fontSize: 13 }}>{n.Title}</div>
+                        {(n.AreaName || n.PlotName || n.PanNumber || n.SupervisorName) && (
+                          <div style={{ fontSize: 11.5, color: '#0369a1', fontWeight: 600, marginTop: 2 }}>
+                            {[
+                              n.AreaName ? `Area: ${n.AreaName}` : '',
+                              n.PlotName ? `Plot: ${n.PlotName}` : '',
+                              (n.PanName || n.PanNumber) ? `Pan: ${n.PanName || n.PanNumber}` : '',
+                              n.SupervisorName ? `Supervisor: ${n.SupervisorName}` : '',
+                            ].filter(Boolean).join(' | ')}
+                          </div>
+                        )}
                         <div className="text-muted" style={{ fontSize: 12, marginTop: 2 }}>{n.Message}</div>
                         <div className="text-muted" style={{ fontSize: 11, marginTop: 3 }}>{formatDateTime(n.CreatedAt)}</div>
                       </div>

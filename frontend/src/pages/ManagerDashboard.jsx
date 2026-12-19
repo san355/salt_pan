@@ -96,59 +96,9 @@ export default function ManagerDashboard() {
         <KpiCard label="Rejected Reports" value={k.RejectedReports} icon={AlertTriangle} variant={k.RejectedReports > 0 ? 'danger' : 'teal'} onClick={() => navigate('/approvals')} />
         <KpiCard label="Monthly Salt Production" value={`${formatNumber(k.MonthlySaltMT, 0)} MT`} meta={`Today: ${formatNumber(k.TodaySaltMT, 0)} MT`} icon={Factory} variant="navy" onClick={() => navigate('/salt-production')} />
         <KpiCard label="Workers Present Today" value={k.WorkersPresentToday} icon={Users} variant="teal" onClick={() => navigate('/labour')} />
-        <KpiCard label="Worker Absent (Today)" value={k.WorkersAbsentToday ?? 0} meta="Click to manage attendance & absence" icon={UserX} variant={(k.WorkersAbsentToday ?? 0) > 0 ? 'danger' : 'teal'} onClick={() => navigate('/labour')} />
-        <KpiCard label="Gypsum" value={`${formatNumber(k.MonthlyGypsumMT, 0)} MT`} meta={`Today: ${formatNumber(k.TodayGypsumMT, 0)} MT`} icon={Activity} onClick={() => navigate('/gypsum')} />
       </div>
 
       <DashboardAreaPlotSection ref={areaSectionRef} />
-
-      <div className="kpi-grid">
-        <KpiCard label="Open Breakdowns" value={k.OpenBreakdowns} icon={Wrench} variant={k.OpenBreakdowns > 0 ? 'danger' : 'teal'} onClick={() => navigate('/machinery')} />
-      </div>
-
-      <div className="card mb-4">
-        <div className="card-header">
-          <span className="card-title"><MapPin size={15} /> MD Assigned Plots &amp; Pans</span>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/pan-data')}>
-            Open Pan Data <ArrowRight size={12} />
-          </button>
-        </div>
-        <DataTable
-          keyField="PlotId"
-          rows={data.assignedPlots || []}
-          emptyMessage="No plots assigned yet by MD in Master Form."
-          columns={[
-            {
-              key: 'LocationCode',
-              label: 'Area',
-              render: (r) => (
-                <button
-                  type="button"
-                  className="dash-link-btn"
-                  onClick={() => areaSectionRef.current?.openArea(r.LocationCode)}
-                >
-                  {r.LocationCode}
-                </button>
-              ),
-            },
-            {
-              key: 'PlotName',
-              label: 'Assigned Plot',
-              render: (r) => (
-                <button
-                  type="button"
-                  className="dash-link-btn"
-                  onClick={() => areaSectionRef.current?.openPlot(r.LocationCode, r.PlotName, r.PlotId)}
-                >
-                  {r.PlotName}
-                </button>
-              ),
-            },
-            { key: 'PatthyCount', label: 'Patthy', align: 'center', render: (r) => r.PatthyCount ?? 0 },
-            { key: 'TheppamCount', label: 'Theppam', align: 'center', render: (r) => r.TheppamCount ?? 0 },
-          ]}
-        />
-      </div>
 
       {(k.PendingWorkerPermissionsCount || 0) > 0 && (
         <div className="alert-banner danger mb-4">
@@ -241,26 +191,6 @@ export default function ManagerDashboard() {
             { key: 'SubmittedAt', label: 'Submitted At', render: (r) => formatDateTime(r.SubmittedAt) },
             { key: 'SaltProductionMT', label: 'Salt (MT)', align: 'right', render: (r) => r.SaltProductionMT !== null ? formatNumber(r.SaltProductionMT, 0) : '-' },
             { key: 'CurrentStatus', label: 'Status', render: (r) => <StatusBadge status={r.CurrentStatus} /> },
-          ]}
-        />
-      </div>
-
-      <div className="card" style={{ cursor: 'pointer' }} onClick={() => navigate('/gypsum')}>
-        <div className="card-header">
-          <span className="card-title"><Activity size={15} /> Gypsum</span>
-          <button type="button" className="btn btn-outline btn-sm" onClick={(e) => { e.stopPropagation(); navigate('/gypsum'); }}>
-            Open <ArrowRight size={12} />
-          </button>
-        </div>
-        <DataTable
-          keyField="GypsumEntryId"
-          rows={data.recentGypsumEntries || []}
-          emptyMessage="No gypsum entries recorded yet."
-          columns={[
-            { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
-            { key: 'PanNumber', label: 'Pan' },
-            { key: 'CollectedQuantityMT', label: 'Collected (MT)', align: 'right', render: (r) => formatNumber(r.CollectedQuantityMT, 0) },
-            { key: 'Status', label: 'Status', render: (r) => <StatusBadge status={r.Status} /> },
           ]}
         />
       </div>
