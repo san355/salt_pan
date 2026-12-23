@@ -2,7 +2,7 @@ const { z } = require('zod');
 
 const salesItemSchema = z.object({
   siteId: z.coerce.number().int().positive().nullable().optional(),
-  siteName: z.string().trim().min(1, 'Site name is required').max(150),
+  siteName: z.string().trim().max(150).nullable().optional().default(''),
   productId: z.coerce.number().int().positive(),
   quantityMT: z.coerce.number().positive('Quantity (MT) must be greater than 0'),
   sellingRate: z.coerce.number().min(0, 'Selling rate must be 0 or greater'),
@@ -37,7 +37,7 @@ const productWeighmentCreateSchema = z.object({
   entryDate: z.string().min(8).optional(),
   weighedAt: z.string().nullable().optional(),
   siteId: z.coerce.number().int().positive().nullable().optional(),
-  siteName: z.string().trim().min(1, 'Site name is required').max(150),
+  siteName: z.string().trim().max(150).nullable().optional().default(''),
   plotId: z.coerce.number().int().positive().nullable().optional(),
   areaPlotLabel: z.string().trim().min(1, 'Area / Plot is required').max(150),
   saltpanId: z.coerce.number().int().positive(),
@@ -55,7 +55,7 @@ const productWeighmentUpdateSchema = z.object({
   weightKg: z.coerce.number().positive('Weight (KG) must be greater than 0'),
   ratePerMT: z.coerce.number().min(0, 'Rate per MT must be 0 or greater'),
   siteId: z.coerce.number().int().positive().nullable().optional(),
-  siteName: z.string().trim().min(1).max(150),
+  siteName: z.string().trim().max(150).nullable().optional().default(''),
   plotId: z.coerce.number().int().positive().nullable().optional(),
   areaPlotLabel: z.string().trim().min(1).max(150),
   saltpanId: z.coerce.number().int().positive(),

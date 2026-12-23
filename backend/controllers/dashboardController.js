@@ -1307,8 +1307,111 @@ async function getTodayWorkChecklist(req, res, next) {
   }
 }
 
+async function getTomorrowWorkChecklist(req, res, next) {
+  try {
+    const todayParam = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.today || ''))
+      ? String(req.query.today)
+      : new Date().toISOString().slice(0, 10);
+    const [ty, tm, td] = todayParam.split('-').map(Number);
+    const tomDt = new Date(Date.UTC(ty, tm - 1, td + 1));
+    const tomorrow = `${tomDt.getUTCFullYear()}-${String(tomDt.getUTCMonth() + 1).padStart(2, '0')}-${String(tomDt.getUTCDate()).padStart(2, '0')}`;
+
+    const settingsRes = await executeQuery(`
+      SELECT SettingKey, SettingValue FROM dbo.ReportSettings
+      WHERE SettingKey IN ('SALT_HARVESTING_PERIOD_DAYS', 'GYPSUM_TAKEN_PERIOD_DAYS')
+    `);
+    const sMap = Object.fromEntries((settingsRes.recordset || []).map((r) => [r.SettingKey, parseInt(r.SettingValue, 10)]));
+    const saltPeriodDays = Number.isFinite(sMap.SALT_HARVESTING_PERIOD_DAYS) && sMap.SALT_HARVESTING_PERIOD_DAYS > 0 ? sMap.SALT_HARVESTING_PERIOD_DAYS : 15;
+    const gypsumPeriodDays = Number.isFinite(sMap.GYPSUM_TAKEN_PERIOD_DAYS) && sMap.GYPSUM_TAKEN_PERIOD_DAYS > 0 ? sMap.GYPSUM_TAKEN_PERIOD_DAYS : 700;
+
+    const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
+    const scopeClause = req.user?.role === 'SUPERVISOR'
+      ? (assignedIds.length > 0 ? `AND s.SaltpanId IN (${assignedIds.join(',')})` : 'AND 1 = 0')
+      : '';
+
+    const [saltPanRes, gypsumPanRes, weighmentRes] = await Promise.all([
+      executeQuery(
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, lp.PlotName,
+                s.WaterSuppliedDate, s.ExpectedHarvestDate AS DueDate, 'Pan Water Cycle' AS Source
+         FROM dbo.Saltpans s
+         LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
+         WHERE s.IsActive = 1 AND s.PanCategory IN ('PATTHY', 'THEPPAM')
+           AND s.ExpectedHarvestDate = @TomorrowDate ${scopeClause}
+         ORDER BY s.Location, lp.PlotName, s.PanNumber`,
+        [{ name: 'TomorrowDate', type: sql.Date, value: tomorrow }]
+      ),
+      executeQuery(
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, lp.PlotName,
+                s.WaterSuppliedDate,
+                DATEADD(DAY, @GypsumDays, s.WaterSuppliedDate) AS DueDate,
+                'Gypsum Cycle' AS Source
+         FROM dbo.Saltpans s
+         LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
+         WHERE s.IsActive = 1 AND s.PanCategory IN ('PATTHY', 'THEPPAM')
+           AND s.WaterSuppliedDate IS NOT NULL
+           AND DATEADD(DAY, @GypsumDays, s.WaterSuppliedDate) = @TomorrowDate ${scopeClause}
+         ORDER BY s.Location, lp.PlotName, s.PanNumber`,
+        [
+          { name: 'TomorrowDate', type: sql.Date, value: tomorrow },
+          { name: 'GypsumDays', type: sql.Int, value: gypsumPeriodDays },
+        ]
+      ),
+      executeQuery(
+        `IF OBJECT_ID('dbo.ProductWeighments', 'U') IS NOT NULL
+            AND COL_LENGTH('dbo.ProductWeighments', 'NextHarvestDate') IS NOT NULL
+         BEGIN
+           SELECT w.WeighmentId, w.SaltpanId, w.ProductName, w.SiteName AS Location, w.PlotName,
+                  w.PanNumber, w.NextHarvestDate AS DueDate, 'Weighment Schedule' AS Source
+           FROM dbo.ProductWeighments w
+           WHERE w.NextHarvestDate = @TomorrowDate
+           ORDER BY w.NextHarvestDate ASC, w.WeighmentId DESC
+         END
+         ELSE SELECT TOP 0 CAST(NULL AS INT) AS WeighmentId`,
+        [{ name: 'TomorrowDate', type: sql.Date, value: tomorrow }]
+      ).catch(() => ({ recordset: [] })),
+    ]);
+
+    const saltDueTomorrow = [...(saltPanRes.recordset || [])];
+    const gypsumDueTomorrow = [...(gypsumPanRes.recordset || [])];
+
+    for (const w of weighmentRes.recordset || []) {
+      const prodName = String(w.ProductName || '').toLowerCase();
+      const item = {
+        SaltpanId: w.SaltpanId,
+        PanNumber: w.PanNumber || '-',
+        PanName: w.ProductName || '-',
+        Location: w.Location || '-',
+        PlotName: w.PlotName || '-',
+        DueDate: w.DueDate,
+        Source: w.Source,
+      };
+      if (prodName.includes('gypsum')) {
+        gypsumDueTomorrow.push(item);
+      } else {
+        saltDueTomorrow.push(item);
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        today: todayParam,
+        tomorrow,
+        saltPeriodDays,
+        gypsumPeriodDays,
+        saltDueTomorrow,
+        gypsumDueTomorrow,
+        totalDueTomorrow: saltDueTomorrow.length + gypsumDueTomorrow.length,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getTodayWorkChecklist,
+  getTomorrowWorkChecklist,
   getSupervisorDashboard,
   getManagerDashboard,
   getMdDashboard,

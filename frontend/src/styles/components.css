@@ -315,6 +315,7 @@
 .sidebar-link-no-hover:focus-visible,
 .sidebar-link-no-hover.active {
   background: transparent !important;
+  border: none !important;
   color: var(--sidebar-text) !important;
   box-shadow: none !important;
   outline: none !important;

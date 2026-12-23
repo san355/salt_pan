@@ -228,6 +228,72 @@ exports.submitPanEntry = async (req, res, next) => {
         ? { overallStatus: 'PENDING MANAGER REVIEW', isPoisonCritical: false, detectedStageNumber: null, results: [] }
         : await validatePanEntry(transaction, e, target, stages, dimensions, panMaster);
 
+      // Alternating Vertical / Horizontal line rule for Patthy daily entries
+      const effectiveLineCat = String(e.panCategory || panMaster?.PanCategory || target?.PanCategory || 'PATTHY').toUpperCase();
+      if (!e.isDraft && entryType === 'DAILY' && effectiveLineCat !== 'THEPPAM') {
+        const hasV = e.completedVerticalLines != null && e.completedVerticalLines !== '';
+        const hasH = e.completedHorizontalLines != null && e.completedHorizontalLines !== '';
+        const prevLineRes = await new sql.Request(transaction)
+          .input('SaltpanId', sql.Int, saltpanId)
+          .input('EntryDate', sql.Date, entryDate)
+          .query(`
+            SELECT TOP 1 EntryDate, CompletedVerticalLines, CompletedHorizontalLines
+            FROM dbo.PanDailyEntries
+            WHERE SaltpanId = @SaltpanId
+              AND IsDraft = 0
+              AND EntryType = 'DAILY'
+              AND EntryDate < @EntryDate
+              AND (CompletedVerticalLines IS NOT NULL OR CompletedHorizontalLines IS NOT NULL)
+            ORDER BY EntryDate DESC, CreatedAt DESC
+          `);
+        const prevLine = prevLineRes.recordset[0] || null;
+        const prevDateStr = prevLine?.EntryDate instanceof Date
+          ? prevLine.EntryDate.toISOString().slice(0, 10)
+          : (prevLine?.EntryDate ? String(prevLine.EntryDate).slice(0, 10) : null);
+        const prevType = prevLine
+          ? (prevLine.CompletedVerticalLines != null && prevLine.CompletedHorizontalLines == null
+              ? 'VERTICAL'
+              : prevLine.CompletedHorizontalLines != null && prevLine.CompletedVerticalLines == null
+                ? 'HORIZONTAL'
+                : (prevLine.CompletedVerticalLines != null ? 'VERTICAL' : 'HORIZONTAL'))
+          : null;
+        const expectedType = prevType === 'VERTICAL' ? 'HORIZONTAL' : prevType === 'HORIZONTAL' ? 'VERTICAL' : null;
+        const actualType = hasV && !hasH ? 'VERTICAL' : hasH && !hasV ? 'HORIZONTAL' : (hasV && hasH ? 'BOTH' : 'NONE');
+
+        if (!hasV && !hasH) {
+          validation.overallStatus = 'OUT OF RANGE';
+          validation.results.push({
+            ruleName: 'Line Alternation Rule',
+            expectedValue: expectedType || 'VERTICAL or HORIZONTAL',
+            actualValue: 'NOT ENTERED',
+            status: 'INVALID',
+            severity: 'HIGH',
+            message: expectedType
+              ? `Line count missing: previous entry (${prevDateStr}) was ${prevType}, so today must be ${expectedType}.`
+              : 'Line count missing: please enter either Vertical or Horizontal line count.',
+          });
+        } else if (expectedType && actualType !== expectedType) {
+          validation.overallStatus = 'OUT OF RANGE';
+          validation.results.push({
+            ruleName: 'Line Alternation Rule',
+            expectedValue: expectedType,
+            actualValue: actualType,
+            status: 'INVALID',
+            severity: 'HIGH',
+            message: `Alternating rule violation: previous entry (${prevDateStr}) was ${prevType}, so today must be ${expectedType}.`,
+          });
+        } else {
+          validation.results.push({
+            ruleName: 'Line Alternation Rule',
+            expectedValue: expectedType || 'VERTICAL or HORIZONTAL',
+            actualValue: actualType,
+            status: 'WITHIN RANGE',
+            severity: 'NORMAL',
+            message: `Alternating line rule satisfied (${actualType}${prevDateStr ? ` after ${prevType} on ${prevDateStr}` : ''}).`,
+          });
+        }
+      }
+
       // Auto-calculate work completion %
       let workPct = e.workCompletionPct ?? null;
       if (workPct == null && (e.totalVerticalLines || e.totalHorizontalLines)) {

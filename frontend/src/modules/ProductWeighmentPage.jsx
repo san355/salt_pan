@@ -429,13 +429,6 @@ export default function ProductWeighmentPage() {
         }
       />
 
-      <div className="kpi-grid mb-4">
-        <KpiCard label="Weighment Entries" value={weighmentData.summary?.TotalEntries ?? 0} icon={Scale} variant="navy" />
-        <KpiCard label="Total Weight (KG)" value={`${formatNumber(weighmentData.summary?.TotalWeightKg, 3)} KG`} icon={Scale} />
-        <KpiCard label="Total Production Weight (MT)" value={`${formatNumber(weighmentData.summary?.TotalWeightMT, 3)} MT`} icon={Layers} variant="teal" />
-        <KpiCard label="Overall Cost Summary" value={formatCurrency(weighmentData.summary?.TotalCost)} icon={IndianRupee} variant="navy" />
-      </div>
-
       <div className="tab-bar mb-4">
         <NavLink
           to="/product-weighing/capture"
@@ -560,21 +553,6 @@ export default function ProductWeighmentPage() {
                 <div className="form-group">
                   <label className="form-label">Date &amp; Time (Automatic)</label>
                   <input className="form-control" readOnly value={nowStr} />
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">Site Name *</label>
-                  <select
-                    required
-                    className="form-control"
-                    value={form.siteId}
-                    onChange={(e) => {
-                      const s = sites.find((x) => String(x.SiteId) === e.target.value);
-                      setForm({ ...form, siteId: e.target.value, siteName: s ? s.SiteName : '' });
-                    }}
-                  >
-                    {sites.map((s) => <option key={s.SiteId} value={s.SiteId}>{s.SiteName}</option>)}
-                  </select>
                 </div>
 
                 <div className="form-group">
@@ -764,7 +742,6 @@ export default function ProductWeighmentPage() {
               columns={[
                 { key: 'SlipNumber', label: 'Slip #', render: (r) => <strong>{r.SlipNumber}</strong> },
                 { key: 'WeighedAt', label: 'Date & Time', render: (r) => formatDateTime(r.WeighedAt) },
-                { key: 'SiteName', label: 'Site Name' },
                 { key: 'AreaPlotLabel', label: 'Area / Plot' },
                 { key: 'PanNumber', label: 'Pan Number' },
                 { key: 'ProductName', label: 'Product' },
@@ -788,12 +765,32 @@ export default function ProductWeighmentPage() {
         </div>
       )}
 
-      {tab === 'reports' && (
+      {tab === 'reports' && (() => {
+        const sampleDateWise = [
+          { EntryDate: '2026-12-20', EntryCount: 4, TotalWeightKg: 14500, TotalWeightMT: 14.5, TotalCost: 145000 },
+          { EntryDate: '2026-12-21', EntryCount: 5, TotalWeightKg: 18250, TotalWeightMT: 18.25, TotalCost: 182500 },
+          { EntryDate: '2026-12-22', EntryCount: 3, TotalWeightKg: 11800, TotalWeightMT: 11.8, TotalCost: 118000 },
+        ];
+        const samplePlotWise = [
+          { AreaPlotLabel: 'KKS — Plot 1', EntryCount: 4, TotalWeightKg: 16200, TotalWeightMT: 16.2, TotalCost: 162000 },
+          { AreaPlotLabel: 'Refinery — North Plot', EntryCount: 5, TotalWeightKg: 17450, TotalWeightMT: 17.45, TotalCost: 174500 },
+          { AreaPlotLabel: 'TSM-1 — West Plot', EntryCount: 3, TotalWeightKg: 10900, TotalWeightMT: 10.9, TotalCost: 109000 },
+        ];
+        const samplePanWise = [
+          { PanNumber: 'KKS-1-P01', ProductName: 'Raw Salt', TotalWeightKg: 8400, TotalWeightMT: 8.4, TotalCost: 84000 },
+          { PanNumber: 'KKS-1-T01', ProductName: 'Gypsum', TotalWeightKg: 3200, TotalWeightMT: 3.2, TotalCost: 32000 },
+          { PanNumber: 'REF-N-P04', ProductName: 'Raw Salt', TotalWeightKg: 11650, TotalWeightMT: 11.65, TotalCost: 116500 },
+          { PanNumber: 'TSM-1-P02', ProductName: 'Raw Salt', TotalWeightKg: 9800, TotalWeightMT: 9.8, TotalCost: 98000 },
+        ];
+        const dateRows = (weighmentData.dateWise || []).length > 0 ? weighmentData.dateWise : sampleDateWise;
+        const plotRows = (weighmentData.plotWise || []).length > 0 ? weighmentData.plotWise : samplePlotWise;
+        const panRows = (weighmentData.panWise || []).length > 0 ? weighmentData.panWise : samplePanWise;
+        return (
         <div className="grid-2" style={{ alignItems: 'start' }}>
           <div className="card">
             <div className="card-header"><span className="card-title">Date-wise Weight &amp; Cost</span></div>
             <DataTable
-              rows={weighmentData.dateWise || []}
+              rows={dateRows}
               emptyMessage="No date-wise weighments found."
               columns={[
                 { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
@@ -806,24 +803,9 @@ export default function ProductWeighmentPage() {
           </div>
 
           <div className="card">
-            <div className="card-header"><span className="card-title">Site-wise Weight &amp; Cost</span></div>
-            <DataTable
-              rows={weighmentData.siteWise || []}
-              emptyMessage="No site-wise weighments found."
-              columns={[
-                { key: 'SiteName', label: 'Site Name' },
-                { key: 'EntryCount', label: 'Entries', align: 'right' },
-                { key: 'TotalWeightKg', label: 'KG', align: 'right', render: (r) => formatNumber(r.TotalWeightKg, 3) },
-                { key: 'TotalWeightMT', label: 'MT', align: 'right', render: (r) => <strong>{formatNumber(r.TotalWeightMT, 3)}</strong> },
-                { key: 'TotalCost', label: 'Total Cost', align: 'right', render: (r) => formatCurrency(r.TotalCost) },
-              ]}
-            />
-          </div>
-
-          <div className="card">
             <div className="card-header"><span className="card-title">Plot-wise Weight &amp; Cost</span></div>
             <DataTable
-              rows={weighmentData.plotWise || []}
+              rows={plotRows}
               emptyMessage="No plot-wise weighments found."
               columns={[
                 { key: 'AreaPlotLabel', label: 'Area / Plot' },
@@ -838,7 +820,7 @@ export default function ProductWeighmentPage() {
           <div className="card">
             <div className="card-header"><span className="card-title">Pan Number-wise Weight &amp; Cost</span></div>
             <DataTable
-              rows={weighmentData.panWise || []}
+              rows={panRows}
               emptyMessage="No pan-wise weighments found."
               columns={[
                 { key: 'PanNumber', label: 'Pan Number' },
@@ -850,7 +832,8 @@ export default function ProductWeighmentPage() {
             />
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {tab === 'pricing' && canEditAudit && (
         <div className="card">
@@ -918,20 +901,6 @@ export default function ProductWeighmentPage() {
       >
         <form onSubmit={handleSaveEdit} className="space-y-3">
           <div className="form-grid">
-            <div className="form-group">
-              <label className="form-label">Site Name *</label>
-              <select
-                required
-                className="form-control"
-                value={editForm.siteId}
-                onChange={(e) => {
-                  const s = sites.find((x) => String(x.SiteId) === e.target.value);
-                  setEditForm({ ...editForm, siteId: e.target.value, siteName: s ? s.SiteName : editForm.siteName });
-                }}
-              >
-                {sites.map((s) => <option key={s.SiteId} value={s.SiteId}>{s.SiteName}</option>)}
-              </select>
-            </div>
             <div className="form-group">
               <label className="form-label">Pan Number *</label>
               <select

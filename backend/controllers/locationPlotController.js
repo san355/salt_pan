@@ -823,6 +823,14 @@ async function listPanData(req, res, next) {
                 ieLatest.PanWidthM AS SupWidthM, ieLatest.PanHeightM AS SupHeightM,
                 ieLatest.TemperatureC AS LatestTemp,
                 le.CompletedVerticalLines AS SupVertLines, le.CompletedHorizontalLines AS SupHorizLines,
+                prevDaily.EntryDate AS PrevDailyLineDate,
+                CASE
+                  WHEN prevDaily.CompletedVerticalLines IS NOT NULL AND prevDaily.CompletedHorizontalLines IS NULL THEN 'VERTICAL'
+                  WHEN prevDaily.CompletedHorizontalLines IS NOT NULL AND prevDaily.CompletedVerticalLines IS NULL THEN 'HORIZONTAL'
+                  WHEN prevDaily.CompletedVerticalLines IS NOT NULL THEN 'VERTICAL'
+                  WHEN prevDaily.CompletedHorizontalLines IS NOT NULL THEN 'HORIZONTAL'
+                  ELSE NULL
+                END AS PrevDailyLineType,
                 le.HarvestedSaltMT AS LatestSaltMT, le.GypsumCollectedMT AS LatestGypsumMT,
                 le.WaterInflowKL AS LatestWaterInflowKL, le.CurrentDegree AS LatestDensity,
                 le.WaterLevelCm AS LatestWaterLevelCm, le.WaterDepth AS LatestWaterDepth,
@@ -854,6 +862,16 @@ async function listPanData(req, res, next) {
            WHERE e3.SaltpanId = s.SaltpanId AND e3.IsDraft = 0 AND e3.EntryType = 'INTERVAL'
            ORDER BY e3.EntryDate DESC, e3.CreatedAt DESC
          ) ieLatest
+         OUTER APPLY (
+           SELECT TOP 1 ePrev.EntryDate, ePrev.CompletedVerticalLines, ePrev.CompletedHorizontalLines
+           FROM dbo.PanDailyEntries ePrev
+           WHERE ePrev.SaltpanId = s.SaltpanId
+             AND ePrev.IsDraft = 0
+             AND ePrev.EntryType = 'DAILY'
+             AND ePrev.EntryDate < COALESCE(@TodayDate, CAST(GETDATE() AS DATE))
+             AND (ePrev.CompletedVerticalLines IS NOT NULL OR ePrev.CompletedHorizontalLines IS NOT NULL)
+           ORDER BY ePrev.EntryDate DESC, ePrev.CreatedAt DESC
+         ) prevDaily
          OUTER APPLY (
            SELECT TOP 1 pi.*
            FROM dbo.PanPipeInspections pi

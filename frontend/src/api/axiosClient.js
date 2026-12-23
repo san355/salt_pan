@@ -1,6 +1,35 @@
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+export const API_BASE_URL = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
+const BACKEND_ROOT_URL = API_BASE_URL.endsWith('/api')
+  ? API_BASE_URL.slice(0, -4)
+  : API_BASE_URL;
+
+export function resolveAssetUrl(url) {
+  if (!url || typeof url !== 'string') return url;
+  if (/^https?:\/\//i.test(url) || url.startsWith('data:') || url.startsWith('blob:')) return url;
+  if (API_BASE_URL === '/api') return url;
+  if (url.startsWith('/api/')) return `${API_BASE_URL}${url.slice(4)}`;
+  if (url.startsWith('/uploads/')) return `${BACKEND_ROOT_URL}${url}`;
+  return url;
+}
+
+function rewriteMediaFields(node) {
+  if (!node || typeof node !== 'object' || API_BASE_URL === '/api') return node;
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) rewriteMediaFields(node[i]);
+    return node;
+  }
+  for (const key of Object.keys(node)) {
+    const val = node[key];
+    if (typeof val === 'string' && (val.startsWith('/api/s3-image') || val.startsWith('/uploads/'))) {
+      node[key] = resolveAssetUrl(val);
+    } else if (val && typeof val === 'object') {
+      rewriteMediaFields(val);
+    }
+  }
+  return node;
+}
 
 const axiosClient = axios.create({
   baseURL: API_BASE_URL,
@@ -30,7 +59,10 @@ axiosClient.interceptors.request.use((config) => {
 });
 
 axiosClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (response?.data) rewriteMediaFields(response.data);
+    return response;
+  },
   async (error) => {
     const originalRequest = error.config;
     if (error.response?.status === 401 && !originalRequest._retry && !originalRequest.url?.includes('/auth/login') && !originalRequest.url?.includes('/auth/refresh')) {

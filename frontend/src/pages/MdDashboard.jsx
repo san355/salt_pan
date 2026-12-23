@@ -448,9 +448,6 @@ export default function MdDashboard() {
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setAreaModal(true)}>
             <Plus size={14} /> Add Area
           </button>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/exceptions')}>
-            <AlertTriangle size={14} /> Exceptions
-          </button>
           <button type="button" className="btn btn-teal btn-sm" onClick={() => navigate('/reports')}>
             <FileBarChart size={14} /> Reports
           </button>

@@ -763,17 +763,6 @@ export default function SalesPage({ viewMode = 'bill' }) {
               />
             </div>
 
-            {/* Row 2 Col 2: Lorry Set */}
-            <div className="irich-field-box">
-              <label className="irich-field-label">Lorry Set</label>
-              <input
-                className="irich-field-input"
-                placeholder="Lorry set"
-                value={transportForm.lorrySet}
-                onChange={(e) => setTransportForm({ ...transportForm, lorrySet: e.target.value })}
-              />
-            </div>
-
             {/* Row 2 Col 3: Loading Charges */}
             <div className="irich-field-box">
               <label className="irich-field-label">Loading Charges</label>
@@ -955,14 +944,6 @@ export default function SalesPage({ viewMode = 'bill' }) {
       ) : (
         /* Separate Sales History & Invoices Page */
         <div className="space-y-4">
-          <div className="kpi-grid">
-            <KpiCard label="Total Quantity Sold" value={`${formatNumber(historySummary.TotalQuantityMT, 3)} MT`} icon={ShoppingCart} variant="teal" />
-            <KpiCard label="Lorry Empty In Count" value={historySummary.TotalLorryEmptyInCount ?? 0} icon={Truck} variant="navy" />
-            <KpiCard label="Stock Lorry Out Count" value={historySummary.TotalStockLorryOutCount ?? 0} icon={Truck} variant="teal" />
-            <KpiCard label="Total Grand Total" value={formatCurrency(historySummary.TotalGrandTotal)} icon={FileText} variant="navy" />
-            <KpiCard label="Total Received (Adv + Paid)" value={formatCurrency(historySummary.TotalPaidAmount)} icon={CheckCircle2} variant="teal" />
-            <KpiCard label="Total Outstanding" value={formatCurrency(historySummary.TotalOutstandingBalance)} icon={Ban} variant={(historySummary.TotalOutstandingBalance || 0) > 0 ? 'warning' : 'teal'} />
-          </div>
 
           <div className="card">
             <div className="card-body">
@@ -1028,6 +1009,16 @@ export default function SalesPage({ viewMode = 'bill' }) {
                 { key: 'LorryEmptyInCount', label: 'Empty In', align: 'right', render: (r) => r.LorryEmptyInCount ?? 0 },
                 { key: 'StockLorryOutCount', label: 'Stock Out', align: 'right', render: (r) => r.StockLorryOutCount ?? 0 },
                 { key: 'TotalQuantityMT', label: 'Qty (MT)', align: 'right', render: (r) => formatNumber(r.TotalQuantityMT, 3) },
+                {
+                  key: 'PerMT',
+                  label: 'Per MT',
+                  align: 'right',
+                  render: (r) => {
+                    const qty = Number(r.TotalQuantityMT || 0);
+                    const total = Number(r.GrandTotal || 0);
+                    return qty > 0 ? formatCurrency(total / qty) : '-';
+                  },
+                },
                 { key: 'GrandTotal', label: 'Grand Total', align: 'right', render: (r) => <strong>{formatCurrency(r.GrandTotal)}</strong> },
                 { key: 'PaidAmount', label: 'Paid', align: 'right', render: (r) => formatCurrency(Number(r.AdvanceAmount || 0) + Number(r.PaidAmount || 0)) },
                 { key: 'OutstandingBalance', label: 'Outstanding', align: 'right', render: (r) => <strong>{formatCurrency(r.OutstandingBalance)}</strong> },

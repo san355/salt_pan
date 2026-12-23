@@ -12,6 +12,9 @@ dist
 dist-ssr
 *.local
 .env.example
+.env
+.env.development
+.env.production
 
 # Editor directories and files
 .vscode/*

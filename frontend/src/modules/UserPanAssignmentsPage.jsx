@@ -17,7 +17,7 @@ export default function UserPanAssignmentsPage() {
   const [saving, setSaving] = useState(false);
   const [editingUser, setEditingUser] = useState(null);
   const [selectedIds, setSelectedIds] = useState([]);
-  const canAssign = ['MANAGER', 'PA'].includes(user?.role);
+  const canAssign = ['MANAGER', 'PA', 'MD'].includes(user?.role);
 
   useEffect(() => { toastRef.current = toast; }, [toast]);
 
@@ -97,20 +97,39 @@ export default function UserPanAssignmentsPage() {
   return (
     <div>
       <PageHeader
-        title="Supervisor Pan Assignments"
+        title="Pan Assignments (Managers & Supervisors)"
         subtitle={canAssign
-          ? 'Assign Area & Plot records (from Pan Data) to Supervisors. Supervisors can enter only assigned pans.'
-          : 'View Supervisor assignments. Only Managers can change pan access.'}
+          ? 'View and assign Area & Plot records (from Pan Data) for Managers and Supervisors.'
+          : 'View Manager and Supervisor pan assignments.'}
       />
       <div className="card">
         <DataTable
           keyField="UserId"
           loading={loading}
           rows={users}
-          emptyMessage="No Supervisor accounts are available."
+          emptyMessage="No Manager or Supervisor accounts are available."
           columns={[
-            { key: 'FullName', label: 'Supervisor' },
+            { key: 'FullName', label: 'Name' },
+            {
+              key: 'RoleName',
+              label: 'Role',
+              render: (row) => (
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: '2px 8px',
+                    borderRadius: 999,
+                    background: row.RoleName === 'MANAGER' ? '#dbeafe' : '#f1f5f9',
+                    color: row.RoleName === 'MANAGER' ? '#1d4ed8' : '#334155',
+                  }}
+                >
+                  {row.RoleName || 'SUPERVISOR'}
+                </span>
+              ),
+            },
             { key: 'Username', label: 'Username' },
+            { key: 'Email', label: 'Email', render: (row) => row.Email || '-' },
             { key: 'IsActive', label: 'Account', render: (row) => (row.IsActive ? 'Active' : 'Inactive') },
             {
               key: 'assignedSaltpans',

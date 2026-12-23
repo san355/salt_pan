@@ -8,6 +8,7 @@ import PageHeader from '../components/PageHeader';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
 import AdminUsersSettingsPage from './AdminUsersSettingsPage';
+import OtherExpensesPage from './OtherExpensesPage';
 import { formatCurrency, formatDate, formatDateTime, formatNumber, todayIso } from '../utils/formatters';
 
 const EMPTY_MACHINE_FORM = () => ({
@@ -53,6 +54,7 @@ export default function MasterFormPage() {
     if (t === 'machinery') return 'machinery';
     if (t === 'opening-stock') return 'opening-stock';
     if (t === 'alter-name') return 'alter-name';
+    if (t === 'other-expenses') return 'other-expenses';
     return 'assets';
   });
 
@@ -63,6 +65,7 @@ export default function MasterFormPage() {
     else if (t === 'machinery') setMasterTab('machinery');
     else if (t === 'opening-stock') setMasterTab('opening-stock');
     else if (t === 'alter-name') setMasterTab('alter-name');
+    else if (t === 'other-expenses') setMasterTab('other-expenses');
     else setMasterTab('assets');
   }, [canManageSystemSettings, isMd, searchParams]);
 
@@ -351,6 +354,8 @@ export default function MasterFormPage() {
         <AdminUsersSettingsPage embedded onlySection="users" />
       ) : canManageSystemSettings && masterTab === 'settings' ? (
         <AdminUsersSettingsPage embedded onlySection="settings" />
+      ) : masterTab === 'other-expenses' ? (
+        <OtherExpensesPage />
       ) : masterTab === 'alter-name' ? (() => {
         const areas = [...new Set(panPlotsData.map((p) => p.LocationCode).filter(Boolean))];
         const areaPlots = panPlotsData.filter((p) => !alterArea || p.LocationCode === alterArea);

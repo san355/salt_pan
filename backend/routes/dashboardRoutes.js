@@ -6,7 +6,8 @@ const ctrl = require('../controllers/dashboardController');
 
 router.use(authenticate);
 
-router.get('/today-work', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'), ctrl.getTodayWorkChecklist);
+router.get('/today-work', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getTodayWorkChecklist);
+router.get('/tomorrow-work', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.getTomorrowWorkChecklist);
 router.get('/supervisor', requireRoles('SUPERVISOR'), ctrl.getSupervisorDashboard);
 router.get('/manager', requireRoles('MANAGER', 'PA'), ctrl.getManagerDashboard);
 router.get('/md', requireRoles('MD'), ctrl.getMdDashboard);

@@ -228,11 +228,11 @@ async function updateUser(req, res, next) {
 async function listSupervisorPanAssignments(req, res, next) {
   try {
     const usersRes = await executeQuery(`
-      SELECT u.UserId, u.Username, u.FullName, u.Email, u.IsActive
+      SELECT u.UserId, u.Username, u.FullName, u.Email, u.IsActive, r.RoleName
       FROM dbo.Users u
       INNER JOIN dbo.Roles r ON r.RoleId = u.RoleId
-      WHERE r.RoleName = 'SUPERVISOR' AND u.Username NOT LIKE '%__deleted_%'
-      ORDER BY u.FullName
+      WHERE r.RoleName IN ('SUPERVISOR', 'MANAGER') AND u.Username NOT LIKE '%__deleted_%'
+      ORDER BY CASE WHEN r.RoleName = 'MANAGER' THEN 0 ELSE 1 END, u.FullName
     `);
     const assignmentsRes = await executeQuery(`
       SELECT usa.UserId, s.SaltpanId, s.PanNumber, s.PanName,

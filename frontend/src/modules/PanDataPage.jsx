@@ -95,6 +95,7 @@ export default function PanDataPage() {
   const [photoViewer, setPhotoViewer] = useState(null);
   const [supForm, setSupForm] = useState({
     entryDate: new Date().toISOString().slice(0, 10),
+    lineDirection: 'VERTICAL',
     completedVerticalLines: '',
     completedHorizontalLines: '',
     waterLevelCm: '',
@@ -296,8 +297,13 @@ export default function PanDataPage() {
       pan.TodayIntervalEntryId &&
       toDateOnly(pan.TodayIntervalEntryDate || pan.LastIntervalEntryDate) === todayStr
     );
+    const prevLineType = pan.PrevDailyLineType || null;
+    const defaultLineDir = isTodayDaily
+      ? (pan.SupHorizLines != null && pan.SupVertLines == null ? 'HORIZONTAL' : 'VERTICAL')
+      : (prevLineType === 'VERTICAL' ? 'HORIZONTAL' : 'VERTICAL');
     setSupForm({
       entryDate: todayStr,
+      lineDirection: defaultLineDir,
       completedVerticalLines: isTodayDaily ? (pan.SupVertLines ?? '') : '',
       completedHorizontalLines: isTodayDaily ? (pan.SupHorizLines ?? '') : '',
       waterLevelCm: isTodayDaily ? (pan.LatestWaterLevelCm ?? pan.LatestWaterDepth ?? '') : '',
@@ -372,8 +378,33 @@ export default function PanDataPage() {
     e.preventDefault();
     if (!selectedPan || !isSupervisor || savingSection === 'DAILY') return;
     const isTheppam = selectedPan.PanCategory === 'THEPPAM';
+    if (!isTheppam) {
+      const prevLineType = selectedPan.PrevDailyLineType || null;
+      const expectedLineType = prevLineType === 'VERTICAL' ? 'HORIZONTAL' : prevLineType === 'HORIZONTAL' ? 'VERTICAL' : null;
+      const chosenVal = supForm.lineDirection === 'HORIZONTAL'
+        ? supForm.completedHorizontalLines
+        : supForm.completedVerticalLines;
+      if (chosenVal === '' || chosenVal == null) {
+        toastRef.current.error(
+          `Please enter today's ${supForm.lineDirection === 'HORIZONTAL' ? 'Horizontal' : 'Vertical'} line count.`
+        );
+        return;
+      }
+      if (expectedLineType && supForm.lineDirection !== expectedLineType) {
+        toastRef.current.error(
+          `One day Vertical, next day Horizontal rule: previous day was ${prevLineType}, so today must be ${expectedLineType}.`
+        );
+        return;
+      }
+    }
     setSavingSection('DAILY');
     try {
+      const vertVal = !isTheppam && supForm.lineDirection === 'VERTICAL' && supForm.completedVerticalLines !== ''
+        ? Number(supForm.completedVerticalLines)
+        : null;
+      const horizVal = !isTheppam && supForm.lineDirection === 'HORIZONTAL' && supForm.completedHorizontalLines !== ''
+        ? Number(supForm.completedHorizontalLines)
+        : null;
       const res = await axiosClient.post('/pan-operations/entries', {
         entries: [{
           panEntryId: editingEntryId || undefined,
@@ -381,8 +412,8 @@ export default function PanDataPage() {
           saltpanId: selectedPan.SaltpanId,
           entryDate: supForm.entryDate,
           panCategory: selectedPan.PanCategory || 'PATTHY',
-          completedVerticalLines: isTheppam || supForm.completedVerticalLines === '' ? null : Number(supForm.completedVerticalLines),
-          completedHorizontalLines: isTheppam || supForm.completedHorizontalLines === '' ? null : Number(supForm.completedHorizontalLines),
+          completedVerticalLines: vertVal,
+          completedHorizontalLines: horizVal,
           waterLevelCm: supForm.waterLevelCm === '' ? null : Number(supForm.waterLevelCm),
           waterDepth: supForm.waterLevelCm === '' ? null : Number(supForm.waterLevelCm),
           harvestedSaltMT: supForm.harvestedSaltMT === '' ? null : Number(supForm.harvestedSaltMT),
@@ -413,6 +444,8 @@ export default function PanDataPage() {
         ...prev,
         LatestEntryId: savedEntry?.panEntryId || prev.LatestEntryId || 1,
         LatestEntryDate: supForm.entryDate,
+        SupVertLines: !isTheppam && supForm.lineDirection === 'VERTICAL' ? Number(supForm.completedVerticalLines) : null,
+        SupHorizLines: !isTheppam && supForm.lineDirection === 'HORIZONTAL' ? Number(supForm.completedHorizontalLines) : null,
       } : prev));
       const r = await axiosClient.get(`/location-plots/pan-records/${selectedPan.SaltpanId}`);
       setPanRecords(r.data?.data?.records || []);
@@ -1558,18 +1591,73 @@ export default function PanDataPage() {
                       <label className="form-label">Entry Date *</label>
                       <input type="date" required className="form-control" value={supForm.entryDate} onChange={(e) => setSupForm({ ...supForm, entryDate: e.target.value })} />
                     </div>
-                    {!isTheppamPan && (
-                      <>
-                        <div className="form-group">
-                          <label className="form-label">Horizontal Lines</label>
-                          <input type="number" min="0" className="form-control" value={supForm.completedHorizontalLines} onChange={(e) => setSupForm({ ...supForm, completedHorizontalLines: e.target.value })} />
-                        </div>
-                        <div className="form-group">
-                          <label className="form-label">Vertical Lines</label>
-                          <input type="number" min="0" className="form-control" value={supForm.completedVerticalLines} onChange={(e) => setSupForm({ ...supForm, completedVerticalLines: e.target.value })} />
-                        </div>
-                      </>
-                    )}
+                    {!isTheppamPan && (() => {
+                      const prevLineType = selectedPan?.PrevDailyLineType || null;
+                      const prevLineDate = toDateOnly(selectedPan?.PrevDailyLineDate);
+                      const expectedLineType = prevLineType === 'VERTICAL' ? 'HORIZONTAL' : prevLineType === 'HORIZONTAL' ? 'VERTICAL' : null;
+                      const isWrongDir = Boolean(expectedLineType && supForm.lineDirection !== expectedLineType);
+                      return (
+                        <>
+                          <div className="form-group">
+                            <label className="form-label">Line Type (Alternating) *</label>
+                            <select
+                              className="form-control"
+                              value={supForm.lineDirection}
+                              onChange={(e) => {
+                                const nextDir = e.target.value;
+                                setSupForm((prev) => ({
+                                  ...prev,
+                                  lineDirection: nextDir,
+                                  completedVerticalLines: nextDir === 'VERTICAL' ? prev.completedVerticalLines : '',
+                                  completedHorizontalLines: nextDir === 'HORIZONTAL' ? prev.completedHorizontalLines : '',
+                                }));
+                              }}
+                            >
+                              <option value="VERTICAL">Vertical Line</option>
+                              <option value="HORIZONTAL">Horizontal Line</option>
+                            </select>
+                            {expectedLineType ? (
+                              <div style={{ fontSize: 11, marginTop: 4, fontWeight: 600, color: isWrongDir ? '#b91c1c' : '#0f766e' }}>
+                                {isWrongDir
+                                  ? `Validation: Prev (${prevLineDate || 'last day'}) was ${prevLineType} — today must be ${expectedLineType}.`
+                                  : `Prev (${prevLineDate || 'last day'}): ${prevLineType} → Today: ${expectedLineType} ✓`}
+                              </div>
+                            ) : (
+                              <div style={{ fontSize: 11, marginTop: 4, color: '#64748b' }}>
+                                Alternating rule: choose Vertical or Horizontal (tomorrow will be opposite).
+                              </div>
+                            )}
+                          </div>
+                          {supForm.lineDirection === 'VERTICAL' ? (
+                            <div className="form-group">
+                              <label className="form-label">Vertical Lines *</label>
+                              <input
+                                type="number"
+                                min="0"
+                                required
+                                className="form-control"
+                                placeholder="Enter vertical line count"
+                                value={supForm.completedVerticalLines}
+                                onChange={(e) => setSupForm({ ...supForm, completedVerticalLines: e.target.value })}
+                              />
+                            </div>
+                          ) : (
+                            <div className="form-group">
+                              <label className="form-label">Horizontal Lines *</label>
+                              <input
+                                type="number"
+                                min="0"
+                                required
+                                className="form-control"
+                                placeholder="Enter horizontal line count"
+                                value={supForm.completedHorizontalLines}
+                                onChange={(e) => setSupForm({ ...supForm, completedHorizontalLines: e.target.value })}
+                              />
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                     {waterLevelMode === 'DAILY' && (
                       <div className="form-group">
                         <label className="form-label">Water Depth (cm) *</label>
@@ -1957,13 +2045,10 @@ export default function PanDataPage() {
                     <tr>
                       <th>Date</th>
                       <th>Type</th>
-                      <th>L × W</th>
+                      {!isTheppamPan && <th>L × W</th>}
                       {!isTheppamPan && <th>V / H Lines</th>}
                       <th>Water Depth</th>
-                      <th>Salt (MT)</th>
-                      <th>Gypsum (MT)</th>
                       <th>Density &amp; Photo</th>
-                      <th>Temp &amp; Photo</th>
                       <th>Status</th>
                     </tr>
                   </thead>
@@ -1981,11 +2066,9 @@ export default function PanDataPage() {
                               {rec.EntryType || 'DAILY'}
                             </span>
                           </td>
-                          <td>{rec.PanHeightM ?? '-'} × {rec.PanWidthM ?? '-'}</td>
+                          {!isTheppamPan && <td>{rec.PanHeightM ?? '-'} × {rec.PanWidthM ?? '-'}</td>}
                           {!isTheppamPan && <td>{rec.CompletedVerticalLines ?? '-'} / {rec.CompletedHorizontalLines ?? '-'}</td>}
                           <td>{rec.WaterDepth ?? rec.WaterLevelCm ?? '-'} cm</td>
-                          <td>{rec.HarvestedSaltMT ?? '-'}</td>
-                          <td>{rec.GypsumCollectedMT ?? '-'}</td>
                           <td>
                             <div>{rec.CurrentDegree ?? '-'}°Bé</div>
                             {rec.DensityPhotoUrl && (
@@ -1995,19 +2078,6 @@ export default function PanDataPage() {
                                 style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', textDecoration: 'underline', cursor: 'pointer', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 3 }}
                               >
                                 <img src={rec.DensityPhotoUrl} alt="Density" style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
-                                <span>[View Photo &amp; GPS]</span>
-                              </button>
-                            )}
-                          </td>
-                          <td>
-                            <div>{rec.TemperatureC ?? '-'}°C</div>
-                            {rec.TemperaturePhotoUrl && (
-                              <button
-                                type="button"
-                                onClick={() => setPhotoViewer({ title: 'Temperature Photo Evidence', url: rec.TemperaturePhotoUrl, lat: rec.TemperaturePhotoLat ?? selectedPan?.Latitude, lng: rec.TemperaturePhotoLng ?? selectedPan?.Longitude })}
-                                style={{ background: 'none', border: 'none', padding: 0, color: '#2563eb', textDecoration: 'underline', cursor: 'pointer', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 3 }}
-                              >
-                                <img src={rec.TemperaturePhotoUrl} alt="Temp" style={{ width: 32, height: 32, objectFit: 'cover', borderRadius: 4, border: '1px solid #cbd5e1' }} />
                                 <span>[View Photo &amp; GPS]</span>
                               </button>
                             )}

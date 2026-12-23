@@ -239,9 +239,114 @@ async function getExpenseSummaryAndCostPerMT(req, res, next) {
   }
 }
 
+let otherExpensesEnsured = false;
+async function ensureOtherExpensesTable() {
+  if (otherExpensesEnsured) return;
+  await executeQuery(`
+    IF OBJECT_ID('dbo.OtherExpenses', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.OtherExpenses (
+        OtherExpenseId INT IDENTITY(1,1) PRIMARY KEY,
+        ExpenseName NVARCHAR(200) NOT NULL,
+        Cost DECIMAL(14,2) NOT NULL DEFAULT 0,
+        CreatedBy INT NULL,
+        IsActive BIT NOT NULL DEFAULT 1,
+        CreatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        UpdatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+      );
+    END
+  `);
+  otherExpensesEnsured = true;
+}
+
+async function listOtherExpenses(req, res, next) {
+  try {
+    await ensureOtherExpensesTable();
+    const r = await executeQuery(`
+      SELECT OtherExpenseId, ExpenseName, Cost, CreatedBy, CreatedAt, UpdatedAt
+      FROM dbo.OtherExpenses
+      WHERE IsActive = 1
+      ORDER BY OtherExpenseId DESC
+    `);
+    res.json({ success: true, data: r.recordset || [] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createOtherExpense(req, res, next) {
+  try {
+    await ensureOtherExpensesTable();
+    const expenseName = String(req.body?.expenseName || '').trim();
+    const cost = Number(req.body?.cost);
+    if (!expenseName) return res.status(400).json({ success: false, message: 'Expense name is required' });
+    if (!Number.isFinite(cost) || cost < 0) return res.status(400).json({ success: false, message: 'Valid cost is required' });
+    const r = await executeQuery(
+      `INSERT INTO dbo.OtherExpenses (ExpenseName, Cost, CreatedBy, IsActive)
+       OUTPUT INSERTED.*
+       VALUES (@ExpenseName, @Cost, @CreatedBy, 1)`,
+      [
+        { name: 'ExpenseName', type: sql.NVarChar(200), value: expenseName },
+        { name: 'Cost', type: sql.Decimal(14, 2), value: cost },
+        { name: 'CreatedBy', type: sql.Int, value: req.user?.userId || null },
+      ]
+    );
+    res.status(201).json({ success: true, data: r.recordset[0], message: 'Other expense added' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateOtherExpense(req, res, next) {
+  try {
+    await ensureOtherExpensesTable();
+    const id = parseInt(req.params.id, 10);
+    const expenseName = String(req.body?.expenseName || '').trim();
+    const cost = Number(req.body?.cost);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ success: false, message: 'Invalid expense ID' });
+    if (!expenseName) return res.status(400).json({ success: false, message: 'Expense name is required' });
+    if (!Number.isFinite(cost) || cost < 0) return res.status(400).json({ success: false, message: 'Valid cost is required' });
+    const r = await executeQuery(
+      `UPDATE dbo.OtherExpenses
+       SET ExpenseName = @ExpenseName, Cost = @Cost, UpdatedAt = SYSUTCDATETIME()
+       OUTPUT INSERTED.*
+       WHERE OtherExpenseId = @Id AND IsActive = 1`,
+      [
+        { name: 'Id', type: sql.Int, value: id },
+        { name: 'ExpenseName', type: sql.NVarChar(200), value: expenseName },
+        { name: 'Cost', type: sql.Decimal(14, 2), value: cost },
+      ]
+    );
+    if (!r.recordset[0]) return res.status(404).json({ success: false, message: 'Other expense not found' });
+    res.json({ success: true, data: r.recordset[0], message: 'Other expense updated' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteOtherExpense(req, res, next) {
+  try {
+    await ensureOtherExpensesTable();
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ success: false, message: 'Invalid expense ID' });
+    const r = await executeQuery(
+      `UPDATE dbo.OtherExpenses SET IsActive = 0, UpdatedAt = SYSUTCDATETIME() OUTPUT INSERTED.OtherExpenseId WHERE OtherExpenseId = @Id AND IsActive = 1`,
+      [{ name: 'Id', type: sql.Int, value: id }]
+    );
+    if (!r.recordset[0]) return res.status(404).json({ success: false, message: 'Other expense not found' });
+    res.json({ success: true, message: 'Other expense deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listExpenseCategories,
   listExpenses,
   createExpense,
   getExpenseSummaryAndCostPerMT,
+  listOtherExpenses,
+  createOtherExpense,
+  updateOtherExpense,
+  deleteOtherExpense,
 };

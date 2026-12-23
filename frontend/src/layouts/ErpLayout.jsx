@@ -31,6 +31,7 @@ const NAV_GROUPS = [
           { to: '/master?tab=settings', label: 'System Settings', icon: Settings, roles: ['MANAGER', 'MD'] },
           { to: '/user-pan-assignments', label: 'Pan Assignment', icon: Users, roles: ['MANAGER', 'PA', 'MD'] },
           { to: '/labour', label: 'Employees', icon: Users, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/master?tab=other-expenses', label: 'Other Expenses', icon: Receipt, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
         ],
       },
       { to: '/daily-entries', label: 'Daily Reports', icon: ClipboardList, roles: ['MANAGER', 'PA'] },
@@ -115,7 +116,7 @@ export default function ErpLayout() {
   const navigate = useNavigate();
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [openDropdowns, setOpenDropdowns] = useState(() => ({
     'master-menu': location.pathname.startsWith('/master') || location.pathname.startsWith('/user-pan-assignments'),
     'sales-menu': location.pathname.startsWith('/sales'),
@@ -125,6 +126,9 @@ export default function ErpLayout() {
   const [todayWorkOpen, setTodayWorkOpen] = useState(false);
   const [todayWorkData, setTodayWorkData] = useState(null);
   const [todayWorkLoading, setTodayWorkLoading] = useState(false);
+  const [tomorrowWorkOpen, setTomorrowWorkOpen] = useState(false);
+  const [tomorrowWorkData, setTomorrowWorkData] = useState(null);
+  const [tomorrowWorkLoading, setTomorrowWorkLoading] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
@@ -132,14 +136,23 @@ export default function ErpLayout() {
 
   const notifRef = useRef(null);
   const profileRef = useRef(null);
-  const aiBoxRef   = useRef(null);
+  const aiBoxRef = useRef(null);
+  const sidebarRef = useRef(null);
 
-  /* close popovers on outside click */
+  /* close popovers & sidebar on outside click */
   useEffect(() => {
     const handler = (e) => {
       if (notifRef.current && !notifRef.current.contains(e.target)) setNotifOpen(false);
       if (profileRef.current && !profileRef.current.contains(e.target)) setProfileOpen(false);
-      if (aiBoxRef.current   && !aiBoxRef.current.contains(e.target))   setAiDrawerOpen(false);
+      if (aiBoxRef.current && !aiBoxRef.current.contains(e.target)) setAiDrawerOpen(false);
+      if (
+        !sidebarCollapsed &&
+        sidebarRef.current &&
+        !sidebarRef.current.contains(e.target) &&
+        !e.target.closest?.('.topbar-sidebar-open-btn')
+      ) {
+        setSidebarCollapsed(true);
+      }
     };
     document.addEventListener('mousedown', handler);
     document.addEventListener('touchstart', handler);
@@ -147,7 +160,7 @@ export default function ErpLayout() {
       document.removeEventListener('mousedown', handler);
       document.removeEventListener('touchstart', handler);
     };
-  }, []);
+  }, [sidebarCollapsed]);
 
   const isApprovalNotification = (n) => {
     const t = String(n?.NotificationType || '').toUpperCase();
@@ -196,6 +209,25 @@ export default function ErpLayout() {
     }
   };
 
+  const getLocalTodayIso = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
+  const loadTomorrowWork = async () => {
+    setTomorrowWorkLoading(true);
+    try {
+      const res = await axiosClient.get(`/dashboard/tomorrow-work?today=${encodeURIComponent(getLocalTodayIso())}`);
+      setTomorrowWorkData(res.data?.data || null);
+    } catch { /* ignore */ } finally {
+      setTomorrowWorkLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadTomorrowWork();
+  }, [user?.role]);
+
   const notifBadgeClass = unreadCount < 5
     ? 'badge-alert-light'
     : unreadCount <= 10
@@ -213,23 +245,36 @@ export default function ErpLayout() {
   return (
     <div className={`erp-shell${sidebarCollapsed ? ' sidebar-is-collapsed' : ''}`}>
 
-      {/* Mobile backdrop */}
+      {/* Backdrop when sidebar is open on mobile OR desktop */}
       <div
-        className={`sidebar-backdrop${sidebarOpen ? ' open' : ''}`}
-        onClick={() => setSidebarOpen(false)}
+        className={`sidebar-backdrop${sidebarOpen || !sidebarCollapsed ? ' open' : ''}`}
+        onClick={() => {
+          setSidebarOpen(false);
+          setSidebarCollapsed(true);
+        }}
       />
 
       {/* ── Sidebar ──────────────────────────────────────────── */}
-      <aside className={`erp-sidebar${sidebarOpen ? ' open' : ''}`}>
+      <aside ref={sidebarRef} className={`erp-sidebar${sidebarOpen ? ' open' : ''}`}>
 
-        {/* Brand */}
+        {/* Brand / Modern Navbar Toggle */}
         <div className="sidebar-brand">
-          <div className="sidebar-brand-logo">
-            <img src={sbmLogo} alt="SBM Group of Companies" className="sidebar-logo-img" />
-            {!sidebarCollapsed && (
-              <span className="sidebar-brand-subtitle">Saltpan ERP</span>
-            )}
-          </div>
+          {!sidebarCollapsed && (
+            <span className="sidebar-brand-subtitle" style={{ fontWeight: 700, fontSize: 15, letterSpacing: '0.02em', color: '#f8fafc' }}>
+              Saltpan ERP
+            </span>
+          )}
+          <button
+            type="button"
+            className="sidebar-toggle-btn desktop-only"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {sidebarCollapsed
+              ? <PanelLeftOpen size={18} />
+              : <PanelLeftClose size={18} />}
+          </button>
           {/* Mobile close */}
           <button
             type="button"
@@ -345,7 +390,7 @@ export default function ErpLayout() {
       <div className="erp-main">
 
         {/* Topbar */}
-        <header className="erp-topbar" style={{ position: 'relative' }}>
+        <header className="erp-topbar">
           <div className="topbar-left">
             {/* Mobile hamburger */}
             <button
@@ -357,21 +402,31 @@ export default function ErpLayout() {
               <Menu size={18} />
             </button>
 
-            {/* Desktop collapse toggle */}
-            <button
-              type="button"
-              className="icon-btn desktop-only"
-              onClick={() => setSidebarCollapsed(v => !v)}
-              aria-label="Toggle sidebar"
-              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            >
-              {sidebarCollapsed
-                ? <PanelLeftOpen size={17} />
-                : <PanelLeftClose size={17} />}
-            </button>
+            {/* Modern three-line navbar button shown when sidebar is collapsed */}
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                className="topbar-sidebar-open-btn desktop-only"
+                onClick={() => setSidebarCollapsed(false)}
+                aria-label="Open navigation menu"
+                title="Open navigation menu"
+              >
+                <Menu size={20} strokeWidth={2.2} />
+              </button>
+            )}
 
-            {/* Left Logo */}
-            <img src={sbmLogo} alt="SBM Group" style={{ height: 100, width: 'auto', objectFit: 'contain', marginRight: 10, imageRendering: 'crisp-edges' }} />
+            {/* Left Logo — cropped transparent, enlarged, no white box */}
+            <img
+              src={sbmLogo}
+              alt="SBM Group of Companies"
+              style={{
+                height: 54,
+                width: 'auto',
+                objectFit: 'contain',
+                display: 'block',
+                flexShrink: 0,
+              }}
+            />
 
             {/* Breadcrumb */}
             <nav className="breadcrumbs" aria-label="Breadcrumb">
@@ -417,6 +472,7 @@ export default function ErpLayout() {
                 onClick={() => {
                   const next = !todayWorkOpen;
                   setTodayWorkOpen(next);
+                  setTomorrowWorkOpen(false);
                   setNotifOpen(false);
                   setProfileOpen(false);
                   if (next) loadTodayWork();
@@ -513,12 +569,114 @@ export default function ErpLayout() {
               )}
             </div>
 
+            {/* Tomorrow's Work — Salt & Gypsum Harvesting 1-Day Advance Notice (All Roles) */}
+            <div className="popover-anchor">
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => {
+                  const next = !tomorrowWorkOpen;
+                  setTomorrowWorkOpen(next);
+                  setTodayWorkOpen(false);
+                  setNotifOpen(false);
+                  setProfileOpen(false);
+                  if (next) loadTomorrowWork();
+                }}
+                title="Tomorrow's Work (Salt & Gypsum Harvesting Due Tomorrow)"
+                style={{ position: 'relative' }}
+              >
+                <ClipboardList size={15} />
+                <span className="desktop-only">Tomorrow&apos;s Work</span>
+                {(tomorrowWorkData?.totalDueTomorrow || 0) > 0 && (
+                  <span
+                    style={{
+                      marginLeft: 4,
+                      background: '#2563eb',
+                      color: '#fff',
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                    }}
+                  >
+                    {tomorrowWorkData.totalDueTomorrow}
+                  </span>
+                )}
+              </button>
+
+              {tomorrowWorkOpen && (
+                <div className="popover-menu" style={{ width: 'min(460px, calc(100vw - 24px))', right: 0 }}>
+                  <div className="popover-header">
+                    <strong style={{ fontSize: 13 }}>
+                      Tomorrow&apos;s Work ({tomorrowWorkData?.tomorrow || 'Tomorrow'})
+                    </strong>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTomorrowWorkOpen(false)}>Close</button>
+                  </div>
+                  <div className="notif-list" style={{ maxHeight: 380, padding: 10 }}>
+                    {tomorrowWorkLoading ? (
+                      <div className="notif-empty">Loading tomorrow&apos;s work...</div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#0f766e', marginBottom: 4 }}>
+                            Salt Harvesting Due Tomorrow ({tomorrowWorkData?.saltDueTomorrow?.length || 0})
+                          </div>
+                          {(tomorrowWorkData?.saltDueTomorrow || []).length === 0 ? (
+                            <div style={{ fontSize: 12, color: '#64748b', padding: '6px 8px', background: '#f8fafc', borderRadius: 6 }}>
+                              No salt harvesting due tomorrow.
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {tomorrowWorkData.saltDueTomorrow.map((item, idx) => (
+                                <div key={`tom-salt-${item.SaltpanId || idx}-${idx}`} style={{ padding: '7px 10px', borderRadius: 6, background: '#f0fdfa', border: '1px solid #99f6e4', fontSize: 12 }}>
+                                  <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                                    {item.Location || '-'} {item.PlotName ? `• ${item.PlotName}` : ''} — {item.PanNumber}
+                                  </div>
+                                  <div style={{ color: '#475569', marginTop: 2 }}>
+                                    {item.PanName || ''} · Due: <strong>{String(item.DueDate || '').slice(0, 10)}</strong> · {item.Source}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#1d4ed8', marginBottom: 4 }}>
+                            Gypsum Harvesting Due Tomorrow ({tomorrowWorkData?.gypsumDueTomorrow?.length || 0})
+                          </div>
+                          {(tomorrowWorkData?.gypsumDueTomorrow || []).length === 0 ? (
+                            <div style={{ fontSize: 12, color: '#64748b', padding: '6px 8px', background: '#f8fafc', borderRadius: 6 }}>
+                              No gypsum harvesting due tomorrow.
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {tomorrowWorkData.gypsumDueTomorrow.map((item, idx) => (
+                                <div key={`tom-gyp-${item.SaltpanId || idx}-${idx}`} style={{ padding: '7px 10px', borderRadius: 6, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 12 }}>
+                                  <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                                    {item.Location || '-'} {item.PlotName ? `• ${item.PlotName}` : ''} — {item.PanNumber}
+                                  </div>
+                                  <div style={{ color: '#475569', marginTop: 2 }}>
+                                    {item.PanName || ''} · Due: <strong>{String(item.DueDate || '').slice(0, 10)}</strong> · {item.Source}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Notifications */}
             <div className="popover-anchor" ref={notifRef}>
               <button
                 type="button"
                 className={`icon-btn ${unreadCount > 0 ? notifBadgeClass : ''}`}
-                onClick={() => { setNotifOpen(v => !v); setProfileOpen(false); setTodayWorkOpen(false); }}
+                onClick={() => { setNotifOpen(v => !v); setProfileOpen(false); setTodayWorkOpen(false); setTomorrowWorkOpen(false); }}
                 aria-label="Notifications"
               >
                 <Bell size={17} />

@@ -14,4 +14,10 @@ router.get('/expenses', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'), ctrl.
 router.post('/expenses', requireRoles('MANAGER'), validate(expenseSchema), ctrl.createExpense);
 router.get('/expenses/cost-per-mt', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA'), ctrl.getExpenseSummaryAndCostPerMT);
 
+router.use('/other-expenses', authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'));
+router.get('/other-expenses', ctrl.listOtherExpenses);
+router.post('/other-expenses', ctrl.createOtherExpense);
+router.put('/other-expenses/:id', ctrl.updateOtherExpense);
+router.delete('/other-expenses/:id', ctrl.deleteOtherExpense);
+
 module.exports = router;
