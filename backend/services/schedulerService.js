@@ -6,6 +6,7 @@ const { syncDailySalaryLedger } = require('./salaryLedgerService');
 const { syncMachineMaintenanceAndSubstituteAlerts } = require('./machineAlertService');
 const { syncSevenDayIntervalReminders } = require('./panIntervalReminderService');
 const { syncMonthlyPipeReminders } = require('./panPipeReminderService');
+const { syncSaltHarvestAlerts } = require('./saltHarvestService');
 
 let schedulerHandle = null;
 
@@ -127,7 +128,10 @@ async function runBackgroundChecks() {
     // 7. Evaluate Monthly Pipe Photo reminders for supervisors
     await syncMonthlyPipeReminders();
 
-    // 8. Retry pending alert deliveries
+    // 8. Evaluate automatic 15-day Salt Harvesting cycle due & overdue alerts
+    await syncSaltHarvestAlerts();
+
+    // 9. Retry pending alert deliveries
     await retryPendingAlerts();
   } catch (err) {
     console.error('[Background Scheduler Warning]', err.message);

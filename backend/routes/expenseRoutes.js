@@ -20,4 +20,10 @@ router.post('/other-expenses', ctrl.createOtherExpense);
 router.put('/other-expenses/:id', ctrl.updateOtherExpense);
 router.delete('/other-expenses/:id', ctrl.deleteOtherExpense);
 
+router.use('/eb-readings', authenticate, requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'));
+router.get('/eb-readings', ctrl.listEbReadings);
+router.post('/eb-readings', ctrl.createEbReading);
+router.put('/eb-readings/:id', ctrl.updateEbReading);
+router.delete('/eb-readings/:id', ctrl.deleteEbReading);
+
 module.exports = router;

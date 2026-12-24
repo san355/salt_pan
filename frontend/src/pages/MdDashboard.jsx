@@ -296,6 +296,7 @@ export default function MdDashboard() {
   const [histArea, setHistArea] = useState('');
   const [registeredAreas, setRegisteredAreas] = useState([]);
   const [areaHistCharts, setAreaHistCharts] = useState({ monthlyComparison: [], yearlyProduction: [] });
+  const [harvestSummary, setHarvestSummary] = useState(null);
   const areaSectionRef = useRef(null);
 
   const loadRegisteredAreas = () => {
@@ -316,6 +317,12 @@ export default function MdDashboard() {
         const rows = res.data?.data || [];
         const codes = [...new Set(rows.map((r) => r.LocationCode || r.LocationName).filter(Boolean))];
         setRegisteredAreas(codes);
+      })
+      .catch(() => {});
+    axiosClient.get(`/salt-harvest/summary?today=${encodeURIComponent(todayIso())}`)
+      .then((res) => {
+        if (!active) return;
+        setHarvestSummary(res.data?.data || null);
       })
       .catch(() => {});
     return () => { active = false; };
@@ -555,6 +562,46 @@ export default function MdDashboard() {
             variant={(k.SalaryNewPendingBalance ?? 0) > 0 ? 'warning' : 'navy'}
             onClick={() => navigate('/labour')}
           />
+        </div>
+
+        {/* ── Harvesting Schedule Summary ── */}
+        <div className="card" style={{ padding: '14px 16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+            <span className="card-title">
+              <CheckCircle2 size={15} /> Harvesting Schedule
+            </span>
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => navigate('/salt-harvest')}
+            >
+              Open Schedule <ArrowRight size={13} />
+            </button>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
+            {[
+              { label: 'Due Today', value: harvestSummary?.dueToday ?? 0, color: '#d97706', bg: '#fffbeb', border: '#fde68a' },
+              { label: 'Upcoming', value: harvestSummary?.upcoming ?? 0, color: '#2563eb', bg: '#eff6ff', border: '#bfdbfe' },
+              { label: 'Completed', value: harvestSummary?.completed ?? 0, color: '#16a34a', bg: '#f0fdf4', border: '#bbf7d0' },
+              { label: 'Overdue', value: harvestSummary?.overdue ?? 0, color: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
+              { label: 'Inactive', value: harvestSummary?.inactive ?? 0, color: '#64748b', bg: '#f8fafc', border: '#cbd5e1' },
+            ].map((item) => (
+              <div
+                key={item.label}
+                onClick={() => navigate('/salt-harvest')}
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: item.bg,
+                  border: `1px solid ${item.border}`,
+                  cursor: 'pointer',
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 600, color: '#475569', textTransform: 'uppercase' }}>{item.label}</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: item.color, marginTop: 2 }}>{item.value}</div>
+              </div>
+            ))}
+          </div>
         </div>
 
         <DashboardAreaPlotSection

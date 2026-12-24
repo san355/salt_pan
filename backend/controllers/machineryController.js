@@ -784,22 +784,18 @@ async function createMachine(req, res, next) {
         throw new ApiError(409, `Duplicate entry blocked: Machine code "${finalCode}" already exists`);
       }
 
-      const supplier = (b.purchasedFrom || 'Master Entry').trim();
       const dupMachine = await new s.Request(tx)
         .input('MachineName', s.NVarChar(150), b.machineName.trim().toLowerCase())
-        .input('PurchaseDate', s.Date, b.purchaseDate)
-        .input('PurchasedFrom', s.NVarChar(150), supplier.toLowerCase())
-        .input('PurchaseCost', s.Decimal(14, 2), Number(b.purchaseCost || 0))
         .query(`
-          SELECT TOP 1 MachineId FROM dbo.Machines
+          SELECT TOP 1 MachineId, MachineCode FROM dbo.Machines
           WHERE IsActive = 1
             AND LOWER(LTRIM(RTRIM(MachineName))) = @MachineName
-            AND PurchaseDate = @PurchaseDate
-            AND LOWER(LTRIM(RTRIM(ISNULL(PurchasedFrom, '')))) = @PurchasedFrom
-            AND PurchaseCost = @PurchaseCost
         `);
       if (dupMachine.recordset[0]) {
-        throw new ApiError(409, `Duplicate entry blocked: Identical machine "${b.machineName}" purchase already exists`);
+        throw new ApiError(
+          409,
+          `Machine "${b.machineName.trim()}" is already registered (${dupMachine.recordset[0].MachineCode}). Register each machine only once.`
+        );
       }
 
       const effectiveLastMaintDate = b.lastMaintenanceDate || b.purchaseDate || new Date().toISOString().slice(0, 10);

@@ -307,17 +307,34 @@ export default function AdminUsersSettingsPage({ embedded = false, onlySection =
                       ? 'Alter Name Patthy'
                       : s.SettingKey === 'THEPPAM_DISPLAY_NAME'
                         ? 'Alter Name Theppam'
-                        : s.SettingKey}
+                        : s.SettingKey === 'PO_GRN_FLOW_MODE'
+                          ? 'PO / GRN Workflow Mode'
+                          : s.SettingKey}
                   </label>
-                  <input
-                    className="form-control"
-                    value={s.SettingValue}
-                    onChange={(e) => {
-                      const copy = [...settings];
-                      copy[idx].SettingValue = e.target.value;
-                      setSettings(copy);
-                    }}
-                  />
+                  {s.SettingKey === 'PO_GRN_FLOW_MODE' ? (
+                    <select
+                      className="form-control"
+                      value={s.SettingValue || 'PO_TO_GRN'}
+                      onChange={(e) => {
+                        const copy = [...settings];
+                        copy[idx].SettingValue = e.target.value;
+                        setSettings(copy);
+                      }}
+                    >
+                      <option value="PO_TO_GRN">PO to GRN (Create PO first, then GRN)</option>
+                      <option value="GRN_TO_PO">GRN to PO (Create GRN first, then PO)</option>
+                    </select>
+                  ) : (
+                    <input
+                      className="form-control"
+                      value={s.SettingValue}
+                      onChange={(e) => {
+                        const copy = [...settings];
+                        copy[idx].SettingValue = e.target.value;
+                        setSettings(copy);
+                      }}
+                    />
+                  )}
                 </div>
               ))}
             </div>

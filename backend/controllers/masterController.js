@@ -747,14 +747,60 @@ async function listProducts(req, res, next) {
 
 async function createProduct(req, res, next) {
   try {
+    await ensureProductCategoriesTable();
     const b = req.body;
+    const prodName = String(b.productName || '').trim();
     const created = await withTransaction(async (tx, s) => {
+      // Check existing product by name (reactivate if previously deleted)
+      const existingByName = await new s.Request(tx)
+        .input('ProductName', s.NVarChar(100), prodName)
+        .query(`SELECT TOP 1 * FROM dbo.Products WHERE LOWER(LTRIM(RTRIM(ProductName))) = LOWER(LTRIM(RTRIM(@ProductName)))`);
+      if (existingByName.recordset[0]) {
+        const ex = existingByName.recordset[0];
+        if (ex.IsActive) {
+          throw new ApiError(409, `Product "${prodName}" already exists.`);
+        }
+        const react = await new s.Request(tx)
+          .input('Id', s.Int, ex.ProductId)
+          .input('ProductName', s.NVarChar(100), prodName)
+          .input('Category', s.NVarChar(60), b.category)
+          .input('Unit', s.NVarChar(20), b.unit || ex.Unit || 'MT')
+          .input('Status', s.NVarChar(20), b.status ?? 'ACTIVE')
+          .query(`
+            UPDATE dbo.Products
+            SET ProductName = @ProductName,
+                Category = @Category,
+                Unit = @Unit,
+                Status = @Status,
+                IsActive = 1,
+                UpdatedAt = SYSUTCDATETIME()
+            OUTPUT INSERTED.*
+            WHERE ProductId = @Id
+          `);
+        await logAudit({ transaction: tx, userId: req.user.userId, username: req.user.username, action: 'UPDATE', module: 'Products', recordId: ex.ProductId, previousValue: ex, newValue: react.recordset[0], ipAddress: req.clientIp });
+        return react.recordset[0];
+      }
+
+      let productCode = String(b.productCode || '').trim();
+      if (!productCode) {
+        const cntRes = await new s.Request(tx).query(`SELECT ISNULL(MAX(ProductId), 0) + 1 AS NextId FROM dbo.Products`);
+        let seq = Number(cntRes.recordset[0].NextId || 1);
+        productCode = `PRD-${String(seq).padStart(3, '0')}`;
+        while (true) {
+          const codeCheck = await new s.Request(tx)
+            .input('Code', s.NVarChar(30), productCode)
+            .query(`SELECT TOP 1 ProductId FROM dbo.Products WHERE ProductCode = @Code`);
+          if (!codeCheck.recordset[0]) break;
+          seq += 1;
+          productCode = `PRD-${String(seq).padStart(3, '0')}`;
+        }
+      }
       const r = await new s.Request(tx)
-        .input('ProductCode', s.NVarChar(30), b.productCode)
-        .input('ProductName', s.NVarChar(100), b.productName)
-        .input('Unit', s.NVarChar(20), b.unit)
-        .input('Category', s.NVarChar(40), b.category)
-        .input('StockTrackingEnabled', s.Bit, b.stockTrackingEnabled ? 1 : 0)
+        .input('ProductCode', s.NVarChar(30), productCode)
+        .input('ProductName', s.NVarChar(100), prodName)
+        .input('Unit', s.NVarChar(20), b.unit || 'MT')
+        .input('Category', s.NVarChar(60), b.category)
+        .input('StockTrackingEnabled', s.Bit, b.stockTrackingEnabled !== false ? 1 : 0)
         .input('ReorderLevelMT', s.Decimal(12, 2), b.reorderLevelMT ?? 50)
         .input('Status', s.NVarChar(20), b.status ?? 'ACTIVE')
         .query(`
@@ -780,6 +826,7 @@ async function createProduct(req, res, next) {
 
 async function updateProduct(req, res, next) {
   try {
+    await ensureProductCategoriesTable();
     const id = parseInt(req.params.id, 10);
     const b = req.body;
     const updated = await withTransaction(async (tx, s) => {
@@ -787,12 +834,12 @@ async function updateProduct(req, res, next) {
       if (!oldRes.recordset[0]) throw new ApiError(404, 'Product not found');
       const r = await new s.Request(tx)
         .input('Id', s.Int, id)
-        .input('ProductCode', s.NVarChar(30), b.productCode)
+        .input('ProductCode', s.NVarChar(30), b.productCode || oldRes.recordset[0].ProductCode)
         .input('ProductName', s.NVarChar(100), b.productName)
-        .input('Unit', s.NVarChar(20), b.unit)
-        .input('Category', s.NVarChar(40), b.category)
-        .input('StockTrackingEnabled', s.Bit, b.stockTrackingEnabled ? 1 : 0)
-        .input('ReorderLevelMT', s.Decimal(12, 2), b.reorderLevelMT ?? 50)
+        .input('Unit', s.NVarChar(20), b.unit || oldRes.recordset[0].Unit || 'MT')
+        .input('Category', s.NVarChar(60), b.category)
+        .input('StockTrackingEnabled', s.Bit, b.stockTrackingEnabled !== false ? 1 : 0)
+        .input('ReorderLevelMT', s.Decimal(12, 2), b.reorderLevelMT ?? oldRes.recordset[0].ReorderLevelMT ?? 50)
         .input('Status', s.NVarChar(20), b.status ?? oldRes.recordset[0].Status)
         .query(`
           UPDATE dbo.Products
@@ -1080,6 +1127,302 @@ async function deleteEmployee(req, res, next) {
   }
 }
 
+// ============================================================================
+// GOODS SUPPLIERS
+// ============================================================================
+let goodsSuppliersEnsured = false;
+async function ensureGoodsSuppliersTable() {
+  if (goodsSuppliersEnsured) return;
+  await executeQuery(`
+    IF OBJECT_ID('dbo.GoodsSuppliers', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.GoodsSuppliers (
+        SupplierId    INT IDENTITY(1,1) PRIMARY KEY,
+        SupplierCode  NVARCHAR(30) NULL,
+        SupplierName  NVARCHAR(150) NOT NULL,
+        ContactPerson NVARCHAR(100) NULL,
+        Phone         NVARCHAR(25) NULL,
+        Location      NVARCHAR(120) NULL,
+        GstNumber     NVARCHAR(30) NULL,
+        GoodsSupplied NVARCHAR(250) NULL,
+        Address       NVARCHAR(300) NULL,
+        Status        NVARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+        IsActive      BIT NOT NULL DEFAULT 1,
+        CreatedAt     DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
+        UpdatedAt     DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME()
+      );
+    END
+  `);
+  goodsSuppliersEnsured = true;
+}
+
+async function listSuppliers(req, res, next) {
+  try {
+    await ensureGoodsSuppliersTable();
+    const { page, limit, offset } = parsePagination(req.query);
+    const search = (req.query.search || '').trim();
+    const conds = ['IsActive = 1'];
+    const params = [
+      { name: 'Offset', type: sql.Int, value: offset },
+      { name: 'Limit', type: sql.Int, value: limit },
+    ];
+    if (search) {
+      conds.push('(SupplierName LIKE @Search OR SupplierCode LIKE @Search OR GoodsSupplied LIKE @Search OR Location LIKE @Search)');
+      params.push({ name: 'Search', type: sql.NVarChar(150), value: `%${search}%` });
+    }
+    const whereSql = conds.join(' AND ');
+    const countRes = await executeQuery(`SELECT COUNT(*) AS Total FROM dbo.GoodsSuppliers WHERE ${whereSql}`, params);
+    const rowsRes = await executeQuery(
+      `SELECT * FROM dbo.GoodsSuppliers WHERE ${whereSql} ORDER BY SupplierId DESC OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY`,
+      params
+    );
+    res.json(paginatedResponse(rowsRes.recordset, countRes.recordset[0].Total, page, limit));
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createSupplier(req, res, next) {
+  try {
+    await ensureGoodsSuppliersTable();
+    const b = req.body;
+    const supplierName = String(b.supplierName || '').trim();
+    if (!supplierName) throw new ApiError(400, 'Supplier Name is required');
+
+    const dup = await executeQuery(
+      `SELECT TOP 1 SupplierId FROM dbo.GoodsSuppliers WHERE IsActive = 1 AND LOWER(LTRIM(RTRIM(SupplierName))) = LOWER(LTRIM(RTRIM(@Name)))`,
+      [{ name: 'Name', type: sql.NVarChar(150), value: supplierName }]
+    );
+    if (dup.recordset[0]) {
+      throw new ApiError(409, `Duplicate entry blocked: Supplier "${supplierName}" already exists`);
+    }
+
+    const r = await executeQuery(
+      `INSERT INTO dbo.GoodsSuppliers
+         (SupplierCode, SupplierName, ContactPerson, Phone, Location, GstNumber, GoodsSupplied, Address, Status)
+       OUTPUT INSERTED.*
+       VALUES
+         (@SupplierCode, @SupplierName, @ContactPerson, @Phone, @Location, @GstNumber, @GoodsSupplied, @Address, @Status)`,
+      [
+        { name: 'SupplierCode', type: sql.NVarChar(30), value: b.supplierCode || null },
+        { name: 'SupplierName', type: sql.NVarChar(150), value: supplierName },
+        { name: 'ContactPerson', type: sql.NVarChar(100), value: b.contactPerson || null },
+        { name: 'Phone', type: sql.NVarChar(25), value: b.phone || null },
+        { name: 'Location', type: sql.NVarChar(120), value: b.location || null },
+        { name: 'GstNumber', type: sql.NVarChar(30), value: b.gstNumber || null },
+        { name: 'GoodsSupplied', type: sql.NVarChar(250), value: b.goodsSupplied || null },
+        { name: 'Address', type: sql.NVarChar(300), value: b.address || null },
+        { name: 'Status', type: sql.NVarChar(20), value: b.status || 'ACTIVE' },
+      ]
+    );
+    await logAudit({
+      userId: req.user.userId,
+      username: req.user.username || 'SYSTEM',
+      action: 'CREATE',
+      module: 'GoodsSuppliers',
+      recordId: r.recordset[0].SupplierId,
+      newValue: r.recordset[0],
+      ipAddress: req.clientIp || req.ip,
+    });
+    res.status(201).json({ success: true, data: r.recordset[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateSupplier(req, res, next) {
+  try {
+    await ensureGoodsSuppliersTable();
+    const id = parseInt(req.params.id, 10);
+    const b = req.body;
+    const supplierName = String(b.supplierName || '').trim();
+    if (!supplierName) throw new ApiError(400, 'Supplier Name is required');
+
+    const r = await executeQuery(
+      `UPDATE dbo.GoodsSuppliers
+       SET SupplierCode = @SupplierCode,
+           SupplierName = @SupplierName,
+           ContactPerson = @ContactPerson,
+           Phone = @Phone,
+           Location = @Location,
+           GstNumber = @GstNumber,
+           GoodsSupplied = @GoodsSupplied,
+           Address = @Address,
+           Status = @Status,
+           UpdatedAt = SYSUTCDATETIME()
+       OUTPUT INSERTED.*
+       WHERE SupplierId = @Id AND IsActive = 1`,
+      [
+        { name: 'Id', type: sql.Int, value: id },
+        { name: 'SupplierCode', type: sql.NVarChar(30), value: b.supplierCode || null },
+        { name: 'SupplierName', type: sql.NVarChar(150), value: supplierName },
+        { name: 'ContactPerson', type: sql.NVarChar(100), value: b.contactPerson || null },
+        { name: 'Phone', type: sql.NVarChar(25), value: b.phone || null },
+        { name: 'Location', type: sql.NVarChar(120), value: b.location || null },
+        { name: 'GstNumber', type: sql.NVarChar(30), value: b.gstNumber || null },
+        { name: 'GoodsSupplied', type: sql.NVarChar(250), value: b.goodsSupplied || null },
+        { name: 'Address', type: sql.NVarChar(300), value: b.address || null },
+        { name: 'Status', type: sql.NVarChar(20), value: b.status || 'ACTIVE' },
+      ]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Supplier not found');
+    await logAudit({
+      userId: req.user.userId,
+      username: req.user.username || 'SYSTEM',
+      action: 'UPDATE',
+      module: 'GoodsSuppliers',
+      recordId: id,
+      newValue: r.recordset[0],
+      ipAddress: req.clientIp || req.ip,
+    });
+    res.json({ success: true, data: r.recordset[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteSupplier(req, res, next) {
+  try {
+    await ensureGoodsSuppliersTable();
+    const id = parseInt(req.params.id, 10);
+    const r = await executeQuery(
+      `UPDATE dbo.GoodsSuppliers SET IsActive = 0, Status = 'INACTIVE', UpdatedAt = SYSUTCDATETIME() OUTPUT INSERTED.* WHERE SupplierId = @Id`,
+      [{ name: 'Id', type: sql.Int, value: id }]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Supplier not found');
+    await logAudit({
+      userId: req.user.userId,
+      username: req.user.username || 'SYSTEM',
+      action: 'DELETE',
+      module: 'GoodsSuppliers',
+      recordId: id,
+      previousValue: r.recordset[0],
+      ipAddress: req.clientIp || req.ip,
+    });
+    res.json({ success: true, message: 'Supplier deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ============================================================================
+// GOODS PRODUCT CATEGORIES & DELETE PRODUCT
+// ============================================================================
+let productCategoriesEnsured = false;
+async function ensureProductCategoriesTable() {
+  if (productCategoriesEnsured) return;
+  await executeQuery(`
+    IF OBJECT_ID('dbo.GoodsProductCategories', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.GoodsProductCategories (
+        CategoryId   INT IDENTITY(1,1) PRIMARY KEY,
+        CategoryName NVARCHAR(60) NOT NULL UNIQUE,
+        IsActive     BIT NOT NULL DEFAULT 1,
+        CreatedAt    DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME()
+      );
+    END
+
+    IF NOT EXISTS (SELECT 1 FROM dbo.GoodsProductCategories WHERE UPPER(CategoryName) = 'SALT')
+      INSERT INTO dbo.GoodsProductCategories (CategoryName) VALUES ('SALT');
+    IF NOT EXISTS (SELECT 1 FROM dbo.GoodsProductCategories WHERE UPPER(CategoryName) = 'GYPSUM')
+      INSERT INTO dbo.GoodsProductCategories (CategoryName) VALUES ('GYPSUM');
+    IF NOT EXISTS (SELECT 1 FROM dbo.GoodsProductCategories WHERE UPPER(CategoryName) = 'BITTERN')
+      INSERT INTO dbo.GoodsProductCategories (CategoryName) VALUES ('BITTERN');
+    IF NOT EXISTS (SELECT 1 FROM dbo.GoodsProductCategories WHERE UPPER(CategoryName) = 'OTHER')
+      INSERT INTO dbo.GoodsProductCategories (CategoryName) VALUES ('OTHER');
+
+    -- Drop hardcoded CHECK constraint on dbo.Products.Category so dynamic categories work
+    DECLARE @ckName NVARCHAR(200);
+    SELECT TOP 1 @ckName = cc.name
+    FROM sys.check_constraints cc
+    INNER JOIN sys.tables t ON cc.parent_object_id = t.object_id
+    WHERE t.name = 'Products' AND cc.definition LIKE '%Category%';
+    IF @ckName IS NOT NULL
+      EXEC('ALTER TABLE dbo.Products DROP CONSTRAINT [' + @ckName + ']');
+
+    IF EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'Products' AND COLUMN_NAME = 'Category' AND CHARACTER_MAXIMUM_LENGTH < 60)
+      ALTER TABLE dbo.Products ALTER COLUMN Category NVARCHAR(60) NOT NULL;
+  `);
+  productCategoriesEnsured = true;
+}
+
+async function listProductCategories(req, res, next) {
+  try {
+    await ensureProductCategoriesTable();
+    const r = await executeQuery(`SELECT CategoryId, CategoryName FROM dbo.GoodsProductCategories WHERE IsActive = 1 ORDER BY CategoryName`);
+    res.json({ success: true, data: r.recordset });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createProductCategory(req, res, next) {
+  try {
+    await ensureProductCategoriesTable();
+    const categoryName = String(req.body.categoryName || '').trim().toUpperCase();
+    if (!categoryName) throw new ApiError(400, 'Category name is required');
+    const dup = await executeQuery(
+      `SELECT TOP 1 CategoryId, IsActive FROM dbo.GoodsProductCategories WHERE UPPER(LTRIM(RTRIM(CategoryName))) = @Name`,
+      [{ name: 'Name', type: sql.NVarChar(60), value: categoryName }]
+    );
+    if (dup.recordset[0]) {
+      if (!dup.recordset[0].IsActive) {
+        const reactivated = await executeQuery(
+          `UPDATE dbo.GoodsProductCategories SET IsActive = 1 OUTPUT INSERTED.* WHERE CategoryId = @Id`,
+          [{ name: 'Id', type: sql.Int, value: dup.recordset[0].CategoryId }]
+        );
+        return res.status(201).json({ success: true, data: reactivated.recordset[0] });
+      }
+      throw new ApiError(409, `Category "${categoryName}" already exists`);
+    }
+    const r = await executeQuery(
+      `INSERT INTO dbo.GoodsProductCategories (CategoryName) OUTPUT INSERTED.* VALUES (@Name)`,
+      [{ name: 'Name', type: sql.NVarChar(60), value: categoryName }]
+    );
+    res.status(201).json({ success: true, data: r.recordset[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteProductCategory(req, res, next) {
+  try {
+    await ensureProductCategoriesTable();
+    const id = parseInt(req.params.id, 10);
+    const r = await executeQuery(
+      `UPDATE dbo.GoodsProductCategories SET IsActive = 0 OUTPUT INSERTED.* WHERE CategoryId = @Id`,
+      [{ name: 'Id', type: sql.Int, value: id }]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Category not found');
+    res.json({ success: true, message: 'Category deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteProduct(req, res, next) {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const r = await executeQuery(
+      `UPDATE dbo.Products SET IsActive = 0, Status = 'INACTIVE', UpdatedAt = SYSUTCDATETIME() OUTPUT INSERTED.* WHERE ProductId = @Id`,
+      [{ name: 'Id', type: sql.Int, value: id }]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Product not found');
+    await logAudit({
+      userId: req.user.userId,
+      username: req.user.username || 'SYSTEM',
+      action: 'DELETE',
+      module: 'Products',
+      recordId: id,
+      previousValue: r.recordset[0],
+      ipAddress: req.clientIp || req.ip,
+    });
+    res.json({ success: true, message: 'Product deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listSaltpans, getSaltpan, createSaltpan, updateSaltpan,
   toggleSaltpanStatus: createStatusToggleHandler('Saltpans', 'SaltpanId', 'Saltpans'),
@@ -1091,10 +1434,12 @@ module.exports = {
   toggleEmployeeStatus: createStatusToggleHandler('Employees', 'EmployeeId', 'Employees'),
   listEquipment, createEquipment, updateEquipment,
   toggleEquipmentStatus: createStatusToggleHandler('Equipment', 'EquipmentId', 'Equipment'),
-  listProducts, createProduct, updateProduct,
+  listProducts, createProduct, updateProduct, deleteProduct,
   toggleProductStatus: createStatusToggleHandler('Products', 'ProductId', 'Products'),
+  listProductCategories, createProductCategory, deleteProductCategory,
   listCustomers, createCustomer, updateCustomer,
   toggleCustomerStatus: createStatusToggleHandler('Customers', 'CustomerId', 'Customers'),
+  listSuppliers, createSupplier, updateSupplier, deleteSupplier,
   listVehicles, createVehicle, updateVehicle,
   toggleVehicleStatus: createStatusToggleHandler('Vehicles', 'VehicleId', 'Vehicles'),
   getSettings, updateSettings,

@@ -34,6 +34,8 @@ const monitoringRoutes = require('./routes/monitoringRoutes');
 const panTargetRoutes = require('./routes/panTargetRoutes');
 const panOperationsRoutes = require('./routes/panOperationsRoutes');
 const crystallizerCycleRoutes = require('./routes/crystallizerCycleRoutes');
+const saltHarvestRoutes = require('./routes/saltHarvestRoutes');
+const tradeRoutes = require('./routes/tradeRoutes');
 const mdAiRoutes = require('./routes/mdAiRoutes');
 const salesRoutes = require('./routes/salesRoutes');
 const productWeighmentRoutes = require('./routes/productWeighmentRoutes');
@@ -131,6 +133,8 @@ app.use('/api', monitoringRoutes);
 app.use('/api/pan-targets', panTargetRoutes);
 app.use('/api/pan-operations', panOperationsRoutes);
 app.use('/api/crystallizer-cycles', crystallizerCycleRoutes);
+app.use('/api/salt-harvest', saltHarvestRoutes);
+app.use('/api/trade', tradeRoutes);
 app.use('/api/md-ai', mdAiRoutes);
 
 // 404 & Centralized Error Handler

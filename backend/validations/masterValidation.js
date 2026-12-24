@@ -66,10 +66,10 @@ const equipmentSchema = z.object({
 });
 
 const productSchema = z.object({
-  productCode: z.string().trim().min(2).max(30),
-  productName: z.string().trim().min(2).max(100),
-  unit: z.string().trim().min(1).max(20).default('MT'),
-  category: z.enum(['SALT', 'GYPSUM', 'BITTERN', 'OTHER']),
+  productCode: z.string().trim().max(30).optional().default(''),
+  productName: z.string().trim().min(1).max(100),
+  unit: z.string().trim().min(1).max(20).optional().default('MT'),
+  category: z.string().trim().min(1).max(60),
   stockTrackingEnabled: z.boolean().optional().default(true),
   reorderLevelMT: z.coerce.number().min(0).optional().default(50),
   status: z.enum(['ACTIVE', 'INACTIVE']).optional().default('ACTIVE'),

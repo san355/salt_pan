@@ -116,6 +116,58 @@ export default function SalesPage({ viewMode = 'bill' }) {
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
 
+  // Pending Delivery Challans for Sales conversion
+  const [pendingChallans, setPendingChallans] = useState([]);
+  const [activeChallanModal, setActiveChallanModal] = useState(null);
+  const [challanInvoiceDate, setChallanInvoiceDate] = useState(todayIso());
+  const [challanPaymentMode, setChallanPaymentMode] = useState('CREDIT');
+  const [convertingChallan, setConvertingChallan] = useState(false);
+
+  const loadPendingChallans = useCallback(async () => {
+    try {
+      const res = await axiosClient.get('/trade/challans?status=CONFIRMED');
+      setPendingChallans(res.data?.data || []);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (canCreateSale) loadPendingChallans();
+  }, [canCreateSale, loadPendingChallans]);
+
+  const handleConvertChallanToInvoice = async (e) => {
+    e.preventDefault();
+    if (!activeChallanModal) return;
+    setConvertingChallan(true);
+    try {
+      const items = (activeChallanModal.items || []).map((it) => ({
+        productId: Number(it.ProductId),
+        quantityMT: Number(it.QuantityMT),
+        sellingRate: Number(it.RatePerMT || 0),
+      }));
+      const invRes = await axiosClient.post('/sales/invoices', {
+        invoiceDate: challanInvoiceDate || todayIso(),
+        customerId: Number(activeChallanModal.CustomerId),
+        paymentMode: challanPaymentMode,
+        remarks: `From Delivery Challan ${activeChallanModal.ChallanNumber}${activeChallanModal.CustomerPoRef ? ` (PO: ${activeChallanModal.CustomerPoRef})` : ''}`,
+        items,
+      });
+      const createdInv = invRes.data?.data;
+      await axiosClient.patch(`/trade/challans/${activeChallanModal.ChallanId}/invoiced`, {
+        salesInvoiceId: createdInv?.SalesInvoiceId || createdInv?.InvoiceId || null,
+      });
+      toast.success(`Invoice created from Challan ${activeChallanModal.ChallanNumber} and saved to Sales List.`);
+      setActiveChallanModal(null);
+      await loadPendingChallans();
+      if (activeView === 'history') await loadHistory();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setConvertingChallan(false);
+    }
+  };
+
   const loadReferenceData = useCallback(async () => {
     try {
       const [cRes, stRes, sRes, vRes, nextRes] = await Promise.all([
@@ -480,6 +532,54 @@ export default function SalesPage({ viewMode = 'bill' }) {
           </div>
         }
       />
+
+      {canCreateSale && pendingChallans.length > 0 && (
+        <div className="card mb-4">
+          <div className="card-header">
+            <span className="card-title"><Truck size={15} /> Delivery Challans Ready for Invoice ({pendingChallans.length})</span>
+          </div>
+          <div className="dash-table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Challan No</th>
+                  <th>Date</th>
+                  <th>Customer</th>
+                  <th>PO Ref</th>
+                  <th style={{ textAlign: 'right' }}>Total (MT)</th>
+                  <th style={{ textAlign: 'right' }}>Cost Total</th>
+                  <th style={{ textAlign: 'right' }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pendingChallans.map((dc) => (
+                  <tr key={dc.ChallanId}>
+                    <td><strong>{dc.ChallanNumber}</strong></td>
+                    <td>{formatDate(dc.ChallanDate)}</td>
+                    <td>{dc.CustomerName}</td>
+                    <td>{dc.CustomerPoRef || '—'}</td>
+                    <td style={{ textAlign: 'right' }}><strong>{formatNumber(dc.TotalQuantityMT, 3)}</strong></td>
+                    <td style={{ textAlign: 'right' }}>{formatCurrency(dc.TotalCost)}</td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        className="btn btn-teal btn-sm"
+                        onClick={() => {
+                          setChallanInvoiceDate(todayIso());
+                          setChallanPaymentMode('CREDIT');
+                          setActiveChallanModal(dc);
+                        }}
+                      >
+                        <CheckCircle2 size={13} /> Challan OK
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {activeView === 'bill' ? (
         <form onSubmit={handleSubmitBill} className="irich-sales-card">
@@ -1128,6 +1228,76 @@ export default function SalesPage({ viewMode = 'bill' }) {
             <button type="submit" className="btn btn-danger">Confirm Cancellation</button>
           </div>
         </form>
+      </Modal>
+
+      {/* Convert Delivery Challan to Sales Invoice Popup */}
+      <Modal
+        isOpen={Boolean(activeChallanModal)}
+        onClose={() => setActiveChallanModal(null)}
+        title={`Invoice Sales Form — ${activeChallanModal?.ChallanNumber || ''}`}
+        wide
+      >
+        {activeChallanModal && (
+          <form onSubmit={handleConvertChallanToInvoice} className="space-y-4">
+            <div className="form-grid">
+              <div className="form-group">
+                <label className="form-label">Customer</label>
+                <input type="text" readOnly className="form-control" style={{ background: '#f8fafc', fontWeight: 700 }} value={activeChallanModal.CustomerName} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Invoice Date *</label>
+                <input type="date" required className="form-control" value={challanInvoiceDate} onChange={(e) => setChallanInvoiceDate(e.target.value)} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Payment Mode</label>
+                <select className="form-control" value={challanPaymentMode} onChange={(e) => setChallanPaymentMode(e.target.value)}>
+                  <option value="CASH">CASH</option>
+                  <option value="CREDIT">CREDIT</option>
+                  <option value="BANK">BANK</option>
+                  <option value="UPI">UPI</option>
+                </select>
+              </div>
+            </div>
+
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>S.No.</th>
+                  <th>Product</th>
+                  <th style={{ textAlign: 'right' }}>Qty (MT)</th>
+                  <th style={{ textAlign: 'right' }}>Rate</th>
+                  <th style={{ textAlign: 'right' }}>Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(activeChallanModal.items || []).map((it, idx) => (
+                  <tr key={it.ChallanItemId || it.SerialNo || it.serialNo || idx}>
+                    <td>{it.SerialNo ?? it.serialNo ?? idx + 1}</td>
+                    <td>{it.ProductName ?? it.productName ?? '—'}</td>
+                    <td style={{ textAlign: 'right' }}>{formatNumber(it.QuantityMT ?? it.quantityMT ?? 0, 3)}</td>
+                    <td style={{ textAlign: 'right' }}>{formatCurrency(it.RatePerMT ?? it.ratePerMT ?? 0)}</td>
+                    <td style={{ textAlign: 'right' }}>{formatCurrency(it.TotalCost ?? it.totalCost ?? 0)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr style={{ background: '#f8fafc', fontWeight: 700 }}>
+                  <td colSpan={2}>TOTAL</td>
+                  <td style={{ textAlign: 'right' }}>{formatNumber(activeChallanModal.TotalQuantityMT, 3)} MT</td>
+                  <td />
+                  <td style={{ textAlign: 'right', color: '#0f766e' }}>{formatCurrency(activeChallanModal.TotalCost)}</td>
+                </tr>
+              </tfoot>
+            </table>
+
+            <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-outline" onClick={() => setActiveChallanModal(null)}>Cancel</button>
+              <button type="submit" className="btn btn-primary" disabled={convertingChallan}>
+                <CheckCircle2 size={14} /> {convertingChallan ? 'Creating Invoice...' : 'Save Sales Invoice'}
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
     </div>
   );

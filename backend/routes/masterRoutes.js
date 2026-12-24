@@ -53,15 +53,27 @@ router.patch('/equipment/:id/status', requireRoles('MANAGER', 'MD', 'ADMIN'), va
 
 // Products
 router.get('/products', ctrl.listProducts);
-router.post('/products', requireRoles('MD'), validate(productSchema), ctrl.createProduct);
-router.put('/products/:id', requireRoles('MD'), validate(productSchema), ctrl.updateProduct);
-router.patch('/products/:id/status', requireRoles('MD'), validate(statusToggleSchema), ctrl.toggleProductStatus);
+router.post('/products', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), validate(productSchema), ctrl.createProduct);
+router.put('/products/:id', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), validate(productSchema), ctrl.updateProduct);
+router.delete('/products/:id', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), ctrl.deleteProduct);
+router.patch('/products/:id/status', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), validate(statusToggleSchema), ctrl.toggleProductStatus);
+
+// Goods Product Categories
+router.get('/product-categories', ctrl.listProductCategories);
+router.post('/product-categories', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), ctrl.createProductCategory);
+router.delete('/product-categories/:id', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), ctrl.deleteProductCategory);
 
 // Customers
 router.get('/customers', ctrl.listCustomers);
-router.post('/customers', requireRoles('MD'), validate(customerSchema), ctrl.createCustomer);
-router.put('/customers/:id', requireRoles('MD'), validate(customerSchema), ctrl.updateCustomer);
-router.patch('/customers/:id/status', requireRoles('MD'), validate(statusToggleSchema), ctrl.toggleCustomerStatus);
+router.post('/customers', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), validate(customerSchema), ctrl.createCustomer);
+router.put('/customers/:id', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), validate(customerSchema), ctrl.updateCustomer);
+router.patch('/customers/:id/status', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), validate(statusToggleSchema), ctrl.toggleCustomerStatus);
+
+// Goods Suppliers
+router.get('/suppliers', ctrl.listSuppliers);
+router.post('/suppliers', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), ctrl.createSupplier);
+router.put('/suppliers/:id', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), ctrl.updateSupplier);
+router.delete('/suppliers/:id', requireRoles('MANAGER', 'PA', 'MD', 'ADMIN'), ctrl.deleteSupplier);
 
 // Vehicles
 router.get('/vehicles', ctrl.listVehicles);

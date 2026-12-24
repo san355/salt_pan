@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import sbmLogo from '../assets/logo.png';
+import sbmLogoDark from '../assets/logo-dark.png';
 import {
-  Activity, Bell, Bot, Boxes, CheckSquare, ChevronDown,
+  Activity, Bell, Bot, Boxes, CalendarClock, CheckSquare, ChevronDown,
   ClipboardList, Droplets, Factory, FileBarChart, Gauge,
   IndianRupee, LayoutDashboard, LogOut, MapPin, Menu, PanelLeftClose,
   PanelLeftOpen, Receipt, Scale, Settings, Settings2, Terminal, Truck, User, Users, Wrench, X,
@@ -31,13 +32,14 @@ const NAV_GROUPS = [
           { to: '/master?tab=settings', label: 'System Settings', icon: Settings, roles: ['MANAGER', 'MD'] },
           { to: '/user-pan-assignments', label: 'Pan Assignment', icon: Users, roles: ['MANAGER', 'PA', 'MD'] },
           { to: '/labour', label: 'Employees', icon: Users, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
-          { to: '/master?tab=other-expenses', label: 'Other Expenses', icon: Receipt, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/master?tab=customers-suppliers', label: 'Customers & Suppliers', icon: Users, roles: ['MANAGER', 'PA', 'MD'] },
         ],
       },
       { to: '/daily-entries', label: 'Daily Reports', icon: ClipboardList, roles: ['MANAGER', 'PA'] },
       { to: '/approvals', label: 'Approvals', icon: CheckSquare, roles: ['MANAGER', 'MD', 'PA'] },
       { to: '/reports', label: 'Reports', icon: FileBarChart, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
       { to: '/plot-entries', label: 'Alerts & Reminder', icon: Bell, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+      { to: '/calendar', label: 'Reminder Calendar', icon: CalendarClock, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
       { to: '/pan-data', label: 'Daily Pan Reports', icon: MapPin, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
     ],
   },
@@ -50,6 +52,7 @@ const NAV_GROUPS = [
         icon: Scale,
         roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'],
         children: [
+          { to: '/salt-harvest', label: 'Harvesting Schedule', icon: CalendarClock, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
           { to: '/product-weighing/capture', label: 'product Capture', icon: Terminal, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
           { to: '/product-weighing/history', label: 'product History', icon: ClipboardList, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
           { to: '/product-weighing/reports', label: 'product & Cost Reports', icon: FileBarChart, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
@@ -71,6 +74,28 @@ const NAV_GROUPS = [
           { to: '/sales/history', label: 'Sales History & Invoices', icon: FileBarChart, roles: ['MANAGER', 'MD', 'PA'] },
         ],
       },
+      {
+        key: 'trade-menu',
+        label: 'PO, GRN & Challan',
+        icon: Truck,
+        roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'],
+        children: [
+          { to: '/purchase-orders', label: 'Purchase Orders (PO)', icon: ClipboardList, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/grns', label: 'Goods Receipt (GRN)', icon: Boxes, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/delivery-challans', label: 'Delivery Challans', icon: Truck, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+        ],
+      },
+      {
+        key: 'expenses-menu',
+        label: 'Expenses',
+        icon: IndianRupee,
+        roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'],
+        children: [
+          { to: '/expenses?tab=other', label: 'Other Expenses', icon: Receipt, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/expenses?tab=maintenance', label: 'Machinery Maintenance', icon: Wrench, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/expenses?tab=eb-readings', label: 'EB Readings', icon: Activity, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+        ],
+      },
     ],
   },
 ];
@@ -87,6 +112,7 @@ const ROUTE_LABELS = {
   '/labour': 'Labour & Wages',
   '/machinery': 'Machinery & Maintenance',
   '/product-weighing': 'salt Production — product Capture',
+  '/salt-harvest': 'Harvesting Schedule',
   '/product-weighing/capture': 'salt Production — product Capture',
   '/product-weighing/history': 'salt Production — product History',
   '/product-weighing/reports': 'salt Production  — product & Cost Reports',
@@ -95,10 +121,14 @@ const ROUTE_LABELS = {
   '/sales': 'Sales Bill',
   '/sales/bill': 'Sales Bill',
   '/sales/history': 'Sales History & Invoices',
+  '/purchase-orders': 'Purchase Orders (PO)',
+  '/grns': 'Goods Receipt Notes (GRN)',
+  '/delivery-challans': 'Delivery Challans',
   '/dispatch': 'Dispatch & Customers',
   '/expenses': 'Accounts & Expenses',
   '/reports': 'Reports — Excel & PDF',
   '/plot-entries': 'Alerts & Reminder',
+  '/calendar': 'Maintenance & Reminder Calendar',
   '/all-pans': 'All Pans',
   '/pan-data': 'Daily Pan Reports',
   '/production/pan-entry': 'Supervisor Pan Entry',
@@ -120,6 +150,7 @@ export default function ErpLayout() {
   const [openDropdowns, setOpenDropdowns] = useState(() => ({
     'master-menu': location.pathname.startsWith('/master') || location.pathname.startsWith('/user-pan-assignments'),
     'sales-menu': location.pathname.startsWith('/sales'),
+    'expenses-menu': location.pathname.startsWith('/expenses'),
     'weighing-menu': location.pathname.startsWith('/product-weighing'),
   }));
   const [notifOpen, setNotifOpen] = useState(false);
@@ -238,6 +269,8 @@ export default function ErpLayout() {
 
   const pageTitle = ROUTE_LABELS[location.pathname] || 'Workspace';
 
+  const isCollapsedView = sidebarCollapsed && !sidebarOpen;
+
   /* user initials for avatar */
   const initials = (user?.fullName || 'U')
     .split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
@@ -259,11 +292,43 @@ export default function ErpLayout() {
 
         {/* Brand / Modern Navbar Toggle */}
         <div className="sidebar-brand">
-          {!sidebarCollapsed && (
-            <span className="sidebar-brand-subtitle" style={{ fontWeight: 700, fontSize: 15, letterSpacing: '0.02em', color: '#f8fafc' }}>
-              Saltpan ERP
+          <div
+            style={{
+              position: 'relative',
+              display: 'inline-block',
+              flexShrink: 0,
+              lineHeight: 0,
+            }}
+          >
+            <img
+              src={sbmLogoDark}
+              alt="SBM Group of Companies"
+              style={{
+                height: 46,
+                width: 'auto',
+                objectFit: 'contain',
+                display: 'block',
+              }}
+            />
+            <span
+              style={{
+                position: 'absolute',
+                left: '37.6%',
+                width: '61%',
+                top: '72%',
+                color: '#ffffff',
+                fontSize: 6.2,
+                fontWeight: 600,
+                letterSpacing: '0.015em',
+                lineHeight: 1,
+                textAlign: 'center',
+                whiteSpace: 'nowrap',
+                pointerEvents: 'none',
+              }}
+            >
+              Group of Companies
             </span>
-          )}
+          </div>
           <button
             type="button"
             className="sidebar-toggle-btn desktop-only"
@@ -308,22 +373,22 @@ export default function ErpLayout() {
                           type="button"
                           className={`sidebar-link sidebar-link-no-hover${isGroupActive ? ' active' : ''}`}
                           onClick={() => {
-                            if (sidebarCollapsed) {
+                            if (isCollapsedView) {
                               navigate(visibleChildren[0].to);
                               setSidebarOpen(false);
                             } else {
                               setOpenDropdowns((prev) => ({ ...prev, [item.key]: !isOpen }));
                             }
                           }}
-                          title={sidebarCollapsed ? item.label : undefined}
+                          title={isCollapsedView ? item.label : undefined}
                         >
                           <Icon size={16} />
                           <span>{item.label}</span>
-                          {!sidebarCollapsed && (
+                          {!isCollapsedView && (
                             <ChevronDown size={14} className={`sidebar-chevron${isOpen ? ' is-open' : ''}`} />
                           )}
                         </button>
-                        {!sidebarCollapsed && isOpen && (
+                        {!isCollapsedView && isOpen && (
                           <div className="sidebar-submenu">
                             {visibleChildren.map((child) => {
                               const ChildIcon = child.icon;
@@ -363,7 +428,7 @@ export default function ErpLayout() {
         </nav>
 
         {/* Sidebar footer — user mini profile */}
-        {!sidebarCollapsed && (
+        {!isCollapsedView && (
           <div style={{
             padding: '12px 14px',
             borderTop: '1px solid rgba(255,255,255,0.08)',
@@ -415,17 +480,11 @@ export default function ErpLayout() {
               </button>
             )}
 
-            {/* Left Logo — cropped transparent, enlarged, no white box */}
+            {/* Left Logo — cropped transparent, no white box */}
             <img
               src={sbmLogo}
               alt="SBM Group of Companies"
-              style={{
-                height: 54,
-                width: 'auto',
-                objectFit: 'contain',
-                display: 'block',
-                flexShrink: 0,
-              }}
+              className="topbar-brand-logo"
             />
 
             {/* Breadcrumb */}
@@ -468,7 +527,7 @@ export default function ErpLayout() {
             <div className="popover-anchor">
               <button
                 type="button"
-                className="btn btn-outline btn-sm"
+                className="btn btn-outline btn-sm topbar-work-btn"
                 onClick={() => {
                   const next = !todayWorkOpen;
                   setTodayWorkOpen(next);
@@ -481,10 +540,11 @@ export default function ErpLayout() {
               >
                 <ClipboardList size={15} />
                 <span className="desktop-only">Today&apos;s Work</span>
+                <span className="mobile-only-inline">Today</span>
               </button>
 
               {todayWorkOpen && (
-                <div className="popover-menu" style={{ width: 'min(460px, calc(100vw - 24px))', right: 0 }}>
+                <div className="popover-menu popover-menu-wide">
                   <div className="popover-header">
                     <strong style={{ fontSize: 13 }}>Today&apos;s Work ({todayWorkData?.date || 'Today'})</strong>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTodayWorkOpen(false)}>Close</button>
@@ -573,7 +633,7 @@ export default function ErpLayout() {
             <div className="popover-anchor">
               <button
                 type="button"
-                className="btn btn-outline btn-sm"
+                className="btn btn-outline btn-sm topbar-work-btn"
                 onClick={() => {
                   const next = !tomorrowWorkOpen;
                   setTomorrowWorkOpen(next);
@@ -585,17 +645,18 @@ export default function ErpLayout() {
                 title="Tomorrow's Work (Salt & Gypsum Harvesting Due Tomorrow)"
                 style={{ position: 'relative' }}
               >
-                <ClipboardList size={15} />
+                <CalendarClock size={15} />
                 <span className="desktop-only">Tomorrow&apos;s Work</span>
+                <span className="mobile-only-inline">Tom.</span>
                 {(tomorrowWorkData?.totalDueTomorrow || 0) > 0 && (
                   <span
                     style={{
-                      marginLeft: 4,
+                      marginLeft: 3,
                       background: '#2563eb',
                       color: '#fff',
                       fontSize: 10,
                       fontWeight: 700,
-                      padding: '1px 6px',
+                      padding: '1px 5px',
                       borderRadius: 999,
                     }}
                   >
@@ -605,7 +666,7 @@ export default function ErpLayout() {
               </button>
 
               {tomorrowWorkOpen && (
-                <div className="popover-menu" style={{ width: 'min(460px, calc(100vw - 24px))', right: 0 }}>
+                <div className="popover-menu popover-menu-wide">
                   <div className="popover-header">
                     <strong style={{ fontSize: 13 }}>
                       Tomorrow&apos;s Work ({tomorrowWorkData?.tomorrow || 'Tomorrow'})

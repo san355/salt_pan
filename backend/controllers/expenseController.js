@@ -340,6 +340,178 @@ async function deleteOtherExpense(req, res, next) {
   }
 }
 
+let ebReadingsEnsured = false;
+async function ensureEbReadingsTable() {
+  if (ebReadingsEnsured) return;
+  await executeQuery(`
+    IF OBJECT_ID('dbo.EbReadings', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.EbReadings (
+        EbReadingId INT IDENTITY(1,1) PRIMARY KEY,
+        ReadingDate DATE NOT NULL,
+        MeterName NVARCHAR(150) NOT NULL,
+        AreaLocation NVARCHAR(150) NULL,
+        PlotName NVARCHAR(150) NULL,
+        PhotoUrl NVARCHAR(500) NULL,
+        PreviousReading DECIMAL(14,2) NOT NULL DEFAULT 0,
+        CurrentReading DECIMAL(14,2) NOT NULL DEFAULT 0,
+        UnitsConsumed DECIMAL(14,2) NOT NULL DEFAULT 0,
+        RatePerUnit DECIMAL(10,2) NOT NULL DEFAULT 0,
+        TotalCost DECIMAL(14,2) NOT NULL DEFAULT 0,
+        Remarks NVARCHAR(400) NULL,
+        CreatedBy INT NULL,
+        IsActive BIT NOT NULL DEFAULT 1,
+        CreatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+        UpdatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
+      );
+    END
+    ELSE
+    BEGIN
+      IF COL_LENGTH('dbo.EbReadings', 'PlotName') IS NULL
+        ALTER TABLE dbo.EbReadings ADD PlotName NVARCHAR(150) NULL;
+      IF COL_LENGTH('dbo.EbReadings', 'PhotoUrl') IS NULL
+        ALTER TABLE dbo.EbReadings ADD PhotoUrl NVARCHAR(500) NULL;
+    END
+  `);
+  ebReadingsEnsured = true;
+}
+
+async function listEbReadings(req, res, next) {
+  try {
+    await ensureEbReadingsTable();
+    const r = await executeQuery(`
+      SELECT EbReadingId, ReadingDate, MeterName, AreaLocation, PlotName, PhotoUrl,
+             PreviousReading, CurrentReading, UnitsConsumed, RatePerUnit, TotalCost,
+             Remarks, CreatedBy, CreatedAt, UpdatedAt
+      FROM dbo.EbReadings
+      WHERE IsActive = 1
+      ORDER BY ReadingDate DESC, EbReadingId DESC
+    `);
+    res.json({ success: true, data: r.recordset || [] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createEbReading(req, res, next) {
+  try {
+    await ensureEbReadingsTable();
+    const readingDate = String(req.body?.readingDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const meterName = String(req.body?.meterName || '').trim();
+    const areaLocation = req.body?.areaLocation ? String(req.body.areaLocation).trim() : null;
+    const plotName = req.body?.plotName ? String(req.body.plotName).trim() : null;
+    const photoUrl = req.body?.photoUrl ? String(req.body.photoUrl).trim() : null;
+    const previousReading = Number(req.body?.previousReading ?? 0);
+    const currentReading = Number(req.body?.currentReading ?? 0);
+    const ratePerUnit = Number(req.body?.ratePerUnit ?? 0);
+    const remarks = req.body?.remarks ? String(req.body.remarks).trim() : null;
+
+    if (!meterName) return res.status(400).json({ success: false, message: 'EB No is required' });
+    if (!Number.isFinite(previousReading) || previousReading < 0) return res.status(400).json({ success: false, message: 'Valid previous reading required' });
+    if (!Number.isFinite(currentReading) || currentReading < previousReading) return res.status(400).json({ success: false, message: 'Current reading must be greater than or equal to previous reading' });
+    if (!Number.isFinite(ratePerUnit) || ratePerUnit < 0) return res.status(400).json({ success: false, message: 'Valid rate per unit required' });
+
+    const unitsConsumed = Number((currentReading - previousReading).toFixed(2));
+    const totalCost = Number((unitsConsumed * ratePerUnit).toFixed(2));
+
+    const r = await executeQuery(
+      `INSERT INTO dbo.EbReadings
+        (ReadingDate, MeterName, AreaLocation, PlotName, PhotoUrl, PreviousReading, CurrentReading, UnitsConsumed, RatePerUnit, TotalCost, Remarks, CreatedBy, IsActive)
+       OUTPUT INSERTED.*
+       VALUES
+        (@ReadingDate, @MeterName, @AreaLocation, @PlotName, @PhotoUrl, @PreviousReading, @CurrentReading, @UnitsConsumed, @RatePerUnit, @TotalCost, @Remarks, @CreatedBy, 1)`,
+      [
+        { name: 'ReadingDate', type: sql.Date, value: readingDate },
+        { name: 'MeterName', type: sql.NVarChar(150), value: meterName },
+        { name: 'AreaLocation', type: sql.NVarChar(150), value: areaLocation },
+        { name: 'PlotName', type: sql.NVarChar(150), value: plotName },
+        { name: 'PhotoUrl', type: sql.NVarChar(500), value: photoUrl },
+        { name: 'PreviousReading', type: sql.Decimal(14, 2), value: previousReading },
+        { name: 'CurrentReading', type: sql.Decimal(14, 2), value: currentReading },
+        { name: 'UnitsConsumed', type: sql.Decimal(14, 2), value: unitsConsumed },
+        { name: 'RatePerUnit', type: sql.Decimal(10, 2), value: ratePerUnit },
+        { name: 'TotalCost', type: sql.Decimal(14, 2), value: totalCost },
+        { name: 'Remarks', type: sql.NVarChar(400), value: remarks },
+        { name: 'CreatedBy', type: sql.Int, value: req.user?.userId || null },
+      ]
+    );
+    res.status(201).json({ success: true, data: r.recordset[0], message: 'EB reading added' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateEbReading(req, res, next) {
+  try {
+    await ensureEbReadingsTable();
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ success: false, message: 'Invalid EB reading ID' });
+
+    const readingDate = String(req.body?.readingDate || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const meterName = String(req.body?.meterName || '').trim();
+    const areaLocation = req.body?.areaLocation ? String(req.body.areaLocation).trim() : null;
+    const plotName = req.body?.plotName ? String(req.body.plotName).trim() : null;
+    const photoUrl = req.body?.photoUrl ? String(req.body.photoUrl).trim() : null;
+    const previousReading = Number(req.body?.previousReading ?? 0);
+    const currentReading = Number(req.body?.currentReading ?? 0);
+    const ratePerUnit = Number(req.body?.ratePerUnit ?? 0);
+    const remarks = req.body?.remarks ? String(req.body.remarks).trim() : null;
+
+    if (!meterName) return res.status(400).json({ success: false, message: 'EB No is required' });
+    if (!Number.isFinite(previousReading) || previousReading < 0) return res.status(400).json({ success: false, message: 'Valid previous reading required' });
+    if (!Number.isFinite(currentReading) || currentReading < previousReading) return res.status(400).json({ success: false, message: 'Current reading must be greater than or equal to previous reading' });
+    if (!Number.isFinite(ratePerUnit) || ratePerUnit < 0) return res.status(400).json({ success: false, message: 'Valid rate per unit required' });
+
+    const unitsConsumed = Number((currentReading - previousReading).toFixed(2));
+    const totalCost = Number((unitsConsumed * ratePerUnit).toFixed(2));
+
+    const r = await executeQuery(
+      `UPDATE dbo.EbReadings
+       SET ReadingDate = @ReadingDate, MeterName = @MeterName, AreaLocation = @AreaLocation,
+           PlotName = @PlotName, PhotoUrl = COALESCE(@PhotoUrl, PhotoUrl),
+           PreviousReading = @PreviousReading, CurrentReading = @CurrentReading,
+           UnitsConsumed = @UnitsConsumed, RatePerUnit = @RatePerUnit, TotalCost = @TotalCost,
+           Remarks = @Remarks, UpdatedAt = SYSUTCDATETIME()
+       OUTPUT INSERTED.*
+       WHERE EbReadingId = @Id AND IsActive = 1`,
+      [
+        { name: 'Id', type: sql.Int, value: id },
+        { name: 'ReadingDate', type: sql.Date, value: readingDate },
+        { name: 'MeterName', type: sql.NVarChar(150), value: meterName },
+        { name: 'AreaLocation', type: sql.NVarChar(150), value: areaLocation },
+        { name: 'PlotName', type: sql.NVarChar(150), value: plotName },
+        { name: 'PhotoUrl', type: sql.NVarChar(500), value: photoUrl },
+        { name: 'PreviousReading', type: sql.Decimal(14, 2), value: previousReading },
+        { name: 'CurrentReading', type: sql.Decimal(14, 2), value: currentReading },
+        { name: 'UnitsConsumed', type: sql.Decimal(14, 2), value: unitsConsumed },
+        { name: 'RatePerUnit', type: sql.Decimal(10, 2), value: ratePerUnit },
+        { name: 'TotalCost', type: sql.Decimal(14, 2), value: totalCost },
+        { name: 'Remarks', type: sql.NVarChar(400), value: remarks },
+      ]
+    );
+    if (!r.recordset[0]) return res.status(404).json({ success: false, message: 'EB reading not found' });
+    res.json({ success: true, data: r.recordset[0], message: 'EB reading updated' });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteEbReading(req, res, next) {
+  try {
+    await ensureEbReadingsTable();
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ success: false, message: 'Invalid EB reading ID' });
+    const r = await executeQuery(
+      `UPDATE dbo.EbReadings SET IsActive = 0, UpdatedAt = SYSUTCDATETIME() OUTPUT INSERTED.EbReadingId WHERE EbReadingId = @Id AND IsActive = 1`,
+      [{ name: 'Id', type: sql.Int, value: id }]
+    );
+    if (!r.recordset[0]) return res.status(404).json({ success: false, message: 'EB reading not found' });
+    res.json({ success: true, message: 'EB reading deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   listExpenseCategories,
   listExpenses,
@@ -349,4 +521,8 @@ module.exports = {
   createOtherExpense,
   updateOtherExpense,
   deleteOtherExpense,
+  listEbReadings,
+  createEbReading,
+  updateEbReading,
+  deleteEbReading,
 };
