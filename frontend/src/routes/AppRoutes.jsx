@@ -74,8 +74,8 @@ export default function AppRoutes() {
         <Route path="machinery" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA']}><MachineryPage /></ProtectedRoute>} />
         <Route path="product-weighing" element={<Navigate to="/product-weighing/capture" replace />} />
         <Route path="product-weighing/*" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN']}><ProductWeighmentPage /></ProtectedRoute>} />
-        <Route path="sales" element={<Navigate to="/sales/bill" replace />} />
-        <Route path="sales/bill" element={<ProtectedRoute roles={['MANAGER', 'MD', 'PA', 'ADMIN']}><SalesPage viewMode="bill" /></ProtectedRoute>} />
+        <Route path="sales" element={<Navigate to="/sales/history" replace />} />
+        <Route path="sales/bill" element={<Navigate to="/sales/history" replace />} />
         <Route path="sales/history" element={<ProtectedRoute roles={['MANAGER', 'MD', 'PA', 'ADMIN']}><SalesPage viewMode="history" /></ProtectedRoute>} />
         <Route path="purchase-orders" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN']}><PurchaseOrdersPage /></ProtectedRoute>} />
         <Route path="grns" element={<ProtectedRoute roles={['SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN']}><GrnPage /></ProtectedRoute>} />

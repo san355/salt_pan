@@ -25,4 +25,10 @@ router.patch('/challans/:id/confirm', requireRoles('MANAGER', 'MD', 'PA', 'ADMIN
 router.patch('/challans/:id/invoiced', requireRoles('MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.markChallanInvoiced);
 router.get('/challans/:id/pdf', ctrl.downloadChallanPdf);
 
+// Lorry Entries (Expenses module)
+router.get('/lorry-entries', ctrl.listLorryEntries);
+router.post('/lorry-entries', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.createLorryEntry);
+router.put('/lorry-entries/:id', requireRoles('SUPERVISOR', 'MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.updateLorryEntry);
+router.delete('/lorry-entries/:id', requireRoles('MANAGER', 'MD', 'PA', 'ADMIN'), ctrl.deleteLorryEntry);
+
 module.exports = router;

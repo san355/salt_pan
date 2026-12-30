@@ -507,21 +507,12 @@ export default function SalesPage({ viewMode = 'bill' }) {
   return (
     <div>
       <PageHeader
-        title={activeView === 'bill' ? 'Sales Bill' : 'Sales History & Invoices'}
+        title={activeView === 'bill' ? 'Lorry Entry' : 'Sales History & Invoices'}
         subtitle={activeView === 'bill'
-          ? 'Fast multi-product Salt & Gypsum billing — auto deducts stock & updates customer balance'
+          ? 'Record lorry entry & dispatch details — auto deducts stock & updates customer balance'
           : 'Search, filter, view, and print previous sales invoices'}
         actions={
           <div className="flex-gap">
-            {activeView === 'bill' ? (
-              <Link to="/sales/history" className="btn btn-outline btn-sm">
-                <FileText size={14} /> Open Sales History
-              </Link>
-            ) : canCreateSale && (
-              <Link to="/sales/bill" className="btn btn-teal btn-sm">
-                <Plus size={14} /> New Sales Bill
-              </Link>
-            )}
             <button
               type="button"
               className="btn btn-outline btn-sm"
@@ -624,173 +615,11 @@ export default function SalesPage({ viewMode = 'bill' }) {
                 onChange={(e) => setHeaderForm({ ...headerForm, customerGSTIN: e.target.value.toUpperCase() })}
               />
             </div>
-            <div className="form-group">
-              <label className="form-label">Cash / Bank A/c</label>
-              <select
-                className="form-control"
-                value={headerForm.cashBankAccount}
-                onChange={(e) => setHeaderForm({ ...headerForm, cashBankAccount: e.target.value })}
-              >
-                {CASH_BANK_OPTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
-              </select>
-            </div>
-            <div className="form-group">
-              <label className="form-label">Sales A/c &amp; Mode</label>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <select
-                  className="form-control"
-                  value={headerForm.salesAccount}
-                  onChange={(e) => setHeaderForm({ ...headerForm, salesAccount: e.target.value })}
-                >
-                  {SALES_ACCOUNT_OPTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
-                </select>
-                <select
-                  className="form-control"
-                  style={{ width: 92 }}
-                  value={headerForm.paymentMode}
-                  onChange={(e) => setHeaderForm({ ...headerForm, paymentMode: e.target.value })}
-                >
-                  <option value="CASH">Cash</option>
-                  <option value="BANK">Bank</option>
-                  <option value="UPI">UPI</option>
-                </select>
-              </div>
-            </div>
           </div>
 
-          {/* Live Stock Strip */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-            <strong style={{ fontSize: 15, color: '#0f172a' }}>Sales List</strong>
-            <div className="flex-gap" style={{ flexWrap: 'wrap' }}>
-              {stockProducts.map((p) => (
-                <span
-                  key={p.ProductId}
-                  style={{
-                    fontSize: 12,
-                    fontWeight: 700,
-                    padding: '3px 10px',
-                    borderRadius: 999,
-                    background: Number(p.AvailableStockMT) > 0 ? '#f0fdf4' : '#fef2f2',
-                    color: Number(p.AvailableStockMT) > 0 ? '#166534' : '#991b1b',
-                    border: `1px solid ${Number(p.AvailableStockMT) > 0 ? '#86efac' : '#fca5a5'}`,
-                  }}
-                >
-                  {p.ProductName} Avail: {formatNumber(p.AvailableStockMT, 3)} {p.Unit}
-                </span>
-              ))}
-              <button type="button" className="btn btn-outline btn-sm" onClick={handleAddRow}>
-                <Plus size={13} /> Add Row
-              </button>
-            </div>
-          </div>
-
-          {/* i-Rich Inline Editable Sales List Table */}
-          <div className="table-wrap">
-            <table className="irich-list-table">
-              <thead>
-                <tr>
-                  <th style={{ width: 48 }}>S.No</th>
-                  <th>Site Name</th>
-                  <th style={{ width: 110 }}>Code</th>
-                  <th>Product</th>
-                  <th style={{ width: 64 }}>Unit</th>
-                  <th style={{ width: 115 }}>Qty (MT)</th>
-                  <th style={{ width: 120 }}>Rate (₹/MT)</th>
-                  <th style={{ width: 120, textAlign: 'right' }}>Total</th>
-                  <th style={{ width: 78, textAlign: 'center' }}>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {computedRows.map((r, idx) => (
-                  <tr key={r.rowKey}>
-                    <td><strong>{r.serialNumber}</strong></td>
-                    <td>
-                      <select
-                        className="form-control"
-                        value={r.siteId}
-                        onChange={(e) => updateRowField(idx, 'siteId', e.target.value)}
-                      >
-                        {sites.map((s) => (
-                          <option key={s.SiteId} value={s.SiteId}>{s.SiteName}</option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <input className="form-control" readOnly value={r.productCode} />
-                    </td>
-                    <td>
-                      <select
-                        className="form-control"
-                        value={r.productId}
-                        onChange={(e) => updateRowField(idx, 'productId', e.target.value)}
-                      >
-                        {stockProducts.map((p) => (
-                          <option key={p.ProductId} value={p.ProductId}>{p.ProductName}</option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <input className="form-control" readOnly value={r.unit} />
-                    </td>
-                    <td>
-                      <input
-                        type="number"
-                        step="0.001"
-                        min="0"
-                        className="form-control"
-                        placeholder="Qty"
-                        value={r.quantityMT}
-                        onChange={(e) => updateRowField(idx, 'quantityMT', e.target.value)}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        className="form-control"
-                        placeholder="Rate"
-                        value={r.sellingRate}
-                        onChange={(e) => updateRowField(idx, 'sellingRate', e.target.value)}
-                      />
-                    </td>
-                    <td style={{ textAlign: 'right', fontWeight: 700 }}>
-                      {formatCurrency(r.productAmount)}
-                    </td>
-                    <td style={{ textAlign: 'center' }}>
-                      <div className="flex-gap" style={{ justifyContent: 'center' }}>
-                        <button type="button" className="btn btn-outline btn-sm" onClick={handleAddRow} title="Add row">
-                          <Plus size={13} />
-                        </button>
-                        <button type="button" className="btn btn-danger btn-sm" onClick={() => handleDeleteRow(idx)} title="Delete row">
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* i-Rich Box Card Grid Matching Attached Screenshot */}
+          {/* i-Rich Box Card Grid */}
           <div className="irich-box-grid">
-            {/* Row 1 Col 1: Lorry Number */}
-            <div className="irich-field-box">
-              <label className="irich-field-label">Lorry Number</label>
-              <input
-                list="fleet-vehicles-list"
-                className="irich-field-input"
-                placeholder="Enter Lorry Number"
-                value={transportForm.lorryNumber}
-                onChange={(e) => handleLorryChange(e.target.value)}
-              />
-              <datalist id="fleet-vehicles-list">
-                {vehicles.map((v) => <option key={v.VehicleId} value={v.VehicleNumber}>{v.DriverName}</option>)}
-              </datalist>
-            </div>
-
-            {/* Row 1 Col 2: Freight Charges */}
+            {/* Freight Charges */}
             <div className="irich-field-box">
               <label className="irich-field-label">Freight Charges</label>
               <input
@@ -802,22 +631,6 @@ export default function SalesPage({ viewMode = 'bill' }) {
                 value={transportForm.freightCharges}
                 onChange={(e) => setTransportForm({ ...transportForm, freightCharges: e.target.value })}
               />
-            </div>
-
-            {/* Row 1 Col 3: PREVIOUS BALANCE + Hide in Sales Bill */}
-            <div className="irich-field-box is-neutral">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="irich-field-label" style={{ marginBottom: 0 }}>PREVIOUS BALANCE</span>
-                <strong>{previousBalance > 0 ? formatCurrency(previousBalance) : '-'}</strong>
-              </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#475569', marginTop: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={paymentForm.hidePrevBalanceInBill}
-                  onChange={(e) => setPaymentForm({ ...paymentForm, hidePrevBalanceInBill: e.target.checked })}
-                />
-                Hide in Sales Bill
-              </label>
             </div>
 
             {/* Right Summary Box (Row 1-2 Col 4): Total Amount, Freight/Loading/GST, Net Amount, Outstanding */}

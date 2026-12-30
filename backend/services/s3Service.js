@@ -16,6 +16,8 @@ const S3_FOLDERS = {
   density: 'density-entry-image',
   labour: 'labour-entry-image',
   pipe: 'pipe-entry-image',
+  eb: 'eb',
+  heap: 'heap',
 };
 
 const ALLOWED_PREFIXES = Object.values(S3_FOLDERS).map((f) => `${f}/`);

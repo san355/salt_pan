@@ -1224,21 +1224,98 @@ async function addMdAcres(req, res, next) {
 async function getTodayWorkChecklist(req, res, next) {
   try {
     const role = req.user?.role;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.today || ''))
+      ? String(req.query.today)
+      : (() => {
+          const d = new Date();
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        })();
+
+    const settingsRes = await executeQuery(`
+      SELECT SettingKey, SettingValue FROM dbo.ReportSettings
+      WHERE SettingKey IN ('SALT_HARVESTING_PERIOD_DAYS', 'GYPSUM_TAKEN_PERIOD_DAYS')
+    `);
+    const sMap = Object.fromEntries((settingsRes.recordset || []).map((r) => [r.SettingKey, parseInt(r.SettingValue, 10)]));
+    const saltPeriodDays = Number.isFinite(sMap.SALT_HARVESTING_PERIOD_DAYS) && sMap.SALT_HARVESTING_PERIOD_DAYS > 0 ? sMap.SALT_HARVESTING_PERIOD_DAYS : 15;
+    const gypsumPeriodDays = Number.isFinite(sMap.GYPSUM_TAKEN_PERIOD_DAYS) && sMap.GYPSUM_TAKEN_PERIOD_DAYS > 0 ? sMap.GYPSUM_TAKEN_PERIOD_DAYS : 700;
+
+    const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
+    const dueScopeClause = role === 'SUPERVISOR'
+      ? (assignedIds.length > 0 ? `AND s.SaltpanId IN (${assignedIds.join(',')})` : 'AND 1 = 0')
+      : '';
+
+    const [saltDueRes, gypsumDueRes] = await Promise.all([
+      executeQuery(
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, COALESCE(lp.LocationCode, s.Location) AS Location,
+                s.PanCategory, lp.PlotName,
+                COALESCE(
+                  CASE WHEN s.LastSaltHarvestDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.LastSaltHarvestDate) END,
+                  s.NextSaltHarvestDueDate,
+                  s.ExpectedHarvestDate,
+                  CASE WHEN s.WaterSuppliedDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.WaterSuppliedDate) END,
+                  CASE WHEN s.OpeningDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.OpeningDate) END
+                ) AS DueDate
+         FROM dbo.Saltpans s
+         INNER JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId AND lp.IsActive = 1
+         WHERE s.IsActive = 1 AND ISNULL(s.Status, 'ACTIVE') <> 'INACTIVE'
+           AND s.PanCategory = 'PATTHY'
+           AND COALESCE(
+             CASE WHEN s.LastSaltHarvestDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.LastSaltHarvestDate) END,
+             s.NextSaltHarvestDueDate,
+             s.ExpectedHarvestDate,
+             CASE WHEN s.WaterSuppliedDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.WaterSuppliedDate) END,
+             CASE WHEN s.OpeningDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.OpeningDate) END
+           ) = @Today ${dueScopeClause}
+         ORDER BY COALESCE(lp.LocationCode, s.Location), lp.PlotName, s.PanNumber`,
+        [
+          { name: 'Today', type: sql.Date, value: today },
+          { name: 'SaltDays', type: sql.Int, value: saltPeriodDays },
+        ]
+      ).catch(() => ({ recordset: [] })),
+      executeQuery(
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, COALESCE(lp.LocationCode, s.Location) AS Location,
+                s.PanCategory, lp.PlotName,
+                COALESCE(
+                  CASE WHEN s.LastSaltHarvestDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.LastSaltHarvestDate) END,
+                  s.NextSaltHarvestDueDate,
+                  s.ExpectedHarvestDate,
+                  CASE WHEN s.WaterSuppliedDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.WaterSuppliedDate) END,
+                  CASE WHEN s.OpeningDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.OpeningDate) END
+                ) AS DueDate
+         FROM dbo.Saltpans s
+         INNER JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId AND lp.IsActive = 1
+         WHERE s.IsActive = 1 AND ISNULL(s.Status, 'ACTIVE') <> 'INACTIVE'
+           AND s.PanCategory = 'THEPPAM'
+           AND COALESCE(
+             CASE WHEN s.LastSaltHarvestDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.LastSaltHarvestDate) END,
+             s.NextSaltHarvestDueDate,
+             s.ExpectedHarvestDate,
+             CASE WHEN s.WaterSuppliedDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.WaterSuppliedDate) END,
+             CASE WHEN s.OpeningDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.OpeningDate) END
+           ) = @Today ${dueScopeClause}
+         ORDER BY COALESCE(lp.LocationCode, s.Location), lp.PlotName, s.PanNumber`,
+        [
+          { name: 'Today', type: sql.Date, value: today },
+          { name: 'GypsumDays', type: sql.Int, value: gypsumPeriodDays },
+        ]
+      ).catch(() => ({ recordset: [] })),
+    ]);
+
+    const saltDueToday = saltDueRes.recordset || [];
+    const gypsumDueToday = gypsumDueRes.recordset || [];
 
     if (role === 'SUPERVISOR') {
-      const assignedIds = (req.user?.assignedSaltpanIds || []).map(Number).filter(Boolean);
       const panFilter = assignedIds.length > 0
         ? `AND (s.SaltpanId IN (${assignedIds.join(',')}) OR s.PlotId IN (SELECT DISTINCT PlotId FROM dbo.Saltpans WHERE SaltpanId IN (${assignedIds.join(',')}) AND PlotId IS NOT NULL))`
         : 'AND 1 = 0';
 
       const rowsRes = await executeQuery(
-        `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, lp.PlotName,
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, COALESCE(lp.LocationCode, s.Location) AS Location, s.PanCategory, lp.PlotName,
                 e.PanEntryId, e.HarvestedSaltMT, e.GypsumCollectedMT, e.CurrentDegree,
                 e.WaterLevelCm, e.CompletedVerticalLines, e.CompletedHorizontalLines,
                 ie.PanEntryId AS IntervalEntryId, ie.PanWidthM, ie.PanHeightM
          FROM dbo.Saltpans s
-         LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
+         INNER JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId AND lp.IsActive = 1
          OUTER APPLY (
            SELECT TOP 1 * FROM dbo.PanDailyEntries e1
            WHERE e1.SaltpanId = s.SaltpanId AND e1.EntryDate = @Today AND e1.EntryType = 'DAILY' AND e1.IsDraft = 0
@@ -1250,7 +1327,7 @@ async function getTodayWorkChecklist(req, res, next) {
            ORDER BY e2.CreatedAt DESC
          ) ie
          WHERE s.IsActive = 1 AND s.PanCategory IN ('PATTHY', 'THEPPAM') ${panFilter}
-         ORDER BY s.Location, lp.PlotName, s.PanCategory, s.SaltpanId`,
+         ORDER BY COALESCE(lp.LocationCode, s.Location), lp.PlotName, s.PanCategory, s.SaltpanId`,
         [{ name: 'Today', type: sql.Date, value: today }]
       );
 
@@ -1269,7 +1346,7 @@ async function getTodayWorkChecklist(req, res, next) {
         linesDone: r.PanCategory === 'THEPPAM' || (r.CompletedVerticalLines != null && r.CompletedHorizontalLines != null),
         intervalDone: Boolean(r.IntervalEntryId),
       }));
-      return res.json({ success: true, data: { role, date: today, items } });
+      return res.json({ success: true, data: { role, date: today, items, saltDueToday, gypsumDueToday } });
     }
 
     if (role === 'MANAGER' || role === 'PA') {
@@ -1287,21 +1364,21 @@ async function getTodayWorkChecklist(req, res, next) {
          ORDER BY u.FullName`,
         [{ name: 'Today', type: sql.Date, value: today }]
       );
-      return res.json({ success: true, data: { role, date: today, items: supRes.recordset } });
+      return res.json({ success: true, data: { role, date: today, items: supRes.recordset, saltDueToday, gypsumDueToday } });
     }
 
-    // MD: important today's work summary
+    // MD: important today's work summary + due harvesting lists
     const mdRes = await executeQuery(
       `SELECT
-         (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE EntryDate = @Today AND IsDraft = 0) AS DailyPanEntriesToday,
-         (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE EntryDate = @Today AND IsDraft = 0 AND ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'BELOW TARGET', 'ABOVE TARGET', 'INVALID')) AS NoticeEntriesToday,
-         (SELECT ISNULL(SUM(ProductionQuantityMT), 0) FROM dbo.SaltProduction WHERE ProductionDate = @Today AND Status <> 'REJECTED') AS SaltTodayMT,
-         (SELECT ISNULL(SUM(CollectedQuantityMT), 0) FROM dbo.GypsumEntries WHERE EntryDate = @Today AND Status <> 'REJECTED') AS GypsumTodayMT,
-         (SELECT COUNT(*) FROM dbo.SalesInvoices WHERE InvoiceDate = @Today AND InvoiceStatus <> 'CANCELLED') AS SalesInvoicesToday,
+         (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE CAST(EntryDate AS DATE) = @Today AND IsDraft = 0) AS DailyPanEntriesToday,
+         (SELECT COUNT(*) FROM dbo.PanDailyEntries WHERE CAST(EntryDate AS DATE) = @Today AND IsDraft = 0 AND ValidationStatus IN ('CRITICAL', 'OUT OF RANGE', 'BELOW TARGET', 'ABOVE TARGET', 'INVALID')) AS NoticeEntriesToday,
+         (SELECT ISNULL(SUM(ProductionQuantityMT), 0) FROM dbo.SaltProduction WHERE CAST(ProductionDate AS DATE) = @Today AND Status <> 'REJECTED') AS SaltTodayMT,
+         (SELECT ISNULL(SUM(CollectedQuantityMT), 0) FROM dbo.GypsumEntries WHERE CAST(EntryDate AS DATE) = @Today AND Status <> 'REJECTED') AS GypsumTodayMT,
+         (SELECT COUNT(*) FROM dbo.SalesInvoices WHERE CAST(InvoiceDate AS DATE) = @Today AND ISNULL(InvoiceStatus, '') <> 'CANCELLED') AS SalesInvoicesToday,
          (SELECT COUNT(*) FROM dbo.Approvals WHERE CurrentStatus IN ('SUBMITTED', 'UNDER_REVIEW', 'CORRECTION_REQUESTED')) AS PendingApprovals`,
       [{ name: 'Today', type: sql.Date, value: today }]
     );
-    return res.json({ success: true, data: { role, date: today, summary: mdRes.recordset[0] || {} } });
+    return res.json({ success: true, data: { role, date: today, summary: mdRes.recordset[0] || {}, saltDueToday, gypsumDueToday } });
   } catch (err) {
     next(err);
   }
@@ -1331,26 +1408,58 @@ async function getTomorrowWorkChecklist(req, res, next) {
 
     const [saltPanRes, gypsumPanRes, weighmentRes] = await Promise.all([
       executeQuery(
-        `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, lp.PlotName,
-                s.WaterSuppliedDate, s.ExpectedHarvestDate AS DueDate, 'Pan Water Cycle' AS Source
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, COALESCE(lp.LocationCode, s.Location) AS Location,
+                s.PanCategory, lp.PlotName,
+                s.WaterSuppliedDate,
+                COALESCE(
+                  CASE WHEN s.LastSaltHarvestDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.LastSaltHarvestDate) END,
+                  s.NextSaltHarvestDueDate,
+                  s.ExpectedHarvestDate,
+                  CASE WHEN s.WaterSuppliedDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.WaterSuppliedDate) END,
+                  CASE WHEN s.OpeningDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.OpeningDate) END
+                ) AS DueDate,
+                'Harvesting Schedule' AS Source
          FROM dbo.Saltpans s
-         LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
-         WHERE s.IsActive = 1 AND s.PanCategory IN ('PATTHY', 'THEPPAM')
-           AND s.ExpectedHarvestDate = @TomorrowDate ${scopeClause}
-         ORDER BY s.Location, lp.PlotName, s.PanNumber`,
-        [{ name: 'TomorrowDate', type: sql.Date, value: tomorrow }]
+         INNER JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId AND lp.IsActive = 1
+         WHERE s.IsActive = 1 AND ISNULL(s.Status, 'ACTIVE') <> 'INACTIVE'
+           AND s.PanCategory = 'PATTHY'
+           AND COALESCE(
+             CASE WHEN s.LastSaltHarvestDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.LastSaltHarvestDate) END,
+             s.NextSaltHarvestDueDate,
+             s.ExpectedHarvestDate,
+             CASE WHEN s.WaterSuppliedDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.WaterSuppliedDate) END,
+             CASE WHEN s.OpeningDate IS NOT NULL THEN DATEADD(DAY, @SaltDays, s.OpeningDate) END
+           ) = @TomorrowDate ${scopeClause}
+         ORDER BY COALESCE(lp.LocationCode, s.Location), lp.PlotName, s.PanNumber`,
+        [
+          { name: 'TomorrowDate', type: sql.Date, value: tomorrow },
+          { name: 'SaltDays', type: sql.Int, value: saltPeriodDays },
+        ]
       ),
       executeQuery(
-        `SELECT s.SaltpanId, s.PanNumber, s.PanName, s.Location, s.PanCategory, lp.PlotName,
+        `SELECT s.SaltpanId, s.PanNumber, s.PanName, COALESCE(lp.LocationCode, s.Location) AS Location,
+                s.PanCategory, lp.PlotName,
                 s.WaterSuppliedDate,
-                DATEADD(DAY, @GypsumDays, s.WaterSuppliedDate) AS DueDate,
-                'Gypsum Cycle' AS Source
+                COALESCE(
+                  CASE WHEN s.LastSaltHarvestDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.LastSaltHarvestDate) END,
+                  s.NextSaltHarvestDueDate,
+                  s.ExpectedHarvestDate,
+                  CASE WHEN s.WaterSuppliedDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.WaterSuppliedDate) END,
+                  CASE WHEN s.OpeningDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.OpeningDate) END
+                ) AS DueDate,
+                'Gypsum Schedule' AS Source
          FROM dbo.Saltpans s
-         LEFT JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId
-         WHERE s.IsActive = 1 AND s.PanCategory IN ('PATTHY', 'THEPPAM')
-           AND s.WaterSuppliedDate IS NOT NULL
-           AND DATEADD(DAY, @GypsumDays, s.WaterSuppliedDate) = @TomorrowDate ${scopeClause}
-         ORDER BY s.Location, lp.PlotName, s.PanNumber`,
+         INNER JOIN dbo.LocationPlots lp ON lp.PlotId = s.PlotId AND lp.IsActive = 1
+         WHERE s.IsActive = 1 AND ISNULL(s.Status, 'ACTIVE') <> 'INACTIVE'
+           AND s.PanCategory = 'THEPPAM'
+           AND COALESCE(
+             CASE WHEN s.LastSaltHarvestDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.LastSaltHarvestDate) END,
+             s.NextSaltHarvestDueDate,
+             s.ExpectedHarvestDate,
+             CASE WHEN s.WaterSuppliedDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.WaterSuppliedDate) END,
+             CASE WHEN s.OpeningDate IS NOT NULL THEN DATEADD(DAY, @GypsumDays, s.OpeningDate) END
+           ) = @TomorrowDate ${scopeClause}
+         ORDER BY COALESCE(lp.LocationCode, s.Location), lp.PlotName, s.PanNumber`,
         [
           { name: 'TomorrowDate', type: sql.Date, value: tomorrow },
           { name: 'GypsumDays', type: sql.Int, value: gypsumPeriodDays },

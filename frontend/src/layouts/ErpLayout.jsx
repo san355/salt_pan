@@ -64,16 +64,7 @@ const NAV_GROUPS = [
   {
     label: 'Finance & Stock',
     items: [
-      {
-        key: 'sales-menu',
-        label: 'Sales',
-        icon: Receipt,
-        roles: ['MANAGER', 'MD', 'PA'],
-        children: [
-          { to: '/sales/bill', label: 'Sales Bill', icon: Receipt, roles: ['MANAGER', 'MD'] },
-          { to: '/sales/history', label: 'Sales History & Invoices', icon: FileBarChart, roles: ['MANAGER', 'MD', 'PA'] },
-        ],
-      },
+      { to: '/sales/history', label: 'Sales History & Invoices', icon: Receipt, roles: ['MANAGER', 'MD', 'PA'] },
       {
         key: 'trade-menu',
         label: 'PO, GRN & Challan',
@@ -94,6 +85,7 @@ const NAV_GROUPS = [
           { to: '/expenses?tab=other', label: 'Other Expenses', icon: Receipt, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
           { to: '/expenses?tab=maintenance', label: 'Machinery Maintenance', icon: Wrench, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
           { to: '/expenses?tab=eb-readings', label: 'EB Readings', icon: Activity, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
+          { to: '/expenses?tab=lorry-entry', label: 'Lorry Entry', icon: Truck, roles: ['SUPERVISOR', 'MANAGER', 'MD', 'PA'] },
         ],
       },
     ],
@@ -118,8 +110,8 @@ const ROUTE_LABELS = {
   '/product-weighing/reports': 'salt Production  — product & Cost Reports',
   '/product-weighing/pricing': 'salt Production  — Product Rates & GST',
   '/inventory': 'Inventory Ledger',
-  '/sales': 'Sales Bill',
-  '/sales/bill': 'Sales Bill',
+  '/sales': 'Lorry Entry',
+  '/sales/bill': 'Lorry Entry',
   '/sales/history': 'Sales History & Invoices',
   '/purchase-orders': 'Purchase Orders (PO)',
   '/grns': 'Goods Receipt Notes (GRN)',
@@ -210,9 +202,11 @@ export default function ErpLayout() {
   };
 
   useEffect(() => {
+    if (!user?.userId) return undefined;
     let active = true;
+    const controller = new AbortController();
     const fetchNotifs = () => {
-      axiosClient.get('/notifications?limit=12')
+      axiosClient.get('/notifications?limit=12', { signal: controller.signal })
         .then((res) => {
           if (!active) return;
           setNotifications(res.data.data || []);
@@ -224,16 +218,17 @@ export default function ErpLayout() {
     const t = setInterval(fetchNotifs, 30000);
     return () => {
       active = false;
+      controller.abort();
       clearInterval(t);
     };
-  }, []);
+  }, [user?.userId]);
 
   const markRead = async (id) => { await axiosClient.patch(`/notifications/${id}/read`); loadNotifications(); };
   const markAllRead = async () => { await axiosClient.post('/notifications/read-all'); loadNotifications(); };
   const loadTodayWork = async () => {
     setTodayWorkLoading(true);
     try {
-      const res = await axiosClient.get('/dashboard/today-work');
+      const res = await axiosClient.get(`/dashboard/today-work?today=${encodeURIComponent(getLocalTodayIso())}`);
       setTodayWorkData(res.data?.data || null);
     } catch { /* ignore */ } finally {
       setTodayWorkLoading(false);
@@ -595,32 +590,80 @@ export default function ErpLayout() {
                         </div>
                       )
                     ) : (
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, fontSize: 12.5 }}>
-                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
-                          <div className="text-muted">Daily Pan Entries</div>
-                          <strong>{todayWorkData?.summary?.DailyPanEntriesToday ?? 0}</strong>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, fontSize: 12.5 }}>
+                          <div onClick={() => { setTodayWorkOpen(false); navigate('/pan-data'); }} style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6, cursor: 'pointer' }}>
+                            <div className="text-muted">Daily Pan Entries</div>
+                            <strong>{todayWorkData?.summary?.DailyPanEntriesToday ?? 0}</strong>
+                          </div>
+                          <div onClick={() => { setTodayWorkOpen(false); navigate('/plot-entries'); }} style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6, cursor: 'pointer' }}>
+                            <div className="text-muted">Notice Entries</div>
+                            <strong style={{ color: (todayWorkData?.summary?.NoticeEntriesToday || 0) > 0 ? '#dc2626' : '#16a34a' }}>
+                              {todayWorkData?.summary?.NoticeEntriesToday ?? 0}
+                            </strong>
+                          </div>
+                          <div onClick={() => { setTodayWorkOpen(false); navigate('/salt-harvest'); }} style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6, cursor: 'pointer' }}>
+                            <div className="text-muted">Salt Today</div>
+                            <strong>{todayWorkData?.summary?.SaltTodayMT ?? 0} MT</strong>
+                          </div>
+                          <div onClick={() => { setTodayWorkOpen(false); navigate('/salt-harvest'); }} style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6, cursor: 'pointer' }}>
+                            <div className="text-muted">Gypsum Today</div>
+                            <strong>{todayWorkData?.summary?.GypsumTodayMT ?? 0} MT</strong>
+                          </div>
+                          <div onClick={() => { setTodayWorkOpen(false); navigate('/sales/history'); }} style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6, cursor: 'pointer' }}>
+                            <div className="text-muted">Sales Invoices</div>
+                            <strong>{todayWorkData?.summary?.SalesInvoicesToday ?? 0}</strong>
+                          </div>
+                          <div onClick={() => { setTodayWorkOpen(false); navigate('/approvals'); }} style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6, cursor: 'pointer' }}>
+                            <div className="text-muted">Pending Approvals</div>
+                            <strong>{todayWorkData?.summary?.PendingApprovals ?? 0}</strong>
+                          </div>
                         </div>
-                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
-                          <div className="text-muted">Notice Entries</div>
-                          <strong style={{ color: (todayWorkData?.summary?.NoticeEntriesToday || 0) > 0 ? '#dc2626' : '#16a34a' }}>
-                            {todayWorkData?.summary?.NoticeEntriesToday ?? 0}
-                          </strong>
+
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#0f766e', marginBottom: 4 }}>
+                            Salt Harvesting Due Today ({todayWorkData?.saltDueToday?.length || 0})
+                          </div>
+                          {(todayWorkData?.saltDueToday || []).length === 0 ? (
+                            <div style={{ fontSize: 12, color: '#64748b', padding: '6px 8px', background: '#f8fafc', borderRadius: 6 }}>
+                              No salt harvesting due today.
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {todayWorkData.saltDueToday.map((item, idx) => (
+                                <div
+                                  key={`tod-salt-${item.SaltpanId || idx}`}
+                                  onClick={() => { setTodayWorkOpen(false); navigate('/salt-harvest'); }}
+                                  style={{ padding: '7px 10px', borderRadius: 6, background: '#f0fdfa', border: '1px solid #99f6e4', fontSize: 12, cursor: 'pointer' }}
+                                >
+                                  <strong>Area: {item.Location || '-'} · Plot: {item.PlotName || '-'} · Pan: {item.PanName || item.PanNumber}</strong>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
-                          <div className="text-muted">Salt Today</div>
-                          <strong>{todayWorkData?.summary?.SaltTodayMT ?? 0} MT</strong>
-                        </div>
-                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
-                          <div className="text-muted">Gypsum Today</div>
-                          <strong>{todayWorkData?.summary?.GypsumTodayMT ?? 0} MT</strong>
-                        </div>
-                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
-                          <div className="text-muted">Sales Invoices</div>
-                          <strong>{todayWorkData?.summary?.SalesInvoicesToday ?? 0}</strong>
-                        </div>
-                        <div style={{ padding: 8, background: 'var(--color-bg)', borderRadius: 6 }}>
-                          <div className="text-muted">Pending Approvals</div>
-                          <strong>{todayWorkData?.summary?.PendingApprovals ?? 0}</strong>
+
+                        <div>
+                          <div style={{ fontSize: 12, fontWeight: 700, color: '#1d4ed8', marginBottom: 4 }}>
+                            Gypsum Harvesting Due Today ({todayWorkData?.gypsumDueToday?.length || 0})
+                          </div>
+                          {(todayWorkData?.gypsumDueToday || []).length === 0 ? (
+                            <div style={{ fontSize: 12, color: '#64748b', padding: '6px 8px', background: '#f8fafc', borderRadius: 6 }}>
+                              No gypsum harvesting due today.
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {todayWorkData.gypsumDueToday.map((item, idx) => (
+                                <div
+                                  key={`tod-gyp-${item.SaltpanId || idx}`}
+                                  onClick={() => { setTodayWorkOpen(false); navigate('/salt-harvest'); }}
+                                  style={{ padding: '7px 10px', borderRadius: 6, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 12, cursor: 'pointer' }}
+                                >
+                                  <strong>Area: {item.Location || '-'} · Plot: {item.PlotName || '-'} · Pan: {item.PanName || item.PanNumber}</strong>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
@@ -689,12 +732,16 @@ export default function ErpLayout() {
                           ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                               {tomorrowWorkData.saltDueTomorrow.map((item, idx) => (
-                                <div key={`tom-salt-${item.SaltpanId || idx}-${idx}`} style={{ padding: '7px 10px', borderRadius: 6, background: '#f0fdfa', border: '1px solid #99f6e4', fontSize: 12 }}>
+                                <div
+                                  key={`tom-salt-${item.SaltpanId || idx}-${idx}`}
+                                  onClick={() => { setTomorrowWorkOpen(false); navigate('/salt-harvest'); }}
+                                  style={{ padding: '8px 10px', borderRadius: 6, background: '#f0fdfa', border: '1px solid #99f6e4', fontSize: 12, cursor: 'pointer' }}
+                                >
                                   <div style={{ fontWeight: 700, color: '#0f172a' }}>
-                                    {item.Location || '-'} {item.PlotName ? `• ${item.PlotName}` : ''} — {item.PanNumber}
+                                    Area: {item.Location || '-'} · Plot: {item.PlotName || '-'} · Pan: {item.PanName || item.PanNumber}
                                   </div>
                                   <div style={{ color: '#475569', marginTop: 2 }}>
-                                    {item.PanName || ''} · Due: <strong>{String(item.DueDate || '').slice(0, 10)}</strong> · {item.Source}
+                                    Pan No: {item.PanNumber} · Due: <strong>{String(item.DueDate || '').slice(0, 10)}</strong> · {item.Source}
                                   </div>
                                 </div>
                               ))}
@@ -713,12 +760,16 @@ export default function ErpLayout() {
                           ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                               {tomorrowWorkData.gypsumDueTomorrow.map((item, idx) => (
-                                <div key={`tom-gyp-${item.SaltpanId || idx}-${idx}`} style={{ padding: '7px 10px', borderRadius: 6, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 12 }}>
+                                <div
+                                  key={`tom-gyp-${item.SaltpanId || idx}-${idx}`}
+                                  onClick={() => { setTomorrowWorkOpen(false); navigate('/salt-harvest'); }}
+                                  style={{ padding: '8px 10px', borderRadius: 6, background: '#eff6ff', border: '1px solid #bfdbfe', fontSize: 12, cursor: 'pointer' }}
+                                >
                                   <div style={{ fontWeight: 700, color: '#0f172a' }}>
-                                    {item.Location || '-'} {item.PlotName ? `• ${item.PlotName}` : ''} — {item.PanNumber}
+                                    Area: {item.Location || '-'} · Plot: {item.PlotName || '-'} · Pan: {item.PanName || item.PanNumber}
                                   </div>
                                   <div style={{ color: '#475569', marginTop: 2 }}>
-                                    {item.PanName || ''} · Due: <strong>{String(item.DueDate || '').slice(0, 10)}</strong> · {item.Source}
+                                    Pan No: {item.PanNumber} · Due: <strong>{String(item.DueDate || '').slice(0, 10)}</strong> · {item.Source}
                                   </div>
                                 </div>
                               ))}

@@ -96,6 +96,26 @@ async function ensureTradeSchema() {
       );
       CREATE INDEX IX_DeliveryChallanItems_ChallanId ON dbo.DeliveryChallanItems (ChallanId);
     END
+
+    IF OBJECT_ID('dbo.LorryEntries', 'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.LorryEntries (
+        LorryEntryId    INT IDENTITY(1,1) PRIMARY KEY,
+        EntryDate       DATE NOT NULL,
+        CustomerId      INT NULL,
+        CustomerName    NVARCHAR(150) NOT NULL,
+        UnloadingPoint  NVARCHAR(200) NULL,
+        LorryInCount    INT NOT NULL DEFAULT 0,
+        LorryOutCount   INT NOT NULL DEFAULT 0,
+        TotalQuantityMT  DECIMAL(14,3) NOT NULL DEFAULT 0,
+        LorryDetailsJson NVARCHAR(MAX) NULL,
+        Remarks          NVARCHAR(400) NULL,
+        CreatedBy        INT NOT NULL,
+        CreatedAt        DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME()
+      );
+    END
+    IF COL_LENGTH('dbo.LorryEntries', 'LorryDetailsJson') IS NULL
+      ALTER TABLE dbo.LorryEntries ADD LorryDetailsJson NVARCHAR(MAX) NULL;
   `);
   tradeSchemaEnsured = true;
 }
@@ -838,6 +858,128 @@ async function downloadChallanPdf(req, res, next) {
   }
 }
 
+// ── LORRY ENTRIES (under Expenses) ────────────────────────────
+async function listLorryEntries(req, res, next) {
+  try {
+    await ensureTradeSchema();
+    const r = await executeQuery(`
+      SELECT l.*, u.FullName AS CreatedByName
+      FROM dbo.LorryEntries l
+      LEFT JOIN dbo.Users u ON u.UserId = l.CreatedBy
+      ORDER BY l.EntryDate DESC, l.LorryEntryId DESC
+    `);
+    res.json({ success: true, data: r.recordset });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function createLorryEntry(req, res, next) {
+  try {
+    await ensureTradeSchema();
+    const { entryDate, customerId, customerName, unloadingPoint, lorryInCount, lorryOutCount, totalQuantityMT, lorryDetails, remarks } = req.body;
+    const custId = customerId ? parseInt(customerId, 10) : null;
+    let finalName = String(customerName || '').trim();
+    if (!finalName && custId) {
+      const cRes = await executeQuery(`SELECT CustomerName FROM dbo.Customers WHERE CustomerId = @Id`, [{ name: 'Id', type: sql.Int, value: custId }]);
+      finalName = cRes.recordset[0]?.CustomerName || '';
+    }
+    if (!finalName) throw new ApiError(400, 'Customer name is required');
+    const detailsJson = Array.isArray(lorryDetails) ? JSON.stringify(lorryDetails) : (typeof lorryDetails === 'string' ? lorryDetails : null);
+
+    const r = await executeQuery(
+      `INSERT INTO dbo.LorryEntries
+         (EntryDate, CustomerId, CustomerName, UnloadingPoint, LorryInCount, LorryOutCount, TotalQuantityMT, LorryDetailsJson, Remarks, CreatedBy)
+       OUTPUT INSERTED.*
+       VALUES
+         (@EntryDate, @CustomerId, @CustomerName, @UnloadingPoint, @LorryInCount, @LorryOutCount, @TotalQuantityMT, @LorryDetailsJson, @Remarks, @CreatedBy)`,
+      [
+        { name: 'EntryDate', type: sql.Date, value: entryDate || new Date().toISOString().slice(0, 10) },
+        { name: 'CustomerId', type: sql.Int, value: custId },
+        { name: 'CustomerName', type: sql.NVarChar(150), value: finalName },
+        { name: 'UnloadingPoint', type: sql.NVarChar(200), value: unloadingPoint || null },
+        { name: 'LorryInCount', type: sql.Int, value: Math.max(0, parseInt(lorryInCount || 0, 10) || 0) },
+        { name: 'LorryOutCount', type: sql.Int, value: Math.max(0, parseInt(lorryOutCount || 0, 10) || 0) },
+        { name: 'TotalQuantityMT', type: sql.Decimal(14, 3), value: round3(totalQuantityMT || 0) },
+        { name: 'LorryDetailsJson', type: sql.NVarChar(sql.MAX), value: detailsJson },
+        { name: 'Remarks', type: sql.NVarChar(400), value: remarks || null },
+        { name: 'CreatedBy', type: sql.Int, value: req.user.userId },
+      ]
+    );
+    await logAudit({
+      userId: req.user.userId,
+      username: req.user.username || 'SYSTEM',
+      action: 'CREATE',
+      module: 'LorryEntries',
+      recordId: r.recordset[0].LorryEntryId,
+      newValue: r.recordset[0],
+      ipAddress: req.clientIp || req.ip,
+    });
+    res.status(201).json({ success: true, data: r.recordset[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function updateLorryEntry(req, res, next) {
+  try {
+    await ensureTradeSchema();
+    const id = parseInt(req.params.id, 10);
+    const { entryDate, customerId, customerName, unloadingPoint, lorryInCount, lorryOutCount, totalQuantityMT, lorryDetails, remarks } = req.body;
+    const custId = customerId ? parseInt(customerId, 10) : null;
+    let finalName = String(customerName || '').trim();
+    if (!finalName && custId) {
+      const cRes = await executeQuery(`SELECT CustomerName FROM dbo.Customers WHERE CustomerId = @Id`, [{ name: 'Id', type: sql.Int, value: custId }]);
+      finalName = cRes.recordset[0]?.CustomerName || '';
+    }
+    if (!finalName) throw new ApiError(400, 'Customer name is required');
+    const detailsJson = Array.isArray(lorryDetails) ? JSON.stringify(lorryDetails) : (typeof lorryDetails === 'string' ? lorryDetails : null);
+
+    const r = await executeQuery(
+      `UPDATE dbo.LorryEntries
+       SET EntryDate = @EntryDate,
+           CustomerId = @CustomerId,
+           CustomerName = @CustomerName,
+           UnloadingPoint = @UnloadingPoint,
+           LorryInCount = @LorryInCount,
+           LorryOutCount = @LorryOutCount,
+           TotalQuantityMT = @TotalQuantityMT,
+           LorryDetailsJson = @LorryDetailsJson,
+           Remarks = @Remarks
+       OUTPUT INSERTED.*
+       WHERE LorryEntryId = @Id`,
+      [
+        { name: 'Id', type: sql.Int, value: id },
+        { name: 'EntryDate', type: sql.Date, value: entryDate || new Date().toISOString().slice(0, 10) },
+        { name: 'CustomerId', type: sql.Int, value: custId },
+        { name: 'CustomerName', type: sql.NVarChar(150), value: finalName },
+        { name: 'UnloadingPoint', type: sql.NVarChar(200), value: unloadingPoint || null },
+        { name: 'LorryInCount', type: sql.Int, value: Math.max(0, parseInt(lorryInCount || 0, 10) || 0) },
+        { name: 'LorryOutCount', type: sql.Int, value: Math.max(0, parseInt(lorryOutCount || 0, 10) || 0) },
+        { name: 'TotalQuantityMT', type: sql.Decimal(14, 3), value: round3(totalQuantityMT || 0) },
+        { name: 'LorryDetailsJson', type: sql.NVarChar(sql.MAX), value: detailsJson },
+        { name: 'Remarks', type: sql.NVarChar(400), value: remarks || null },
+      ]
+    );
+    if (!r.recordset[0]) throw new ApiError(404, 'Lorry entry not found');
+    res.json({ success: true, data: r.recordset[0] });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteLorryEntry(req, res, next) {
+  try {
+    await ensureTradeSchema();
+    const id = parseInt(req.params.id, 10);
+    const r = await executeQuery(`DELETE FROM dbo.LorryEntries OUTPUT DELETED.* WHERE LorryEntryId = @Id`, [{ name: 'Id', type: sql.Int, value: id }]);
+    if (!r.recordset[0]) throw new ApiError(404, 'Lorry entry not found');
+    res.json({ success: true, message: 'Lorry entry deleted' });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getNextPoNumber,
   listPurchaseOrders,
@@ -852,4 +994,8 @@ module.exports = {
   confirmDeliveryChallan,
   markChallanInvoiced,
   downloadChallanPdf,
+  listLorryEntries,
+  createLorryEntry,
+  updateLorryEntry,
+  deleteLorryEntry,
 };

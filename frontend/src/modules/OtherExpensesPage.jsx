@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CalendarClock, Camera, Edit3, Plus, Receipt, Trash2, Zap } from 'lucide-react';
+import { CalendarClock, Camera, Edit3, Plus, Receipt, Trash2, Truck, Zap } from 'lucide-react';
 import axiosClient, { getErrorMessage, resolveAssetUrl } from '../api/axiosClient';
 import { useToast } from '../hooks/useToast';
 import PageHeader from '../components/PageHeader';
@@ -28,20 +28,46 @@ const EMPTY_EB_FORM = () => ({
   remarks: '',
 });
 
+const EMPTY_LORRY_FORM = () => ({
+  entryDate: todayIso(),
+  customerId: '',
+  customerName: '',
+  unloadingPoint: '',
+  lorryInCount: '0',
+  lorryOutCount: '0',
+  totalQuantityMT: '',
+  remarks: '',
+});
+
 export default function OtherExpensesPage() {
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get('tab') || 'other';
-  const activeTab = ['other', 'maintenance', 'eb-readings'].includes(rawTab) ? rawTab : 'other';
+  const activeTab = ['other', 'maintenance', 'eb-readings', 'lorry-entry'].includes(rawTab) ? rawTab : 'other';
 
   const [rows, setRows] = useState([]);
   const [machines, setMachines] = useState([]);
   const [machineLogs, setMachineLogs] = useState([]);
   const [ebRows, setEbRows] = useState([]);
+  const [lorryRows, setLorryRows] = useState([]);
+  const [customers, setCustomers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savingMaint, setSavingMaint] = useState(false);
   const [savingEb, setSavingEb] = useState(false);
+  const [savingLorry, setSavingLorry] = useState(false);
+  const [editingLorryId, setEditingLorryId] = useState(null);
+  const [lorryForm, setLorryForm] = useState(EMPTY_LORRY_FORM);
+  const [lorryDetails, setLorryDetails] = useState([]);
+
+  const syncLorryDetails = (inVal, outVal) => {
+    const total = Math.max(0, (parseInt(inVal || '0', 10) || 0) + (parseInt(outVal || '0', 10) || 0));
+    setLorryDetails((prev) => {
+      const next = [...prev];
+      while (next.length < total) next.push({ lorryNumber: '', driverName: '', driverPhone: '' });
+      return next.slice(0, total);
+    });
+  };
 
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({ expenseName: '', cost: '' });
@@ -60,15 +86,19 @@ export default function OtherExpensesPage() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [expRes, machRes, logRes, ebRes] = await Promise.all([
+      const [expRes, machRes, logRes, ebRes, lorryRes, custRes] = await Promise.all([
         axiosClient.get('/other-expenses').catch(() => ({ data: { data: [] } })),
         axiosClient.get('/machines?limit=200').catch(() => ({ data: { data: [] } })),
         axiosClient.get('/machine-status-logs?limit=200').catch(() => ({ data: { data: [] } })),
         axiosClient.get('/eb-readings').catch(() => ({ data: { data: [] } })),
+        axiosClient.get('/trade/lorry-entries').catch(() => ({ data: { data: [] } })),
+        axiosClient.get('/customers?limit=200').catch(() => ({ data: { data: [] } })),
       ]);
       setRows(expRes.data?.data || []);
       setMachineLogs(logRes.data?.data || []);
       setEbRows(ebRes.data?.data || []);
+      setLorryRows(lorryRes.data?.data || []);
+      setCustomers(custRes.data?.data || []);
       const machList = machRes.data?.data || [];
       setMachines(machList);
       setMaintForm((prev) => {
@@ -92,6 +122,9 @@ export default function OtherExpensesPage() {
   const totalMaintCost = useMemo(() => machineLogs.reduce((sum, r) => sum + Number(r.RepairCost || 0), 0), [machineLogs]);
   const totalEbCost = useMemo(() => ebRows.reduce((sum, r) => sum + Number(r.TotalCost || 0), 0), [ebRows]);
   const totalEbUnits = useMemo(() => ebRows.reduce((sum, r) => sum + Number(r.UnitsConsumed || 0), 0), [ebRows]);
+  const totalLorryIn = useMemo(() => lorryRows.reduce((sum, r) => sum + Number(r.LorryInCount || 0), 0), [lorryRows]);
+  const totalLorryOut = useMemo(() => lorryRows.reduce((sum, r) => sum + Number(r.LorryOutCount || 0), 0), [lorryRows]);
+  const totalLorryQty = useMemo(() => lorryRows.reduce((sum, r) => sum + Number(r.TotalQuantityMT || 0), 0), [lorryRows]);
   const selectedMachine = machines.find((m) => String(m.MachineId) === String(maintForm.machineId));
 
   const ebPreviewUnits = useMemo(() => {
@@ -184,7 +217,7 @@ export default function OtherExpensesPage() {
     try {
       const fd = new FormData();
       fd.append('photo', file);
-      const up = await axiosClient.post('/pan-operations/upload-photo?folder=density&kind=eb', fd, {
+      const up = await axiosClient.post('/pan-operations/upload-photo?folder=eb&kind=eb', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       const url = up.data?.data?.url || '';
@@ -271,6 +304,76 @@ export default function OtherExpensesPage() {
     }
   };
 
+  // ── Lorry Entry CRUD ─────────────────────────────────────
+  const handleSaveLorry = async (e) => {
+    e.preventDefault();
+    if (!lorryForm.customerId && !lorryForm.customerName.trim()) {
+      return toast.error('Please select or enter a customer name.');
+    }
+    setSavingLorry(true);
+    try {
+      const cust = customers.find((c) => String(c.CustomerId) === String(lorryForm.customerId));
+      const payload = {
+        entryDate: lorryForm.entryDate || todayIso(),
+        customerId: lorryForm.customerId ? Number(lorryForm.customerId) : null,
+        customerName: cust?.CustomerName || lorryForm.customerName.trim(),
+        unloadingPoint: lorryForm.unloadingPoint.trim() || null,
+        lorryInCount: Number(lorryForm.lorryInCount || 0),
+        lorryOutCount: Number(lorryForm.lorryOutCount || 0),
+        totalQuantityMT: Number(lorryForm.totalQuantityMT || 0),
+        lorryDetails: lorryDetails.filter((d) => d.lorryNumber || d.driverName || d.driverPhone),
+        remarks: lorryForm.remarks.trim() || null,
+      };
+      if (editingLorryId) {
+        await axiosClient.put(`/trade/lorry-entries/${editingLorryId}`, payload);
+        toast.success('Lorry entry updated');
+      } else {
+        await axiosClient.post('/trade/lorry-entries', payload);
+        toast.success('Lorry entry saved');
+      }
+      setEditingLorryId(null);
+      setLorryForm(EMPTY_LORRY_FORM());
+      setLorryDetails([]);
+      await loadData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setSavingLorry(false);
+    }
+  };
+
+  const handleEditLorry = (row) => {
+    setEditingLorryId(row.LorryEntryId);
+    setLorryForm({
+      entryDate: row.EntryDate ? String(row.EntryDate).slice(0, 10) : todayIso(),
+      customerId: row.CustomerId ? String(row.CustomerId) : '',
+      customerName: row.CustomerName || '',
+      unloadingPoint: row.UnloadingPoint || '',
+      lorryInCount: String(row.LorryInCount ?? 0),
+      lorryOutCount: String(row.LorryOutCount ?? 0),
+      totalQuantityMT: row.TotalQuantityMT != null ? String(Number(row.TotalQuantityMT)) : '',
+      remarks: row.Remarks || '',
+    });
+    let parsed = [];
+    try {
+      parsed = row.LorryDetailsJson ? JSON.parse(row.LorryDetailsJson) : [];
+    } catch {
+      parsed = [];
+    }
+    setLorryDetails(Array.isArray(parsed) ? parsed : []);
+  };
+
+  const handleDeleteLorry = async (row) => {
+    if (!window.confirm(`Delete lorry entry for "${row.CustomerName}"?`)) return;
+    try {
+      await axiosClient.delete(`/trade/lorry-entries/${row.LorryEntryId}`);
+      toast.success('Lorry entry deleted');
+      await loadData();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    }
+  };
+
   return (
     <div className="space-y-4">
       <PageHeader
@@ -302,6 +405,14 @@ export default function OtherExpensesPage() {
         >
           <Zap size={14} style={{ display: 'inline', marginRight: 6 }} />
           EB Readings
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'lorry-entry' ? 'active' : ''}`}
+          onClick={() => switchTab('lorry-entry')}
+        >
+          <Truck size={14} style={{ display: 'inline', marginRight: 6 }} />
+          Lorry Entry
         </button>
       </div>
 
@@ -734,6 +845,225 @@ export default function OtherExpensesPage() {
           </div>
         </>
       )}
+      {/* ── Sub-module 4: Lorry Entry ── */}
+      {activeTab === 'lorry-entry' && (
+        <>
+          <div className="card">
+            <div className="card-header">
+              <span className="card-title"><Truck size={15} /> {editingLorryId ? 'Edit Lorry Entry' : 'Add Lorry Entry'}</span>
+            </div>
+            <form onSubmit={handleSaveLorry} className="card-body">
+              <div className="form-grid">
+                <div className="form-group">
+                  <label className="form-label">Date *</label>
+                  <input
+                    type="date"
+                    required
+                    className="form-control"
+                    value={lorryForm.entryDate}
+                    onChange={(e) => setLorryForm({ ...lorryForm, entryDate: e.target.value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Customer Name *</label>
+                  <select
+                    required
+                    className="form-control"
+                    value={lorryForm.customerId}
+                    onChange={(e) => {
+                      const cid = e.target.value;
+                      const found = customers.find((c) => String(c.CustomerId) === String(cid));
+                      setLorryForm({ ...lorryForm, customerId: cid, customerName: found?.CustomerName || '' });
+                    }}
+                  >
+                    <option value="">-- Select Customer --</option>
+                    {customers.map((c) => (
+                      <option key={c.CustomerId} value={c.CustomerId}>{c.CustomerName}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Unloading Point</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="Destination / unloading point"
+                    value={lorryForm.unloadingPoint}
+                    onChange={(e) => setLorryForm({ ...lorryForm, unloadingPoint: e.target.value })}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Lorry Empty In Count</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    className="form-control"
+                    value={lorryForm.lorryInCount}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLorryForm({ ...lorryForm, lorryInCount: val });
+                      syncLorryDetails(val, lorryForm.lorryOutCount);
+                    }}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Stock Lorry Out Count</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    className="form-control"
+                    value={lorryForm.lorryOutCount}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLorryForm({ ...lorryForm, lorryOutCount: val });
+                      syncLorryDetails(lorryForm.lorryInCount, val);
+                    }}
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Total Product Quantity (MT) *</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    required
+                    className="form-control"
+                    placeholder="0"
+                    value={lorryForm.totalQuantityMT}
+                    onChange={(e) => setLorryForm({ ...lorryForm, totalQuantityMT: e.target.value })}
+                  />
+                </div>
+                <div className="form-group full">
+                  <label className="form-label">Remarks (Optional)</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="Notes"
+                    value={lorryForm.remarks}
+                    onChange={(e) => setLorryForm({ ...lorryForm, remarks: e.target.value })}
+                  />
+                </div>
+              </div>
+
+              {lorryDetails.length > 0 && (
+                <div className="mt-4" style={{ padding: 12, borderRadius: 8, background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                  <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 8, color: '#0f2942' }}>
+                    Lorry In &amp; Out Details ({lorryDetails.length} Lorr{lorryDetails.length === 1 ? 'y' : 'ies'})
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {lorryDetails.map((ld, idx) => (
+                      <div key={idx} style={{ display: 'grid', gridTemplateColumns: '60px repeat(3, minmax(0, 1fr))', gap: 8, alignItems: 'center' }}>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>
+                          {idx < (parseInt(lorryForm.lorryInCount || '0', 10) || 0) ? `In #${idx + 1}` : `Out #${idx + 1 - (parseInt(lorryForm.lorryInCount || '0', 10) || 0)}`}
+                        </span>
+                        <input
+                          type="text"
+                          className="form-control"
+                          placeholder="Lorry Number"
+                          value={ld.lorryNumber}
+                          onChange={(e) => setLorryDetails((arr) => arr.map((x, i) => (i === idx ? { ...x, lorryNumber: e.target.value.toUpperCase() } : x)))}
+                        />
+                        <input
+                          type="text"
+                          className="form-control"
+                          placeholder="Driver Name"
+                          value={ld.driverName}
+                          onChange={(e) => setLorryDetails((arr) => arr.map((x, i) => (i === idx ? { ...x, driverName: e.target.value } : x)))}
+                        />
+                        <input
+                          type="text"
+                          className="form-control"
+                          placeholder="Driver Phone"
+                          value={ld.driverPhone}
+                          onChange={(e) => setLorryDetails((arr) => arr.map((x, i) => (i === idx ? { ...x, driverPhone: e.target.value } : x)))}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex-gap mt-3" style={{ justifyContent: 'flex-end' }}>
+                {editingLorryId && (
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    onClick={() => { setEditingLorryId(null); setLorryForm(EMPTY_LORRY_FORM()); setLorryDetails([]); }}
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button type="submit" className="btn btn-primary" disabled={savingLorry}>
+                  <Plus size={14} /> {savingLorry ? 'Saving...' : editingLorryId ? 'Update Lorry Entry' : 'Save Lorry Entry'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div className="card">
+            <div className="card-header" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <span className="card-title">Lorry Entry History ({lorryRows.length})</span>
+              <div className="flex-gap" style={{ fontSize: 13 }}>
+                <span>In: <strong>{totalLorryIn}</strong></span>
+                <span>Out: <strong>{totalLorryOut}</strong></span>
+                <strong style={{ color: '#0f766e' }}>
+                  Total Qty: {Number(totalLorryQty).toLocaleString('en-IN', { maximumFractionDigits: 3 })} MT
+                </strong>
+              </div>
+            </div>
+            <DataTable
+              keyField="LorryEntryId"
+              loading={loading}
+              rows={lorryRows}
+              emptyMessage="No lorry entries recorded yet."
+              columns={[
+                { key: 'EntryDate', label: 'Date', render: (r) => formatDate(r.EntryDate) },
+                { key: 'CustomerName', label: 'Customer Name', render: (r) => <strong>{r.CustomerName}</strong> },
+                { key: 'UnloadingPoint', label: 'Unloading Point', render: (r) => r.UnloadingPoint || '—' },
+                { key: 'LorryInCount', label: 'Lorry In', align: 'right' },
+                { key: 'LorryOutCount', label: 'Lorry Out', align: 'right' },
+                {
+                  key: 'LorryDetailsJson',
+                  label: 'Lorry Details',
+                  render: (r) => {
+                    try {
+                      const arr = r.LorryDetailsJson ? JSON.parse(r.LorryDetailsJson) : [];
+                      if (!Array.isArray(arr) || arr.length === 0) return '—';
+                      return arr.map((d) => [d.lorryNumber, d.driverName, d.driverPhone].filter(Boolean).join(' / ')).join(', ') || '—';
+                    } catch {
+                      return '—';
+                    }
+                  },
+                },
+                {
+                  key: 'TotalQuantityMT',
+                  label: 'Total Qty (MT)',
+                  align: 'right',
+                  render: (r) => <strong>{Number(r.TotalQuantityMT || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 })}</strong>,
+                },
+                { key: 'Remarks', label: 'Remarks', render: (r) => r.Remarks || '—' },
+                {
+                  key: 'actions',
+                  label: 'Actions',
+                  render: (r) => (
+                    <div className="flex-gap">
+                      <button type="button" className="btn btn-outline btn-sm" onClick={() => handleEditLorry(r)}>
+                        <Edit3 size={13} /> Edit
+                      </button>
+                      <button type="button" className="btn btn-danger btn-sm" onClick={() => handleDeleteLorry(r)}>
+                        <Trash2 size={13} /> Delete
+                      </button>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        </>
+      )}
+
       <CameraCaptureModal
         isOpen={ebCameraOpen}
         onClose={() => setEbCameraOpen(false)}

@@ -784,20 +784,7 @@ async function createMachine(req, res, next) {
         throw new ApiError(409, `Duplicate entry blocked: Machine code "${finalCode}" already exists`);
       }
 
-      const dupMachine = await new s.Request(tx)
-        .input('MachineName', s.NVarChar(150), b.machineName.trim().toLowerCase())
-        .query(`
-          SELECT TOP 1 MachineId, MachineCode FROM dbo.Machines
-          WHERE IsActive = 1
-            AND LOWER(LTRIM(RTRIM(MachineName))) = @MachineName
-        `);
-      if (dupMachine.recordset[0]) {
-        throw new ApiError(
-          409,
-          `Machine "${b.machineName.trim()}" is already registered (${dupMachine.recordset[0].MachineCode}). Register each machine only once.`
-        );
-      }
-
+      const purchasedFrom = String(b.purchasedFrom || '').trim() || null;
       const effectiveLastMaintDate = b.lastMaintenanceDate || b.purchaseDate || new Date().toISOString().slice(0, 10);
       const explicitNextMaint = b.nextMaintenanceDate ? String(b.nextMaintenanceDate).slice(0, 10) : null;
       let intervalDays = Number(b.maintenanceIntervalDays || 0);
@@ -824,7 +811,7 @@ async function createMachine(req, res, next) {
         .input('TotalCount', s.Int, Number(b.totalCount || 1))
         .input('PurchaseDate', s.Date, b.purchaseDate)
         .input('PurchaseCost', s.Decimal(14, 2), Number(b.purchaseCost || 0))
-        .input('PurchasedFrom', s.NVarChar(150), supplier)
+        .input('PurchasedFrom', s.NVarChar(150), purchasedFrom)
         .input('MaintenanceIntervalHours', s.Int, Number(b.maintenanceIntervalHours || 0))
         .input('MaintenanceIntervalDays', s.Int, intervalDays)
         .input('LastMaintenanceDate', s.Date, effectiveLastMaintDate)
@@ -856,7 +843,7 @@ async function createMachine(req, res, next) {
           .input('EntryDate', s.Date, maintDateStr)
           .input('InUseCount', s.Int, Number(createdMachine.TotalCount || 1))
           .input('RepairCost', s.Decimal(14, 2), initMaintCost)
-          .input('Vendor', s.NVarChar(150), supplier)
+          .input('Vendor', s.NVarChar(150), purchasedFrom)
           .input('Remarks', s.NVarChar(500), `Initial maintenance cost on Master entry (${finalCode})`)
           .input('EnteredBy', s.Int, req.user.userId)
           .query(`
@@ -874,7 +861,7 @@ async function createMachine(req, res, next) {
           repairCost: initMaintCost,
           expenseDate: maintDateStr,
           saltpanId: null,
-          vendorName: supplier,
+          vendorName: purchasedFrom,
           referenceNumber: `MCH-INIT-${createdMachine.MachineId}`,
           description: `Machinery Maintenance Cost: ${createdMachine.MachineName} (${finalCode})`,
           remarks: `Master Form entry (Log #${logIns.recordset[0].StatusLogId})`,

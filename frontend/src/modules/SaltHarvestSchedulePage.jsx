@@ -35,6 +35,9 @@ export default function SaltHarvestSchedulePage() {
   const { toast } = useToast();
   const { patthyLabel, theppamLabel } = usePanLabels();
   const canConfig = ['MD', 'MANAGER', 'ADMIN'].includes(user?.role);
+  const isReadOnlyViewer = ['MD', 'MANAGER'].includes(user?.role);
+  const [panHistory, setPanHistory] = useState([]);
+  const [loadingPanHistory, setLoadingPanHistory] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [cycleDays, setCycleDays] = useState(15);
@@ -69,6 +72,22 @@ export default function SaltHarvestSchedulePage() {
   });
   const [uploadingHeapPhoto, setUploadingHeapPhoto] = useState(false);
   const [heapCameraOpen, setHeapCameraOpen] = useState(false);
+  const [heapPhotosModalOpen, setHeapPhotosModalOpen] = useState(false);
+  const [heapPhotos, setHeapPhotos] = useState([]);
+  const [loadingHeapPhotos, setLoadingHeapPhotos] = useState(false);
+
+  const openHeapPhotosModal = async () => {
+    setHeapPhotosModalOpen(true);
+    setLoadingHeapPhotos(true);
+    try {
+      const res = await axiosClient.get('/salt-harvest/history');
+      setHeapPhotos((res.data?.data || []).filter((r) => Boolean(r.HeapPhotoUrl)));
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setLoadingHeapPhotos(false);
+    }
+  };
 
   // Cycle Config Modal
   const [configModalOpen, setConfigModalOpen] = useState(false);
@@ -111,7 +130,7 @@ export default function SaltHarvestSchedulePage() {
   useEffect(() => {
     if (canConfig) {
       axiosClient.get('/users?limit=200').then((res) => {
-        const list = (res.data?.data || []).filter((u) => ['SUPERVISOR', 'MANAGER', 'MD'].includes(String(u.RoleName || u.role || '').toUpperCase()));
+        const list = (res.data?.data || []).filter((u) => String(u.RoleName || u.role || '').toUpperCase() === 'SUPERVISOR');
         setSupervisors(list);
       }).catch(() => {});
     }
@@ -187,10 +206,20 @@ export default function SaltHarvestSchedulePage() {
       saltpanId: pan ? String(pan.saltpanId) : '',
       actualHarvestDate: todayIso(),
       harvestedQuantityMT: '',
-      supervisorId: user?.userId ? String(user.userId) : '',
+      supervisorId: canConfig
+        ? (supervisors[0]?.UserId ? String(supervisors[0].UserId) : '')
+        : (user?.userId ? String(user.userId) : ''),
       remarks: '',
       heapPhotoUrl: '',
     });
+    if (isReadOnlyViewer && pan?.saltpanId) {
+      setPanHistory([]);
+      setLoadingPanHistory(true);
+      axiosClient.get(`/salt-harvest/history?saltpanId=${pan.saltpanId}`)
+        .then((res) => setPanHistory(res.data?.data || []))
+        .catch(() => setPanHistory([]))
+        .finally(() => setLoadingPanHistory(false));
+    }
     setEntryModalOpen(true);
   };
 
@@ -200,7 +229,7 @@ export default function SaltHarvestSchedulePage() {
     try {
       const fd = new FormData();
       fd.append('photo', file);
-      const up = await axiosClient.post('/pan-operations/upload-photo?folder=density&kind=heap', fd, {
+      const up = await axiosClient.post('/pan-operations/upload-photo?folder=heap&kind=heap', fd, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       const url = up.data?.data?.url || '';
@@ -290,9 +319,16 @@ export default function SaltHarvestSchedulePage() {
                 <Settings2 size={14} /> {patthyLabel}: {cycleDays}d · {theppamLabel}: {gypsumCycleDays}d
               </button>
             )}
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => openEntryModal(null)}>
-              <Plus size={14} /> Record Harvest
-            </button>
+            {canConfig && (
+              <button type="button" className="btn btn-outline btn-sm" onClick={openHeapPhotosModal}>
+                <Camera size={14} /> Heap Photos
+              </button>
+            )}
+            {!isReadOnlyViewer && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => openEntryModal(null)}>
+                <Plus size={14} /> Record Harvest
+              </button>
+            )}
             <button type="button" className="btn btn-outline btn-sm" onClick={loadSchedule} disabled={loading}>
               <RefreshCw size={14} /> Refresh
             </button>
@@ -603,13 +639,115 @@ export default function SaltHarvestSchedulePage() {
           )}
         </div>
 
-      {/* ── Supervisor Harvesting Entry Modal ── */}
+      {/* ── Supervisor Entry Modal / Read-Only History Modal (MD & Manager) ── */}
       <Modal
         isOpen={entryModalOpen}
         onClose={() => setEntryModalOpen(false)}
-        title="Record Salt Harvesting Entry"
+        title={isReadOnlyViewer
+          ? `Harvesting History — ${selectedPan?.panNumber || ''}`
+          : 'Record Salt Harvesting Entry'}
         wide
       >
+        {isReadOnlyViewer ? (
+          <div className="space-y-4">
+            {selectedPan && (
+              <div
+                style={{
+                  padding: '12px 16px',
+                  borderRadius: 8,
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  fontSize: 13,
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '10px 24px',
+                  lineHeight: 1.5,
+                }}
+              >
+                <span>Area: <strong>{selectedPan.area}</strong></span>
+                <span>Section: <strong>{selectedPan.section}</strong></span>
+                <span>Pan: <strong>{selectedPan.pathi}</strong></span>
+                <span>Pan No: <strong>{selectedPan.panNumber}</strong></span>
+                <span>Last Harvest: <strong>{selectedPan.lastHarvestDate ? formatDate(selectedPan.lastHarvestDate) : 'None'}</strong></span>
+                <span>Next Due: <strong>{selectedPan.nextDueDate ? formatDate(selectedPan.nextDueDate) : 'Unscheduled'}</strong></span>
+                <span>
+                  GPS:{' '}
+                  {selectedPan.latitude != null && selectedPan.longitude != null ? (
+                    <a
+                      href={`https://www.google.com/maps?q=${selectedPan.latitude},${selectedPan.longitude}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: '#0369a1', fontWeight: 700 }}
+                    >
+                      {selectedPan.latitude.toFixed(5)}, {selectedPan.longitude.toFixed(5)}
+                    </a>
+                  ) : (
+                    <strong>Not registered in Daily Pan Report</strong>
+                  )}
+                </span>
+              </div>
+            )}
+
+            {loadingPanHistory ? (
+              <div className="state-box-sm">Loading harvesting history...</div>
+            ) : panHistory.length === 0 ? (
+              <div className="state-box-sm">No harvesting entries recorded for this pan yet.</div>
+            ) : (
+              <div style={{ overflowX: 'auto', border: '1px solid #e2e8f0', borderRadius: 8 }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                  <thead>
+                    <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1' }}>
+                      <th style={{ padding: '12px 16px', textAlign: 'left', whiteSpace: 'nowrap' }}>Harvest Date</th>
+                      <th style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>Cycle #</th>
+                      <th style={{ padding: '12px 16px', textAlign: 'right', whiteSpace: 'nowrap' }}>Qty (MT)</th>
+                      <th style={{ padding: '12px 16px', textAlign: 'left', whiteSpace: 'nowrap' }}>Supervisor</th>
+                      <th style={{ padding: '12px 16px', textAlign: 'left', whiteSpace: 'nowrap' }}>Heap Photo</th>
+                      <th style={{ padding: '12px 16px', textAlign: 'left', whiteSpace: 'nowrap' }}>GPS</th>
+                      <th style={{ padding: '12px 16px', textAlign: 'left', minWidth: 160 }}>Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {panHistory.map((h) => (
+                      <tr key={h.HarvestCycleId} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                        <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}><strong>{formatDate(h.ActualHarvestDate)}</strong></td>
+                        <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>{h.CycleNumber}</td>
+                        <td style={{ padding: '12px 16px', textAlign: 'right', color: '#0f766e', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                          {Number(h.HarvestedQuantityMT || 0).toLocaleString('en-IN', { maximumFractionDigits: 3 })}
+                        </td>
+                        <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>{h.SupervisorName || '—'}</td>
+                        <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
+                          {h.HeapPhotoUrl ? (
+                            <a href={resolveAssetUrl(h.HeapPhotoUrl)} target="_blank" rel="noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 600 }}>
+                              <img src={resolveAssetUrl(h.HeapPhotoUrl)} alt="Heap" style={{ width: 42, height: 42, objectFit: 'cover', borderRadius: 6, border: '1px solid #cbd5e1' }} />
+                              <span>View</span>
+                            </a>
+                          ) : '—'}
+                        </td>
+                        <td style={{ padding: '12px 16px', whiteSpace: 'nowrap' }}>
+                          {h.Latitude != null && h.Longitude != null ? (
+                            <a
+                              href={`https://www.google.com/maps?q=${h.Latitude},${h.Longitude}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: '#0369a1', fontWeight: 600, fontSize: 12 }}
+                            >
+                              {Number(h.Latitude).toFixed(5)}, {Number(h.Longitude).toFixed(5)}
+                            </a>
+                          ) : '—'}
+                        </td>
+                        <td style={{ padding: '12px 16px', lineHeight: 1.4 }}>{h.Remarks || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="flex-gap" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-outline" onClick={() => setEntryModalOpen(false)}>Close</button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSaveEntry}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
             <div className="form-group" style={{ gridColumn: '1 / -1' }}>
@@ -735,6 +873,7 @@ export default function SaltHarvestSchedulePage() {
             </button>
           </div>
         </form>
+        )}
       </Modal>
 
       {/* ── Cycle Interval Configuration Modal ── */}
@@ -786,6 +925,51 @@ export default function SaltHarvestSchedulePage() {
         onCapture={handleHeapPhotoUpload}
         title="Capture Heap Photo"
       />
+
+      {/* Heap Photos Viewer Modal (MD & Manager) */}
+      <Modal
+        isOpen={heapPhotosModalOpen}
+        onClose={() => setHeapPhotosModalOpen(false)}
+        title="Heap Camera Photos (S3: heap/)"
+        wide
+      >
+        {loadingHeapPhotos ? (
+          <div className="state-box-sm">Loading heap photos...</div>
+        ) : heapPhotos.length === 0 ? (
+          <div className="state-box-sm">No heap camera photos recorded yet.</div>
+        ) : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 12 }}>
+            {heapPhotos.map((hp) => (
+              <div key={hp.HarvestCycleId} style={{ border: '1px solid #e2e8f0', borderRadius: 8, overflow: 'hidden', background: '#fff' }}>
+                <a href={resolveAssetUrl(hp.HeapPhotoUrl)} target="_blank" rel="noreferrer">
+                  <img
+                    src={resolveAssetUrl(hp.HeapPhotoUrl)}
+                    alt={`Heap ${hp.PanNumber}`}
+                    style={{ width: '100%', height: 150, objectFit: 'cover', display: 'block' }}
+                  />
+                </a>
+                <div style={{ padding: 10, fontSize: 12 }}>
+                  <div style={{ fontWeight: 700, color: '#0f2942' }}>{hp.Area} — {hp.Section}</div>
+                  <div>{hp.PanNumber} ({hp.Pathi}) · <strong>{hp.HarvestedQuantityMT} MT</strong></div>
+                  <div style={{ color: '#64748b', marginTop: 2 }}>
+                    {formatDate(hp.ActualHarvestDate)} · {hp.SupervisorName || '—'}
+                  </div>
+                  {hp.Latitude != null && hp.Longitude != null && (
+                    <a
+                      href={`https://www.google.com/maps?q=${hp.Latitude},${hp.Longitude}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 3, marginTop: 4, color: '#0369a1', fontWeight: 600 }}
+                    >
+                      <MapPin size={11} /> {Number(hp.Latitude).toFixed(5)}, {Number(hp.Longitude).toFixed(5)}
+                    </a>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
